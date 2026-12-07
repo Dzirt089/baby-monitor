@@ -15,7 +15,7 @@
           3 HIGH DoS-уязвимости, 10.0.17 — проверенная актуальная. Транзитивные зависимости
           (Concentus, BouncyCastle, DnsClient, Makaretu.Dns.Multicast, SIPSorcery.WebSocketSharp,
           SIPSorceryMedia.Abstractions) отражены в THIRD-PARTY-NOTICES. -->
-    <PackageVersion Include="SIPSorcery" Version="10.0.17" />
+    <PackageVersion Include="SIPSorcery" Version="10.0.21" />
     <PackageVersion Include="coverlet.collector" Version="10.1.0" />
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.11.0" />
     <PackageVersion Include="xunit" Version="2.9.3" />
