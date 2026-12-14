@@ -3,6 +3,7 @@ using Android.App;
 using Android.Content;
 using Android.Content.PM;
 using Android.OS;
+using Android.Util;
 using Android.Views;
 using Android.Widget;
 using BabyMonitor.App.Composition;
@@ -47,6 +48,7 @@ public sealed class DiagnosticsActivity : PermissionActivity
     private LinearLayout? _trustedList;
     private TextView? _trustedEmpty;
     private Button? _refresh;
+    private Button? _copy;
     private Button? _back;
 
     /// <summary>Создаёт Activity.</summary>
@@ -86,6 +88,7 @@ public sealed class DiagnosticsActivity : PermissionActivity
         _trustedList = FindViewById<LinearLayout>(Resource.Id.diagnostics_trusted_list);
         _trustedEmpty = FindViewById<TextView>(Resource.Id.diagnostics_trusted_empty);
         _refresh = FindViewById<Button>(Resource.Id.diagnostics_refresh);
+        _copy = FindViewById<Button>(Resource.Id.diagnostics_copy);
         _back = FindViewById<Button>(Resource.Id.diagnostics_back);
 
         var composition = DiagnosticsComposition.Create(this, _role);
@@ -94,6 +97,7 @@ public sealed class DiagnosticsActivity : PermissionActivity
         _model.Changed += _modelChangedHandler;
 
         _refresh!.Click += async (_, _) => await RefreshAsync();
+        _copy!.Click += (_, _) => CopyDiagnosticsReport();
         _back!.Click += (_, _) => Finish();
 
         _appVersionText!.Text = string.Format(
@@ -174,6 +178,58 @@ public sealed class DiagnosticsActivity : PermissionActivity
         }
 
         await RefreshScreenAsync();
+    }
+
+    /// <summary>
+    /// Копирует отчёт диагностики в буфер обмена. Отказ буфера (OEM/политика/нет сервиса)
+    /// не должен ронять экран: пользователь получает Toast и может повторить или скопировать вручную.
+    /// </summary>
+    private void CopyDiagnosticsReport()
+    {
+        if (_destroyed)
+        {
+            return;
+        }
+
+        // Контракт: копируем только после первого Refresh. До него snapshot не построен, и отчёт
+        // с одними «нет» ввёл бы поддержку в заблуждение — это маскировка отказа, а не диагностика.
+        if (_model?.Snapshot is not { } snapshot)
+        {
+            ShowToast(Resource.String.diagnostics_copy_unavailable);
+            return;
+        }
+
+        try
+        {
+            var report = DiagnosticsReportBuilder.Build(
+                _role,
+                snapshot.Foreground,
+                snapshot.TrustedDevices.Count,
+                GetAppVersion());
+
+            var clipboard = (ClipboardManager?)GetSystemService(ClipboardService);
+            if (clipboard is null)
+            {
+                ShowToast(Resource.String.diagnostics_copy_unavailable);
+                return;
+            }
+
+            clipboard.PrimaryClip = ClipData.NewPlainText(
+                GetString(Resource.String.diagnostics_copy_label),
+                report);
+            ShowToast(Resource.String.diagnostics_copied);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            // Копирование — вспомогательное действие: ошибка показывается Toast, а не роняет Activity.
+            ShowToast(Resource.String.diagnostics_copy_unavailable);
+            Log.Warn(nameof(DiagnosticsActivity), "Diagnostics copy failed: " + exception.GetType().Name);
+        }
+    }
+
+    private void ShowToast(int messageResource)
+    {
+        Toast.MakeText(this, messageResource, ToastLength.Short)?.Show();
     }
 
     private void Render()

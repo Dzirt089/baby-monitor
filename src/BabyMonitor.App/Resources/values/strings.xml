@@ -39,6 +39,13 @@
     <string name="cd_monitoring_start">Запустить мониторинг</string>
     <string name="cd_monitoring_stop">Остановить мониторинг</string>
     <string name="cd_monitoring_back">Вернуться к выбору роли</string>
+    <string name="monitoring_battery_title">Чтобы радионяня не уснула</string>
+    <string name="monitoring_battery_body">Ночь без подзарядки: разрешите приложению работать в фоне и отключите для него оптимизацию батареи. Иначе телефон может уснуть и звук пропадёт.</string>
+    <string name="monitoring_battery_open">Настройки батареи</string>
+    <string name="cd_monitoring_battery_settings">Открыть системные настройки батареи</string>
+    <string name="cd_monitoring_open_settings">Открыть настройки приложения</string>
+    <string name="monitoring_open_settings">Открыть настройки</string>
+    <string name="monitoring_settings_unavailable">Не удалось открыть настройки. Откройте их вручную в настройках телефона.</string>
 
     <string name="notification_channel_name">Мониторинг</string>
     <string name="notification_channel_description">Постоянное уведомление о работе радионяни</string>
@@ -115,6 +122,11 @@
     <string name="diagnostics_media_note">Диагностика показывает состояние signaling/media без аудиоданных, секретов и приватных данных.</string>
     <string name="diagnostics_unexpected_error">Не удалось обновить диагностику. Повторите позже.</string>
     <string name="monitoring_diagnostics_button">Диагностика</string>
+    <string name="diagnostics_copy">Скопировать диагностику</string>
+    <string name="cd_diagnostics_copy">Скопировать текст диагностики для поддержки</string>
+    <string name="diagnostics_copy_label">Скопировать диагностику</string>
+    <string name="diagnostics_copied">Диагностика скопирована</string>
+    <string name="diagnostics_copy_unavailable">Не удалось скопировать диагностику.</string>
     <!-- 009: app auto-update (GitHub Releases) -->
     <string name="updates_button">Обновления</string>
     <string name="cd_updates_button">Открыть экран обновлений</string>

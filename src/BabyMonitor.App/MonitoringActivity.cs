@@ -1,10 +1,14 @@
 using Android.App;
 using Android.Content;
 using Android.OS;
+using Android.Provider;
+using Android.Util;
 using Android.Views;
 using Android.Widget;
+using AndroidUri = Android.Net.Uri;
 using BabyMonitor.App.Composition;
 using BabyMonitor.App.Presentation;
+using BabyMonitor.Application.Abstractions.Discovery;
 using BabyMonitor.Application.Abstractions.Monitoring;
 using BabyMonitor.Application.Media;
 using BabyMonitor.Application.Monitoring;
@@ -32,6 +36,7 @@ public sealed class MonitoringActivity : PermissionActivity
     private TextView? _status;
     private TextView? _diagnostics;
     private TextView? _error;
+    private Button? _permissionSettings;
     private ProgressBar? _progress;
     private Button? _start;
     private Button? _stop;
@@ -72,6 +77,7 @@ public sealed class MonitoringActivity : PermissionActivity
         _status = FindViewById<TextView>(Resource.Id.monitoring_status);
         _diagnostics = FindViewById<TextView>(Resource.Id.monitoring_diagnostics_text);
         _error = FindViewById<TextView>(Resource.Id.monitoring_error);
+        _permissionSettings = FindViewById<Button>(Resource.Id.monitoring_permission_settings);
         _progress = FindViewById<ProgressBar>(Resource.Id.monitoring_progress);
         _start = FindViewById<Button>(Resource.Id.monitoring_start);
         _stop = FindViewById<Button>(Resource.Id.monitoring_stop);
@@ -84,6 +90,12 @@ public sealed class MonitoringActivity : PermissionActivity
         _start!.Click += async (_, _) => await ExecuteAsync(model => model.StartAsync(_lifetime.Token));
         _stop!.Click += async (_, _) => await ExecuteAsync(model => model.StopAsync(_lifetime.Token));
         FindViewById<Button>(Resource.Id.monitoring_diagnostics)!.Click += (_, _) => OpenDiagnostics();
+        FindViewById<Button>(Resource.Id.monitoring_battery_settings)!.Click += (_, _) => OpenBatterySettings();
+        if (_permissionSettings is not null)
+        {
+            _permissionSettings.Click += (_, _) => OpenApplicationSettings();
+        }
+
         FindViewById<Button>(Resource.Id.monitoring_back)!.Click += (_, _) => Finish();
 
         Render();
@@ -153,6 +165,72 @@ public sealed class MonitoringActivity : PermissionActivity
         StartActivity(intent);
     }
 
+    /// <summary>
+    /// Ведёт на системный экран отключения оптимизации батареи. Экран есть не у всех OEM:
+    /// сначала пробуем общий настройки оптимизации, затем карточку приложения, иначе Toast.
+    /// Открытие настроек — вспомогательное действие и не должно ронять экран мониторинга.
+    /// </summary>
+    private void OpenBatterySettings()
+    {
+        if (TryStartSettings(new Intent(Settings.ActionIgnoreBatteryOptimizationSettings)))
+        {
+            return;
+        }
+
+        if (TryOpenApplicationSettings())
+        {
+            return;
+        }
+
+        ShowSettingsUnavailable();
+    }
+
+    private void OpenApplicationSettings()
+    {
+        if (!TryOpenApplicationSettings())
+        {
+            ShowSettingsUnavailable();
+        }
+    }
+
+    private bool TryOpenApplicationSettings() =>
+        TryStartSettings(new Intent(
+            Settings.ActionApplicationDetailsSettings,
+            AndroidUri.Parse("package:" + PackageName)));
+
+    private bool TryStartSettings(Intent intent)
+    {
+        intent.AddFlags(ActivityFlags.NewTask);
+        try
+        {
+            StartActivity(intent);
+            return true;
+        }
+        catch (ActivityNotFoundException exception)
+        {
+            // На части прошивок экрана нет: переходим к следующему уровню fallback, а не падаем.
+            Log.Warn(nameof(MonitoringActivity), "Settings screen unavailable: " + exception.GetType().Name);
+            return false;
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            Log.Warn(nameof(MonitoringActivity), "Settings screen failed: " + exception.GetType().Name);
+            return false;
+        }
+    }
+
+    private void ShowSettingsUnavailable() =>
+        Toast.MakeText(this, Resource.String.monitoring_settings_unavailable, ToastLength.Long)?.Show();
+
+    /// <summary>
+    /// Отказ в разрешении оставляет только путь через системные настройки: прячем кнопку,
+    /// пока ошибки нет или она не про права, чтобы не отправлять пользователя в настройки зря.
+    /// </summary>
+    private static bool IsPermissionError(string? errorCode) => errorCode is
+        ForegroundSessionErrorCodes.MicrophonePermissionDenied
+        or ForegroundSessionErrorCodes.NotificationPermissionDenied
+        or DiscoveryErrorCodes.PermissionDenied;
+
     private void Render()
     {
         if (_model is null)
@@ -221,6 +299,13 @@ public sealed class MonitoringActivity : PermissionActivity
                     GetString(Resource.String.monitoring_unexpected_error));
                 SetTextIfChanged(_error, errorText, ref _lastErrorText);
             }
+        }
+
+        if (_permissionSettings is not null)
+        {
+            _permissionSettings.Visibility = IsPermissionError(_model.ErrorCode)
+                ? ViewStates.Visible
+                : ViewStates.Gone;
         }
 
         if (_progress is not null)

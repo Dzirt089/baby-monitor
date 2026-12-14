@@ -36,6 +36,17 @@
             android:textSize="14sp"
             android:visibility="gone" />
 
+        <!-- Путь из тупика при запрещённом разрешении: показывается только при permission denied. -->
+        <Button
+            android:id="@+id/monitoring_permission_settings"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:contentDescription="@string/cd_monitoring_open_settings"
+            android:minHeight="56dp"
+            android:text="@string/monitoring_open_settings"
+            android:visibility="gone" />
+
         <TextView
             android:id="@+id/monitoring_diagnostics_text"
             android:layout_width="match_parent"
@@ -69,6 +80,43 @@
             android:contentDescription="@string/monitoring_diagnostics_button"
             android:minHeight="56dp"
             android:text="@string/monitoring_diagnostics_button" />
+
+        <!-- Карточка энергосбережения: без нового разрешения, ведёт на системный экран батареи. -->
+        <LinearLayout
+            android:id="@+id/monitoring_battery_card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:background="@drawable/bg_info_card"
+            android:orientation="vertical"
+            android:padding="16dp">
+
+            <TextView
+                android:id="@+id/monitoring_battery_title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/monitoring_battery_title"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/monitoring_battery_body"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:lineSpacingMultiplier="1.1"
+                android:text="@string/monitoring_battery_body"
+                android:textSize="14sp" />
+
+            <Button
+                android:id="@+id/monitoring_battery_settings"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:contentDescription="@string/cd_monitoring_battery_settings"
+                android:minHeight="56dp"
+                android:text="@string/monitoring_battery_open" />
+        </LinearLayout>
 
         <Button
             android:id="@+id/monitoring_back"

@@ -113,6 +113,15 @@
             android:textSize="13sp" />
 
         <Button
+            android:id="@+id/diagnostics_copy"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:contentDescription="@string/cd_diagnostics_copy"
+            android:minHeight="56dp"
+            android:text="@string/diagnostics_copy" />
+
+        <Button
             android:id="@+id/diagnostics_back"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
