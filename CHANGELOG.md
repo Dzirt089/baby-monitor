@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+_Следующая версия._
+
+## [0.6.0] - 2026-12-14
+
 ### Added
 
 - **Ducking музыки/аудиокниги по громкости ребёнка (Parent)**: PCM анализируется детектором
@@ -23,13 +27,19 @@
   тишины, чтобы media flow Parent не считался потерянным. Состояние на время паузы — Degraded,
   после восстановления — MediaFlowing.
 
-Device-прогон v0.3.1 (2026-11-08, Huawei nova Y90 + nova 13 Pro, Android 12) выполнен: pairing,
-передача звука Child→Parent, **слышимость подтверждена владельцем**, MediaFlowing, reconnect Wi-Fi,
-выключенный экран, чистый Stop — PASS; детали — docs/operations/device-test-results-2026-11-08.md.
-Дальше — 007 (heartbeat/ParentLossAlarm/telemetry, calls/audio focus, BT/наушники, 8h soak,
-100 циклов, battery без зарядки, TalkBack, camera↔camera, OEM-матрица; UX: индикация активной
-фоновой сессии на экране выбора роли) и 008 (release readiness, owner-gated публикация/лицензия/
-дистрибуция).
+### Verification
+
+- Build Release: 0 warnings, 0 errors. Тесты: Domain 48, Application 327, Architecture 59,
+  Infrastructure 232 — всего **666/666**.
+
+### Device status
+
+- v0.6.0 device-test pending: входящий/исходящий звонок на Parent и на Child, ducking
+  музыки/аудиокниги, Bluetooth/наушники, DND. Пороги −30/−38 dBFS могут требовать калибровки
+  под конкретный микрофон.
+- Передача звука Child→Parent подтверждена владельцем на v0.3.1 (Huawei nova Y90 + nova 13 Pro,
+  Android 12); v0.5.0 auto-update device-test остаётся pending. Остальная 007-матрица
+  (8h soak, 100 циклов, TalkBack, OEM) не заявлена.
 
 ## [0.5.0] - 2026-11-09
 

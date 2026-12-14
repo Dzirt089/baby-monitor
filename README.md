@@ -3,21 +3,26 @@
 Android-приложение, которое соединяет два телефона в одной локальной Wi-Fi сети и передаёт звук
 от детского устройства к родительскому без обязательного облачного backend.
 
-> **Статус: v0.4.7 (009 auto-update — в разработке), передача звука подтверждена владельцем на двух реальных устройствах (v0.3.1).**
+> **Статус: v0.6.0 (звонки и ducking — код готов, device-проверка в 007), передача звука подтверждена владельцем на двух реальных устройствах (v0.3.1).**
 > Huawei nova Y90 (Child) + Huawei nova 13 Pro (Parent), Android 12: сопряжение по QR, передача
 > звука Child→Parent, MediaFlowing, **слышимость подтверждена владельцем**, screen-off, чистый Stop.
+> v0.6.0: телефонный звонок на Parent или Child больше не рвёт media-сессию (playback/capture
+> пересоздаются после звонка), громкий плач/крик приглушает музыку/аудиокнигу через
+> `AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK`, радионяня остаётся слышимой поверх плеера.
 > v0.4.x: control heartbeat, ParentLossAlarm «Связь потеряна!» и telemetry; v0.4.7 T053 retest PASS:
 > 10 s Wi-Fi flap → auto-recovery обеих MediaFlowing через 26 s (ещё 3 цикла 26/29/26 s), без ручного
 > рестарта/crash; alarm снимается после восстановления. Ранее v0.4.4: live telemetry, alarm ≤5 s,
 > terminal Failed + standalone high-importance alarm, screen-off 90 s. Остальная device-матрица
-> (media-only alarm, звук/вибрация/DND, calls/BT/TalkBack, 100 cycles/8h soak, OEM) — 007, не заявлена.
+> (media-only alarm, звук/вибрация/DND, calls/BT/TalkBack device-прогон, 100 cycles/8h soak, OEM) — 007,
+> не заявлена.
 > Детали и ограничения —
 > [docs/operations/device-test-results-2026-11-08.md](docs/operations/device-test-results-2026-11-08.md).
 >
-> **Не медицинское изделие.** Матрица ограничена двумя Huawei/Android 12; звонки/audio focus,
-> Bluetooth/наушники, 8h soak, 100 reconnect-циклов, battery drain без зарядки, TalkBack,
-> camera↔camera, media-only alarm, звук/вибрация/DND alarm-канала и полная OEM-матрица — **007**;
-> signing-chain/лицензия/privacy/публичная дистрибуция — **008** и только по решению владельца.
+> **Не медицинское изделие.** Матрица ограничена двумя Huawei/Android 12; звонки/audio focus
+> (код v0.6.0, device-проверка), Bluetooth/наушники, 8h soak, 100 reconnect-циклов, battery drain
+> без зарядки, TalkBack, camera↔camera, media-only alarm, звук/вибрация/DND alarm-канала и полная
+> OEM-матрица — **007**; signing-chain/лицензия/privacy/публичная дистрибуция — **008** и только
+> по решению владельца.
 
 ## Зачем
 
