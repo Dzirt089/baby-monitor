@@ -1149,7 +1149,7 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
         var mediaFlowing = false;
         var audioDegraded = false;
         var currentCapture = capture;
-        var nextCaptureRetryAt = DateTimeOffset.MinValue;
+        var nextCaptureRetryAt = _timeProvider.GetUtcNow() + AudioRecoveryRetryPeriod;
         var pendingReleases = new List<Task>();
 
         EventHandler<RealtimeTransportStateChangedEventArgs> transportHandler = (_, args) =>
@@ -1265,6 +1265,7 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
                         var failedCapture = currentCapture;
                         currentCapture = null;
                         SetCaptureActive(false);
+                        nextCaptureRetryAt = _timeProvider.GetUtcNow() + AudioRecoveryRetryPeriod;
                         pendingReleases.Add(ReleaseCaptureAsync(failedCapture));
                         continue;
                     }
@@ -1304,6 +1305,7 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
                         var failedCapture = currentCapture;
                         currentCapture = null;
                         SetCaptureActive(false);
+                        nextCaptureRetryAt = _timeProvider.GetUtcNow() + AudioRecoveryRetryPeriod;
                         pendingReleases.Add(ReleaseCaptureAsync(failedCapture));
                         continue;
                     }

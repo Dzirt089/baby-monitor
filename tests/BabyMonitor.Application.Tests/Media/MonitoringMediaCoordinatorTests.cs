@@ -431,7 +431,8 @@ public sealed class MonitoringMediaCoordinatorTests
 
         await coordinator.StartAsync(CancellationToken.None);
         var transport = await harness.Listener.WaitForAcceptAsync(1);
-        await WaitForStateAsync(coordinator, MediaSessionState.Connected);
+        // Connected и Degraded публикуются почти одновременно: ждём устойчивое состояние
+        // восстановления, а не промежуточный Connected.
         await WaitForStateAsync(coordinator, MediaSessionState.Degraded);
 
         await AdvanceUntilAsync(
