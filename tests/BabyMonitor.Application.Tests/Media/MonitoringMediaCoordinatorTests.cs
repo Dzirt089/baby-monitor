@@ -145,17 +145,19 @@ public sealed class MonitoringMediaCoordinatorTests
     }
 
     [Fact]
-    public async Task Child_capture_unavailable_даёт_Failed_с_типизированным_кодом()
+    public async Task Child_capture_permission_denied_даёт_Failed_с_типизированным_кодом()
     {
         var harness = new Harness();
         harness.Listener.TransportFactory = () => new FakeRealtimeTransportSession();
-        harness.Capture.StartError = new Error(AudioErrorCodes.CaptureUnavailable, "Микрофон занят другим приложением.");
+        harness.Capture.StartError = new Error(
+            AudioErrorCodes.CapturePermissionDenied,
+            "Нет разрешения на микрофон.");
         await using var coordinator = harness.Create(DeviceRole.Child);
 
         await coordinator.StartAsync(CancellationToken.None);
         var failed = await WaitForStateAsync(coordinator, MediaSessionState.Failed);
 
-        Assert.Equal(AudioErrorCodes.CaptureUnavailable, failed.Error!.Code);
+        Assert.Equal(AudioErrorCodes.CapturePermissionDenied, failed.Error!.Code);
         Assert.Equal(MediaSessionState.Failed, coordinator.Snapshot!.State);
         var stop = await coordinator.StopAsync(CancellationToken.None);
         Assert.True(stop.IsSuccess);
@@ -325,19 +327,29 @@ public sealed class MonitoringMediaCoordinatorTests
     }
 
     [Fact]
-    public async Task Parent_playback_unavailable_даёт_Failed_с_typed_ошибкой()
+    public async Task Parent_playback_unavailable_восстанавливается_без_reconnect()
     {
         var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
         harness.Transport.ConnectHandler = _ =>
-            Task.FromResult(Result<IRealtimeTransportSession>.Success(new FakeRealtimeTransportSession()));
-        harness.Playback.StartError = new Error(AudioErrorCodes.PlaybackUnavailable, "Нет audio focus.");
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        harness.Playback.StartErrorSequence.Enqueue(
+            new Error(AudioErrorCodes.PlaybackUnavailable, "Идёт телефонный звонок."));
         await using var coordinator = harness.Create(DeviceRole.Parent);
         await coordinator.StartAsync(CancellationToken.None);
 
         harness.Discovery.LastSession!.AddPeer(CreatePeer());
-        var failed = await WaitForStateAsync(coordinator, MediaSessionState.Failed);
+        await WaitForStateAsync(coordinator, MediaSessionState.Connected);
+        await AdvanceUntilAsync(
+            harness.Time,
+            () => harness.Playback.StartCalls >= 2,
+            "повторный старт playback после звонка");
 
-        Assert.Equal(AudioErrorCodes.PlaybackUnavailable, failed.Error!.Code);
+        transport.PushEncodedFrame(new byte[] { 1 });
+        await WaitForStateAsync(coordinator, MediaSessionState.MediaFlowing);
+
+        Assert.Equal(1, harness.Discovery.StartCalls);
+        Assert.Null(coordinator.Snapshot!.Error);
         Assert.Equal(0, harness.Capture.StartCalls);
     }
 
@@ -382,39 +394,92 @@ public sealed class MonitoringMediaCoordinatorTests
     }
 
     [Fact]
-    public async Task Child_runtime_ошибка_захвата_маппится_в_CaptureUnavailable()
+    public async Task Child_ошибка_чтения_микрофона_восстанавливается_без_reconnect()
     {
         var harness = new Harness();
         harness.Listener.TransportFactory = () => new FakeRealtimeTransportSession();
-        // Контракт Android-адаптера: runtime device error приходит как IOException.
-        harness.Capture.ReadException = new IOException("AudioRecord device error.");
         await using var coordinator = harness.Create(DeviceRole.Child);
+        var (transport, capture) = await StartFlowingChildAsync(harness, coordinator);
 
-        await coordinator.StartAsync(CancellationToken.None);
-        var failed = await WaitForStateAsync(coordinator, MediaSessionState.Failed);
+        // Контракт Android-адаптера: во время звонка AudioRecord отдаёт IOException.
+        capture.ReadException = new IOException("Микрофон занят телефонным звонком.");
+        capture.PushPcm(new byte[AudioFormat.Default.Frame20MsBytes]);
 
-        Assert.Equal(AudioErrorCodes.CaptureUnavailable, failed.Error!.Code);
-        Assert.Equal(MediaSessionState.Failed, coordinator.Snapshot!.State);
+        await WaitForStateAsync(coordinator, MediaSessionState.Degraded);
+        await AdvanceUntilAsync(
+            harness.Time,
+            () => harness.Capture.Sessions.Count >= 2,
+            "пересоздание capture после звонка");
+
+        var recovered = harness.Capture.LastSession!;
+        recovered.PushPcm(new byte[AudioFormat.Default.Frame20MsBytes]);
+        await WaitForStateAsync(coordinator, MediaSessionState.MediaFlowing);
+
+        Assert.NotEqual(MediaSessionState.Failed, coordinator.Snapshot!.State);
+        Assert.Null(coordinator.Snapshot.Error);
+        Assert.True(transport.SendAudioCalls > 0);
     }
 
     [Fact]
-    public async Task Parent_runtime_ошибка_воспроизведения_маппится_в_PlaybackUnavailable()
+    public async Task Child_capture_unavailable_при_старте_восстанавливается_и_шлёт_тишину()
+    {
+        var harness = new Harness();
+        harness.Listener.TransportFactory = () => new FakeRealtimeTransportSession();
+        harness.Capture.StartErrorSequence.Enqueue(
+            new Error(AudioErrorCodes.CaptureUnavailable, "Микрофон занят телефонным звонком."));
+        await using var coordinator = harness.Create(DeviceRole.Child);
+
+        await coordinator.StartAsync(CancellationToken.None);
+        var transport = await harness.Listener.WaitForAcceptAsync(1);
+        await WaitForStateAsync(coordinator, MediaSessionState.Connected);
+        await WaitForStateAsync(coordinator, MediaSessionState.Degraded);
+
+        await AdvanceUntilAsync(
+            harness.Time,
+            () => harness.Capture.Sessions.Count >= 1,
+            "пересоздание capture после звонка");
+        await AdvanceUntilAsync(
+            harness.Time,
+            () => transport.SendAudioCalls > 0,
+            "кадры тишины отправлены в transport");
+
+        var recovered = harness.Capture.LastSession!;
+        recovered.PushPcm(new byte[AudioFormat.Default.Frame20MsBytes]);
+        await WaitForStateAsync(coordinator, MediaSessionState.MediaFlowing);
+
+        Assert.NotEqual(MediaSessionState.Failed, coordinator.Snapshot!.State);
+        Assert.Null(coordinator.Snapshot.Error);
+    }
+
+    [Fact]
+    public async Task Parent_ошибка_записи_восстанавливается_без_reconnect()
     {
         var harness = new Harness();
         var transport = new FakeRealtimeTransportSession();
         harness.Transport.ConnectHandler = _ =>
             Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
-        // Контракт Android-адаптера: runtime device error приходит как IOException.
-        harness.Playback.WriteException = new IOException("AudioTrack device error.");
         await using var coordinator = harness.Create(DeviceRole.Parent);
         await coordinator.StartAsync(CancellationToken.None);
         harness.Discovery.LastSession!.AddPeer(CreatePeer());
         await WaitForStateAsync(coordinator, MediaSessionState.Connected);
+        await WaitUntilAsync(() => harness.Playback.LastSession is not null, "playback стартовал");
+        transport.PushEncodedFrame(new byte[] { 1 });
+        await WaitForStateAsync(coordinator, MediaSessionState.MediaFlowing);
 
-        transport.PushEncodedFrame(new byte[] { 9 });
-        var failed = await WaitForStateAsync(coordinator, MediaSessionState.Failed);
+        // Контракт Android-адаптера: потеря focus/ошибка AudioTrack приходит как IOException.
+        harness.Playback.LastSession!.WriteException = new IOException("AudioTrack занят звонком.");
+        transport.PushEncodedFrame(new byte[] { 2 });
+        await WaitForStateAsync(coordinator, MediaSessionState.Degraded);
 
-        Assert.Equal(AudioErrorCodes.PlaybackUnavailable, failed.Error!.Code);
+        await AdvanceUntilAsync(
+            harness.Time,
+            () => harness.Playback.Sessions.Count >= 2,
+            "playback пересоздан после звонка");
+        transport.PushEncodedFrame(new byte[] { 3 });
+        await WaitForStateAsync(coordinator, MediaSessionState.MediaFlowing);
+
+        Assert.Equal(1, harness.Discovery.StartCalls);
+        Assert.Null(coordinator.Snapshot!.Error);
         Assert.Equal(0, harness.Capture.StartCalls);
     }
 
@@ -1209,21 +1274,29 @@ public sealed class MonitoringMediaCoordinatorTests
     }
 
     [Fact]
-    public async Task Parent_alarm_не_поднимается_при_аудио_Failed()
+    public async Task Parent_alarm_не_поднимается_при_восстановлении_playback()
     {
         var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
         harness.Transport.ConnectHandler = _ =>
-            Task.FromResult(Result<IRealtimeTransportSession>.Success(new FakeRealtimeTransportSession()));
-        harness.Playback.StartError = new Error(AudioErrorCodes.PlaybackUnavailable, "Нет audio focus.");
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        harness.Playback.StartErrorSequence.Enqueue(
+            new Error(AudioErrorCodes.PlaybackUnavailable, "Идёт телефонный звонок."));
         await using var coordinator = harness.Create(DeviceRole.Parent);
         await coordinator.StartAsync(CancellationToken.None);
 
         harness.Discovery.LastSession!.AddPeer(CreatePeer());
-        var failed = await WaitForStateAsync(coordinator, MediaSessionState.Failed);
+        await WaitForStateAsync(coordinator, MediaSessionState.Connected);
+        await AdvanceUntilAsync(
+            harness.Time,
+            () => harness.Playback.StartCalls >= 2,
+            "playback восстановлен после звонка");
+        transport.PushEncodedFrame(new byte[] { 1 });
+        await WaitForStateAsync(coordinator, MediaSessionState.MediaFlowing);
 
         // Локальный audio-сбой — не потеря peer-а: loss-тревога Parent не поднимается.
-        Assert.Equal(AudioErrorCodes.PlaybackUnavailable, failed.Error!.Code);
-        Assert.False(failed.ParentAlarmActive);
+        Assert.False(coordinator.Snapshot!.ParentAlarmActive);
+        Assert.Null(coordinator.Snapshot.Error);
     }
 
     [Fact]

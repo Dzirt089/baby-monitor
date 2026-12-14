@@ -663,6 +663,9 @@ internal sealed class FakeAudioCapture : IAudioCapture
 
     public Error? StartError { get; set; }
 
+    /// <summary>Очередь исходов StartAsync: null — успех, Error — отказ. Пустая — используется StartError.</summary>
+    public Queue<Error?> StartErrorSequence { get; } = new();
+
     public List<FakeAudioCaptureSession> Sessions { get; } = new();
 
     public FakeAudioCaptureSession? LastSession { get; private set; }
@@ -677,7 +680,8 @@ internal sealed class FakeAudioCapture : IAudioCapture
         ArgumentNullException.ThrowIfNull(options);
         StartCalls++;
         LastOptions = options;
-        if (StartError is { } error)
+        var startError = StartErrorSequence.Count > 0 ? StartErrorSequence.Dequeue() : StartError;
+        if (startError is { } error)
         {
             return Task.FromResult(Result<IAudioCaptureSession>.Failure(error));
         }
@@ -767,6 +771,9 @@ internal sealed class FakeAudioPlayback : IAudioPlayback
 
     public Error? StartError { get; set; }
 
+    /// <summary>Очередь исходов StartAsync: null — успех, Error — отказ. Пустая — используется StartError.</summary>
+    public Queue<Error?> StartErrorSequence { get; } = new();
+
     public List<FakeAudioPlaybackSession> Sessions { get; } = new();
 
     public FakeAudioPlaybackSession? LastSession { get; private set; }
@@ -781,7 +788,8 @@ internal sealed class FakeAudioPlayback : IAudioPlayback
         ArgumentNullException.ThrowIfNull(options);
         StartCalls++;
         LastOptions = options;
-        if (StartError is { } error)
+        var startError = StartErrorSequence.Count > 0 ? StartErrorSequence.Dequeue() : StartError;
+        if (startError is { } error)
         {
             return Task.FromResult(Result<IAudioPlaybackSession>.Failure(error));
         }

@@ -62,6 +62,12 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
     private static readonly TimeSpan PeerRetryPause = TimeSpan.FromMilliseconds(250);
     private static readonly TimeSpan PeerCandidateWaitTimeout = TimeSpan.FromMilliseconds(250);
 
+    /// <summary>
+    /// Период повторного открытия локального аудиоустройства, пока оно недоступно (телефонный
+    /// звонок занимает микрофон/динамик). Сеть и control/media transport при этом не пересоздаются.
+    /// </summary>
+    private static readonly TimeSpan AudioRecoveryRetryPeriod = TimeSpan.FromMilliseconds(500);
+
     /// <summary>Верхняя граница ожидания публикации Starting в Stop (защита от блокирующего подписчика).</summary>
     private static readonly TimeSpan StartupPublicationTimeout = TimeSpan.FromSeconds(5);
 
@@ -795,16 +801,31 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
             PublishConnected();
 
             var captureResult = await _capture.StartAsync(new AudioCaptureOptions(_codec.Format), ct);
-            if (!captureResult.IsSuccess)
+            if (captureResult.IsSuccess)
+            {
+                capture = captureResult.Value;
+                SetCaptureActive(true);
+            }
+            else if (!IsRecoverableAudioFailure(captureResult.Error!))
             {
                 return AttemptOutcome.SetupFailure(captureResult.Error!);
             }
 
-            capture = captureResult.Value;
-            SetCaptureActive(true);
+            // Recoverable-отказ capture (микрофон занят звонком) не срывает сессию: media loop
+            // отправит кадры тишины и пересоздаст capture после освобождения микрофона.
             setupTimeoutTimer?.Dispose();
 
-            return await RunChildMediaLoopAsync(transport, capture, runToken, ct, heartbeatSeen, attemptGeneration);
+            var childMediaLoop = RunChildMediaLoopAsync(
+                transport,
+                capture,
+                runToken,
+                ct,
+                heartbeatSeen,
+                attemptGeneration);
+            // Владение capture переходит media loop-у: он освобождает и исходную, и пересозданную
+            // сессию, поэтому outer finally не должен делать это повторно.
+            capture = null;
+            return await childMediaLoop;
         }
         catch (OperationCanceledException) when (runToken.IsCancellationRequested)
         {
@@ -1036,16 +1057,31 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
             PublishConnected();
 
             var playbackResult = await _playback.StartAsync(new AudioPlaybackOptions(_codec.Format), ct);
-            if (!playbackResult.IsSuccess)
+            if (playbackResult.IsSuccess)
+            {
+                playback = playbackResult.Value;
+                SetPlaybackActive(true);
+            }
+            else if (!IsRecoverableAudioFailure(playbackResult.Error!))
             {
                 return AttemptOutcome.SetupFailure(playbackResult.Error!);
             }
 
-            playback = playbackResult.Value;
-            SetPlaybackActive(true);
+            // Recoverable-отказ playback (звонок занял audio focus) не срывает сессию: media loop
+            // продолжит принимать кадры и пересоздаст playback, когда устройство освободится.
             setupTimeoutTimer?.Dispose();
 
-            return await RunParentMediaLoopAsync(transport, playback, runToken, ct, heartbeatSeen, attemptGeneration);
+            var parentMediaLoop = RunParentMediaLoopAsync(
+                transport,
+                playback,
+                runToken,
+                ct,
+                heartbeatSeen,
+                attemptGeneration);
+            // Владение playback переходит media loop-у: он освобождает и исходную, и пересозданную
+            // сессию, поэтому outer finally не должен делать это повторно.
+            playback = null;
+            return await parentMediaLoop;
         }
         catch (OperationCanceledException) when (runToken.IsCancellationRequested)
         {
@@ -1103,7 +1139,7 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
 
     private async Task<AttemptOutcome> RunChildMediaLoopAsync(
         IRealtimeTransportSession transport,
-        IAudioCaptureSession capture,
+        IAudioCaptureSession? capture,
         CancellationToken runToken,
         CancellationToken ct,
         bool[] heartbeatSeen,
@@ -1111,6 +1147,10 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
     {
         var failure = new TaskCompletionSource<Error>(TaskCreationOptions.RunContinuationsAsynchronously);
         var mediaFlowing = false;
+        var audioDegraded = false;
+        var currentCapture = capture;
+        var nextCaptureRetryAt = DateTimeOffset.MinValue;
+        var pendingReleases = new List<Task>();
 
         EventHandler<RealtimeTransportStateChangedEventArgs> transportHandler = (_, args) =>
         {
@@ -1144,10 +1184,68 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
             {
                 while (!mediaCts.IsCancellationRequested)
                 {
+                    if (failure.Task.IsCompleted)
+                    {
+                        var failureError = await failure.Task;
+                        return AttemptOutcome.SessionLost(
+                            failureError,
+                            ReasonFromError(failureError),
+                            mediaFlowing);
+                    }
+
+                    if (currentCapture is null)
+                    {
+                        // Микрофон занят звонком: не рвём transport, а шлём кадры тишины, чтобы
+                        // media flow Parent не считался потерянным, и периодически пробуем снова.
+                        var silenceError = await TrySendSilenceFrameAsync(
+                            transport,
+                            pcmBuffer,
+                            encodedBuffer,
+                            mediaCts.Token);
+                        if (silenceError is not null)
+                        {
+                            return AttemptOutcome.SessionLost(
+                                silenceError,
+                                ReasonFromError(silenceError),
+                                mediaFlowing);
+                        }
+
+                        if (!audioDegraded)
+                        {
+                            PublishDegraded(DisconnectReason.MediaFlowLost);
+                            audioDegraded = true;
+                        }
+
+                        if (!mediaFlowing)
+                        {
+                            mediaFlowing = true;
+                            Volatile.Write(ref mediaFlowingFlag[0], true);
+                        }
+
+                        var now = _timeProvider.GetUtcNow();
+                        if (now >= nextCaptureRetryAt)
+                        {
+                            nextCaptureRetryAt = now + AudioRecoveryRetryPeriod;
+                            var captureRetry = await _capture.StartAsync(
+                                new AudioCaptureOptions(_codec.Format),
+                                mediaCts.Token);
+                            if (captureRetry.IsSuccess)
+                            {
+                                currentCapture = captureRetry.Value;
+                                SetCaptureActive(true);
+                                PublishMediaFlowing();
+                                audioDegraded = false;
+                            }
+                        }
+
+                        await Task.Delay(TimeSpan.FromMilliseconds(20), _timeProvider, mediaCts.Token);
+                        continue;
+                    }
+
                     Task<int> readTask;
                     try
                     {
-                        readTask = capture.ReadAsync(pcmBuffer, mediaCts.Token).AsTask();
+                        readTask = currentCapture.ReadAsync(pcmBuffer, mediaCts.Token).AsTask();
                     }
                     catch (Exception) when (mediaCts.IsCancellationRequested)
                     {
@@ -1155,10 +1253,20 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
                     }
                     catch (Exception exception) when (exception is not OperationCanceledException)
                     {
-                        return AttemptOutcome.SessionLost(
-                            MapCaptureFailure(exception),
-                            DisconnectReason.MediaFlowLost,
-                            mediaFlowing);
+                        var startError = MapCaptureFailure(exception);
+                        if (!IsRecoverableAudioFailure(startError))
+                        {
+                            return AttemptOutcome.SessionLost(
+                                startError,
+                                DisconnectReason.MediaFlowLost,
+                                mediaFlowing);
+                        }
+
+                        var failedCapture = currentCapture;
+                        currentCapture = null;
+                        SetCaptureActive(false);
+                        pendingReleases.Add(ReleaseCaptureAsync(failedCapture));
+                        continue;
                     }
 
                     var completed = await Task.WhenAny(readTask, failure.Task);
@@ -1184,10 +1292,20 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
                     }
                     catch (Exception exception)
                     {
-                        return AttemptOutcome.SessionLost(
-                            MapCaptureFailure(exception),
-                            DisconnectReason.MediaFlowLost,
-                            mediaFlowing);
+                        var readError = MapCaptureFailure(exception);
+                        if (!IsRecoverableAudioFailure(readError))
+                        {
+                            return AttemptOutcome.SessionLost(
+                                readError,
+                                DisconnectReason.MediaFlowLost,
+                                mediaFlowing);
+                        }
+
+                        var failedCapture = currentCapture;
+                        currentCapture = null;
+                        SetCaptureActive(false);
+                        pendingReleases.Add(ReleaseCaptureAsync(failedCapture));
+                        continue;
                     }
 
                     // Контракт платформенного адаптера: 0 байт означает конец потока захвата
@@ -1271,6 +1389,11 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
                             Volatile.Write(ref mediaFlowingFlag[0], true);
                             PublishMediaFlowing();
                         }
+                        else if (audioDegraded)
+                        {
+                            PublishMediaFlowing();
+                            audioDegraded = false;
+                        }
                     }
                 }
             }
@@ -1301,12 +1424,18 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
         finally
         {
             transport.StateChanged -= transportHandler;
+            foreach (var pendingRelease in pendingReleases)
+            {
+                await pendingRelease;
+            }
+
+            await ReleaseCaptureAsync(currentCapture);
         }
     }
 
     private async Task<AttemptOutcome> RunParentMediaLoopAsync(
         IRealtimeTransportSession transport,
-        IAudioPlaybackSession playback,
+        IAudioPlaybackSession? playback,
         CancellationToken runToken,
         CancellationToken ct,
         bool[] heartbeatSeen,
@@ -1314,6 +1443,8 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
     {
         var failure = new TaskCompletionSource<Error>(TaskCreationOptions.RunContinuationsAsynchronously);
         var mediaFlowing = false;
+        var audioDegraded = false;
+        var pendingReleases = new List<Task>();
 
         EventHandler<RealtimeTransportStateChangedEventArgs> transportHandler = (_, args) =>
         {
@@ -1341,6 +1472,7 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
             using var watchdog = StartMediaWatchdog(failure, mediaFlowingFlag, heartbeatSeen, attemptGeneration);
             var pcmBuffer = new byte[_codec.Format.Frame20MsBytes];
             var received = transport.ReceiveAudioAsync(mediaCts.Token).GetAsyncEnumerator(mediaCts.Token);
+            Task<bool>? moveTask = null;
             try
             {
                 try
@@ -1348,29 +1480,69 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
                     while (true)
                     {
                         mediaCts.Token.ThrowIfCancellationRequested();
-                        Task<bool> moveTask;
-                        try
+                        if (moveTask is null)
                         {
-                            moveTask = received.MoveNextAsync().AsTask();
-                        }
-                        catch (Exception) when (mediaCts.IsCancellationRequested)
-                        {
-                            throw new OperationCanceledException(mediaCts.Token);
-                        }
-                        catch (Exception exception) when (exception is not OperationCanceledException)
-                        {
-                            return AttemptOutcome.SessionLost(
-                                MapAdapterFailure(exception),
-                                DisconnectReason.TransportError,
-                                mediaFlowing);
+                            try
+                            {
+                                moveTask = received.MoveNextAsync().AsTask();
+                            }
+                            catch (Exception) when (mediaCts.IsCancellationRequested)
+                            {
+                                throw new OperationCanceledException(mediaCts.Token);
+                            }
+                            catch (Exception exception) when (exception is not OperationCanceledException)
+                            {
+                                return AttemptOutcome.SessionLost(
+                                    MapAdapterFailure(exception),
+                                    DisconnectReason.TransportError,
+                                    mediaFlowing);
+                            }
                         }
 
-                        var completed = await Task.WhenAny(moveTask, failure.Task);
+                        Task completed;
+                        Task? retryDelay = null;
+                        if (playback is null)
+                        {
+                            retryDelay = Task.Delay(AudioRecoveryRetryPeriod, _timeProvider, mediaCts.Token);
+                            completed = await Task.WhenAny(moveTask, failure.Task, retryDelay);
+                        }
+                        else
+                        {
+                            completed = await Task.WhenAny(moveTask, failure.Task);
+                        }
+
                         if (completed == failure.Task)
                         {
                             var error = await failure.Task;
                             await CancelAndObserveAsync(mediaCts, moveTask);
                             return AttemptOutcome.SessionLost(error, ReasonFromError(error), mediaFlowing);
+                        }
+
+                        if (retryDelay is not null && ReferenceEquals(completed, retryDelay))
+                        {
+                            // Transport может молчать (Child тоже переживает звонок): пока звука нет,
+                            // пробуем вернуть playback по таймеру, не дожидаясь кадра.
+                            if (!audioDegraded)
+                            {
+                                PublishDegraded(DisconnectReason.MediaFlowLost);
+                                audioDegraded = true;
+                            }
+
+                            var retryResult = await _playback.StartAsync(
+                                new AudioPlaybackOptions(_codec.Format),
+                                mediaCts.Token);
+                            if (retryResult.IsSuccess)
+                            {
+                                playback = retryResult.Value;
+                                SetPlaybackActive(true);
+                                if (mediaFlowing)
+                                {
+                                    PublishMediaFlowing();
+                                    audioDegraded = false;
+                                }
+                            }
+
+                            continue;
                         }
 
                         bool hasNext;
@@ -1393,6 +1565,10 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
                                 DisconnectReason.TransportError,
                                 mediaFlowing);
                         }
+                        finally
+                        {
+                            moveTask = null;
+                        }
 
                         if (!hasNext)
                         {
@@ -1407,8 +1583,31 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
                             _parentLossAlarm.ReportPeerAlive();
                         }
 
+                        _healthMonitor.MarkMediaFrame();
+
                         var payload = received.Current.Payload;
                         mediaCts.Token.ThrowIfCancellationRequested();
+
+                        if (playback is null)
+                        {
+                            // Локальный playback недоступен (звонок занял устройство): кадр
+                            // отбрасывается, но media flow и peer-alive остаются подтверждёнными.
+                            if (!audioDegraded)
+                            {
+                                PublishDegraded(DisconnectReason.MediaFlowLost);
+                                audioDegraded = true;
+                            }
+
+                            if (!mediaFlowing)
+                            {
+                                mediaFlowing = true;
+                                Volatile.Write(ref mediaFlowingFlag[0], true);
+                            }
+
+                            continue;
+                        }
+
+                        var activePlayback = playback;
                         int decodedBytes;
                         try
                         {
@@ -1434,9 +1633,10 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
                                 mediaFlowing);
                         }
 
+                        Error? playbackError = null;
                         try
                         {
-                            await playback.WriteAsync(pcmBuffer.AsMemory(0, decodedBytes), mediaCts.Token);
+                            await activePlayback.WriteAsync(pcmBuffer.AsMemory(0, decodedBytes), mediaCts.Token);
                         }
                         catch (OperationCanceledException) when (mediaCts.IsCancellationRequested)
                         {
@@ -1448,18 +1648,41 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
                         }
                         catch (Exception exception)
                         {
-                            return AttemptOutcome.SessionLost(
-                                MapPlaybackFailure(exception),
-                                DisconnectReason.MediaFlowLost,
-                                mediaFlowing);
+                            playbackError = MapPlaybackFailure(exception);
                         }
 
-                        _healthMonitor.MarkMediaFrame();
+                        if (playbackError is not null)
+                        {
+                            if (!IsRecoverableAudioFailure(playbackError))
+                            {
+                                return AttemptOutcome.SessionLost(
+                                    playbackError,
+                                    DisconnectReason.MediaFlowLost,
+                                    mediaFlowing);
+                            }
+
+                            playback = null;
+                            SetPlaybackActive(false);
+                            pendingReleases.Add(ReleasePlaybackAsync(activePlayback));
+                            if (!audioDegraded)
+                            {
+                                PublishDegraded(DisconnectReason.MediaFlowLost);
+                                audioDegraded = true;
+                            }
+
+                            continue;
+                        }
+
                         if (!mediaFlowing)
                         {
                             mediaFlowing = true;
                             Volatile.Write(ref mediaFlowingFlag[0], true);
                             PublishMediaFlowing();
+                        }
+                        else if (audioDegraded)
+                        {
+                            PublishMediaFlowing();
+                            audioDegraded = false;
                         }
                     }
                 }
@@ -1490,7 +1713,63 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
         finally
         {
             transport.StateChanged -= transportHandler;
+            foreach (var pendingRelease in pendingReleases)
+            {
+                await pendingRelease;
+            }
+
+            await ReleasePlaybackAsync(playback);
         }
+    }
+
+    private async Task<Error?> TrySendSilenceFrameAsync(
+        IRealtimeTransportSession transport,
+        byte[] pcmBuffer,
+        byte[] encodedBuffer,
+        CancellationToken token)
+    {
+        Array.Clear(pcmBuffer);
+        int encodedBytes;
+        try
+        {
+            encodedBytes = _codec.Encode(pcmBuffer, encodedBuffer);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            return MapAudioFailure(exception);
+        }
+
+        if (encodedBytes <= 0 || encodedBytes > encodedBuffer.Length)
+        {
+            return new Error(
+                AudioErrorCodes.AdapterFailed,
+                "Кодек вернул Opus-кадр тишины некорректного размера.");
+        }
+
+        try
+        {
+            await transport.SendAudioAsync(encodedBuffer.AsMemory(0, encodedBytes), token);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (RealtimeTransportClosedException)
+        {
+            return transport.LastError ?? CreateMediaFlowLostError();
+        }
+        catch (Exception exception)
+        {
+            return MapAdapterFailure(exception);
+        }
+
+        RecordSentFrame();
+        _healthMonitor.MarkMediaFrame();
+        return null;
     }
 
     private async Task FinalizeRunAsync(Error? unexpected)
@@ -2385,6 +2664,15 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
         PublishReconnecting();
         FailReconnect(error);
     }
+
+    /// <summary>
+    /// Локальные audio-отказы, которые можно пережить без разрыва сессии: устройство занято
+    /// звонком/другим приложением и освободится позже. Сетевые и контрактные ошибки сюда не входят.
+    /// </summary>
+    private static bool IsRecoverableAudioFailure(Error error) =>
+        error.Code is AudioErrorCodes.CaptureUnavailable
+            or AudioErrorCodes.PlaybackUnavailable
+            or AudioErrorCodes.AdapterFailed;
 
     private static bool IsDeviceAudioFailure(Error error) =>
         error.Code is AudioErrorCodes.CaptureUnavailable

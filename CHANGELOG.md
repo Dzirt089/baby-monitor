@@ -6,6 +6,15 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **Телефонный звонок больше не обрывает media-сессию**: потеря audio focus на Parent и
+  недоступность микрофона на Child считаются локальной паузой аудио, а не потерей связи.
+  Transport/heartbeat продолжают работать, playback/capture пересоздаются после звонка,
+  reconnect-бюджет не расходуется; Child на время недоступности микрофона отправляет кадры
+  тишины, чтобы media flow Parent не считался потерянным. Состояние на время паузы — Degraded,
+  после восстановления — MediaFlowing.
+
 Device-прогон v0.3.1 (2026-11-08, Huawei nova Y90 + nova 13 Pro, Android 12) выполнен: pairing,
 передача звука Child→Parent, **слышимость подтверждена владельцем**, MediaFlowing, reconnect Wi-Fi,
 выключенный экран, чистый Stop — PASS; детали — docs/operations/device-test-results-2026-11-08.md.

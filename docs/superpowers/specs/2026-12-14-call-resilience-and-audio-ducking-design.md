@@ -1,0 +1,121 @@
+# 2026-12-14 — Устойчивость к звонку и ducking плееров
+
+**Статус:** принято к реализации.
+
+## 1. Проблема
+
+### 1.1 Обрыв связи при телефонном звонке
+
+На Parent адаптер `AndroidAudioPlaybackSession` запрашивает `AUDIOFOCUS_GAIN` на всю сессию.
+При входящем/исходящем звонке Android забирает focus, адаптер ставит fault
+`PlaybackUnavailable`, а `WriteAsync` начинает бросать исключение. Координатор
+`MonitoringMediaCoordinator` маппит это в `SessionLost(MediaFlowLost)` и запускает
+reconnect. Пока звонок активен, каждая новая попытка снова не получает focus; за
+`MaxAttempts` (5) попытки исчерпываются, сессия уходит в terminal `Failed`,
+foreground service вызывает `StopSession()`. После окончания звонка восстанавливаться
+некому.
+
+На Child звонок может прервать `AudioRecord` (устройство занято/микрофон замьючен).
+`CaptureUnavailable`/`AdapterFailed` аналогично трактуется как потеря media flow и
+запускает reconnect, который за время звонка исчерпывает попытки.
+
+Корневая ошибка: **локальная недоступность аудиоустройства приравнена к сетевому
+разрыву**. Сеть, transport и heartbeat при этом живы.
+
+### 1.2 Нет приглушения плееров
+
+- Уровень PCM ребёнка нигде не измеряется: нет RMS/peak/dBFS, порогов и сглаживания.
+- `AndroidAudioPlaybackSession` постоянно держит `AUDIOFOCUS_GAIN`, то есть по правилам
+  Android претендует на монопольное воспроизведение, а не на сосуществование с плеером.
+- Ducking других приложений не запрашивается; `SetWillPauseWhenDucked(true)` и
+  `LossTransientCanDuck` трактуются как полная пауза.
+- Громкость `AudioTrack` не управляется.
+
+Нужно: радионяня работает вместе с музыкой/аудиокнигой; при громком звуке ребёнка
+(плач, крик), а не при тихом шуме, плеер приглушается, а радионяня остаётся слышимой
+поверх него.
+
+## 2. Решение
+
+### 2.1 Локальный аудиосбой — восстановимый, а не разрыв сессии
+
+1. `AndroidAudioPlaybackSession`:
+   - потеря audio focus (LOSS/LOSS_TRANSIENT/LOSS_TRANSIENT_CAN_DUCK) переводит вывод
+     в **suspended**: `AudioTrack.Pause/Flush`, кадры отбрасываются, но fault не
+     ставится и `WriteAsync` не бросает;
+   - при возврате focus (`GAIN`) вывод возобновляется;
+   - если focus не дали при старте (идёт звонок), сессия всё равно стартует в
+     suspended-состоянии; периодический retry перезапрашивает focus, пока он не
+     вернётся;
+   - terminal fault остаётся только для реальной ошибки записи в устройство.
+2. `MonitoringMediaCoordinator`:
+   - при `PlaybackUnavailable`/`AdapterFailed` в parent media loop сессия не теряется:
+     playback-сессия освобождается, кадры продолжают приниматься и подтверждают
+     жизнь peer-а, playback пересоздаётся с периодом `AudioRecoveryRetryPeriod`;
+   - при `CaptureUnavailable`/`AdapterFailed` в child media loop capture
+     освобождается и пересоздаётся; пока микрофон недоступен, Child отправляет
+     кадры тишины 20 мс, чтобы media flow Parent не считался потерянным;
+   - на время восстановления публикуется `Degraded`; после успешного возобновления —
+     `MediaFlowing`;
+   - `CapturePermissionDenied` и `BufferUnavailable` остаются терминальными для
+     setup: это не временное состояние звонка.
+3. Reconnect-политика применяется только к transport/heartbeat/network-ошибкам.
+   Звонок больше не расходует `MaxAttempts`.
+
+### 2.2 Детектор громкости и ducking
+
+1. В Application появляется чистый (без Android) `AudioLevelDetector`:
+   - считает peak/RMS PCM16 mono в dBFS;
+   - порог входа `LoudThresholdDb` (по умолчанию −30 dBFS), порог выхода
+     `QuietThresholdDb` (по умолчанию −38 dBFS) — гистерезис;
+   - атака: не менее `AttackFrames` подряд выше порога (по умолчанию 3 кадра = 60 мс),
+     чтобы одиночный щелчок не приглушал музыку;
+   - удержание `HoldDuration` (по умолчанию 1.5 с) после последнего громкого кадра.
+2. `ParentAudioAttentionController` (Application) связывает детектор с портом
+   `IAudioPlaybackSession.SetAttention(bool)`:
+   - `true` — ребёнок громкий: пора приглушить другие приложения;
+   - `false` — тихо: вернуть им нормальную громкость.
+3. `AndroidAudioPlaybackSession`:
+   - больше не держит `AUDIOFOCUS_GAIN` постоянно;
+   - на `SetAttention(true)` запрашивает `AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK`
+     (API 26+) / legacy-эквивалент; плееры, соблюдающие focus, приглушаются;
+   - на `SetAttention(false)` освобождает focus, плееры возвращают громкость;
+   - собственная громкость остаётся на системной громкости media-потока; при
+     необходимости применяется программное усиление с ограничением (limiter),
+     чтобы не было клиппинга;
+   - при звонке (focus lost) ducking не запрашивается и не конкурирует с вызовом.
+4. UI/уведомление получают признак `AudioAttentionActive` (громкий звук ребёнка),
+   чтобы состояние было наблюдаемым. Это не меняет State сессии.
+
+## 3. Границы
+
+- Новых NuGet-пакетов нет.
+- Android-типы не пересекают границу Application: порт `IAudioPlaybackSession`
+  объявляет только `SetAttention(bool)`.
+- Аудио не пишется на диск, не логируется, PCM не попадает в telemetry.
+- `AudioRecord`/`AudioTrack` остаются только в `Platform.Android/Audio`.
+- Роли не меняются: Child только capture, Parent только playback.
+- Существующие пороги heartbeat/reconnect не меняются.
+
+## 4. Критерии приёмки
+
+1. Parent: потеря focus во время звонка не приводит к `SessionLost`, reconnect,
+   `Failed` и остановке foreground service. После звонка звук возобновляется
+   автоматически.
+2. Child: ошибка `AudioRecord` во время звонка не рвёт transport; после звонка
+   capture пересоздаётся, media flow возобновляется.
+3. Звонок на любом из двух устройств не исчерпывает `MaxAttempts`.
+4. Тихий шум (ниже порога) не приглушает плеер; громкий плач приглушает и удерживает
+   приглушение не менее `HoldDuration`.
+5. После окончания громкого звука плеер возвращается к нормальной громкости.
+6. Permission denied и несовместимый формат по-прежнему дают терминальную ошибку.
+7. `dotnet build` и `dotnet test` зелёные; architecture tests не нарушены.
+
+## 5. Что проверить на реальных устройствах
+
+- Входящий звонок на Parent во время MediaFlowing: связь не рвётся, после звонка звук
+  возвращается.
+- Входящий звонок на Child: Parent не уходит в Failed, после звонка звук возвращается.
+- Музыка/аудиокнига на Parent: тихий шум не duck-ит, плач duck-ит; после плача
+  громкость плеера возвращается.
+- Наушники/Bluetooth: ducking и focus ведут себя предсказуемо.

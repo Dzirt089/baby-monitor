@@ -18,16 +18,14 @@ namespace BabyMonitor.Platform.Android.Audio;
 /// задержка не растёт безгранично (AGENTS.md §7).
 /// </para>
 /// <para>
-/// Audio focus: при LOSS/LOSS_TRANSIENT/LOSS_TRANSIENT_CAN_DUCK воспроизведение сразу
-/// останавливается (<c>Pause</c>/<c>Flush</c>, звук не играет поверх звонка/другого приложения),
-/// а <see cref="WriteAsync"/> поднимает типизированную ошибку
-/// <see cref="AudioErrorCodes.PlaybackUnavailable"/>, чтобы вызывающий слой увидел отказ.
-/// AudioTrack при этом не пересоздаётся (пересоздание в callback-потоке рискованно): при возврате
-/// AUDIOFOCUS_GAIN сессия возобновляет воспроизведение (<c>Play</c>), поэтому потеря фокуса
-/// считается восстановимой. Если возобновление или
-/// запись в устройство не удались, сессия терминально завершается и последующие вызовы получают
-/// <see cref="AndroidAudioAdapterException"/>; итоговая очистка — <see cref="StopAsync"/>/
-/// <see cref="DisposeAsync"/> (идемпотентно). PCM не пишется на диск и не логируется.
+/// Audio focus: при LOSS/LOSS_TRANSIENT/LOSS_TRANSIENT_CAN_DUCK воспроизведение приостанавливается
+/// (<c>Pause</c>/<c>Flush</c>), но сессия не завершается и <see cref="WriteAsync"/> не бросает:
+/// звонок или другое приложение временно заняли звук. Фоновая задача периодически перезапрашивает
+/// focus и возобновляет воспроизведение (<c>Play</c>) без пересоздания <c>AudioTrack</c> и без
+/// разрыва media-сессии. Если focus не дали при старте, сессия стартует в suspended-состоянии.
+/// Terminal fault остаётся только для реальной ошибки записи в устройство; итоговая очистка —
+/// <see cref="StopAsync"/>/<see cref="DisposeAsync"/> (идемпотентно). PCM не пишется на диск и не
+/// логируется.
 /// </para>
 /// </remarks>
 internal sealed class AndroidAudioPlaybackSession : IAudioPlaybackSession
@@ -35,6 +33,7 @@ internal sealed class AndroidAudioPlaybackSession : IAudioPlaybackSession
     private const string LogTag = "BabyMonitor.Audio";
 
     private static readonly TimeSpan StopTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan FocusRetryPeriod = TimeSpan.FromSeconds(2);
 
     private readonly AudioManager _audioManager;
     private readonly AudioAttributes _audioAttributes;
@@ -46,10 +45,10 @@ internal sealed class AndroidAudioPlaybackSession : IAudioPlaybackSession
     private readonly object _stopGate = new();
     private readonly object _trackGate = new();
     private Task? _writerLoop;
+    private Task? _focusRetryLoop;
     private Task? _stopTask;
     private AudioTrack? _track;
     private AudioFocusRequestClass? _focusRequest;
-    private Error? _focusFault;
     private Error? _terminalFault;
     private int _focusLost;
     private int _stopped;
@@ -147,25 +146,30 @@ internal sealed class AndroidAudioPlaybackSession : IAudioPlaybackSession
         var focusError = RequestAudioFocus();
         if (focusError is not null)
         {
-            ReleaseTrack();
-            return focusError;
+            // Звонок или другое приложение уже занимают audio focus. Это не ошибка устройства:
+            // сессия продолжает жить, кадры отбрасываются, retry loop вернёт звук после звонка.
+            Interlocked.Exchange(ref _focusLost, 1);
+            Log.Warn(LogTag, "Playback started without audio focus: output suspended.");
         }
-
-        try
+        else
         {
-            track.Play();
-        }
-        catch (Exception exception)
-        {
-            Log.Warn(LogTag, "AudioTrack.Play failed: " + exception.GetType().Name);
-            AbandonAudioFocus();
-            ReleaseTrack();
-            return new Error(
-                AudioErrorCodes.PlaybackUnavailable,
-                "Не удалось запустить воспроизведение звука.");
+            try
+            {
+                track.Play();
+            }
+            catch (Exception exception)
+            {
+                Log.Warn(LogTag, "AudioTrack.Play failed: " + exception.GetType().Name);
+                AbandonAudioFocus();
+                ReleaseTrack();
+                return new Error(
+                    AudioErrorCodes.PlaybackUnavailable,
+                    "Не удалось запустить воспроизведение звука.");
+            }
         }
 
         _writerLoop = Task.Run(WriterLoopAsync);
+        _focusRetryLoop = Task.Run(FocusRetryLoopAsync);
         return null;
     }
 
@@ -260,6 +264,18 @@ internal sealed class AndroidAudioPlaybackSession : IAudioPlaybackSession
             }
         }
 
+        if (_focusRetryLoop is not null)
+        {
+            try
+            {
+                await _focusRetryLoop.WaitAsync(StopTimeout).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                Log.Warn(LogTag, "Audio focus retry loop did not stop in time.");
+            }
+        }
+
         _buffer.Complete();
         ReleaseTrack();
         AbandonAudioFocus();
@@ -324,6 +340,33 @@ internal sealed class AndroidAudioPlaybackSession : IAudioPlaybackSession
         }
     }
 
+    private async Task FocusRetryLoopAsync()
+    {
+        var cancellationToken = _stopCancellation.Token;
+        try
+        {
+            using var timer = new PeriodicTimer(FocusRetryPeriod);
+            while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
+            {
+                if (Volatile.Read(ref _focusLost) == 0 || Volatile.Read(ref _stopped) == 1)
+                {
+                    continue;
+                }
+
+                // Звонок закончился — возвращаем focus и возобновляем вывод. Пока звонок идёт,
+                // запрос отклоняется, но сессия и transport продолжают жить.
+                if (RequestAudioFocus() is null)
+                {
+                    OnAudioFocusGained();
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Штатная остановка сессии.
+        }
+    }
+
     private void WriteFrame(AudioTrack track, in BoundedAudioFrameBuffer.FrameLease lease)
     {
         // Аудиоустройство Android не документировано как потокобезопасное: запись, пауза и
@@ -377,35 +420,43 @@ internal sealed class AndroidAudioPlaybackSession : IAudioPlaybackSession
     [SupportedOSPlatform("android26.0")]
     private Error? RequestAudioFocusModern()
     {
-        AudioFocusRequestClass? request;
-        try
-        {
-            var requestBuilder = new AudioFocusRequestClass.Builder(AudioFocus.Gain);
-            requestBuilder.SetAudioAttributes(_audioAttributes);
-            requestBuilder.SetOnAudioFocusChangeListener(_focusListener);
-            // Duck не подходит радионяне: при ducking останавливаем воспроизведение целиком.
-            requestBuilder.SetWillPauseWhenDucked(true);
-            request = requestBuilder.Build();
-        }
-        catch (Exception exception)
-        {
-            Log.Warn(LogTag, "Audio focus request build failed: " + exception.GetType().Name);
-            return new Error(
-                AudioErrorCodes.PlaybackUnavailable,
-                "Не удалось запросить аудиофокус для воспроизведения.");
-        }
-
+        var existing = _focusRequest;
+        AudioFocusRequestClass? request = existing;
         if (request is null)
         {
-            return new Error(
-                AudioErrorCodes.PlaybackUnavailable,
-                "Не удалось запросить аудиофокус для воспроизведения.");
+            try
+            {
+                var requestBuilder = new AudioFocusRequestClass.Builder(AudioFocus.Gain);
+                requestBuilder.SetAudioAttributes(_audioAttributes);
+                requestBuilder.SetOnAudioFocusChangeListener(_focusListener);
+                // Duck не подходит радионяне: при ducking останавливаем воспроизведение целиком.
+                requestBuilder.SetWillPauseWhenDucked(true);
+                request = requestBuilder.Build();
+            }
+            catch (Exception exception)
+            {
+                Log.Warn(LogTag, "Audio focus request build failed: " + exception.GetType().Name);
+                return new Error(
+                    AudioErrorCodes.PlaybackUnavailable,
+                    "Не удалось запросить аудиофокус для воспроизведения.");
+            }
+
+            if (request is null)
+            {
+                return new Error(
+                    AudioErrorCodes.PlaybackUnavailable,
+                    "Не удалось запросить аудиофокус для воспроизведения.");
+            }
         }
 
         var result = _audioManager.RequestAudioFocus(request);
         if (result != AudioFocusRequest.Granted)
         {
-            request.Dispose();
+            if (existing is null)
+            {
+                request.Dispose();
+            }
+
             return new Error(
                 AudioErrorCodes.PlaybackUnavailable,
                 "Аудиофокус занят другим приложением: воспроизведение недоступно.");
@@ -499,13 +550,7 @@ internal sealed class AndroidAudioPlaybackSession : IAudioPlaybackSession
     private void OnAudioFocusLost()
     {
         Interlocked.Exchange(ref _focusLost, 1);
-        var fault = new Error(
-            AudioErrorCodes.PlaybackUnavailable,
-            "Воспроизведение приостановлено: аудиофокус передан другому приложению.");
-        if (Interlocked.CompareExchange(ref _focusFault, fault, null) is null)
-        {
-            Log.Warn(LogTag, "Audio focus lost: output paused.");
-        }
+        Log.Warn(LogTag, "Audio focus lost: output suspended until focus returns.");
 
         lock (_trackGate)
         {
@@ -529,7 +574,6 @@ internal sealed class AndroidAudioPlaybackSession : IAudioPlaybackSession
         }
 
         Interlocked.Exchange(ref _focusLost, 0);
-        Interlocked.Exchange(ref _focusFault, null);
         lock (_trackGate)
         {
             var track = _track;
@@ -554,7 +598,7 @@ internal sealed class AndroidAudioPlaybackSession : IAudioPlaybackSession
 
     private void ThrowIfUnavailable()
     {
-        var fault = Volatile.Read(ref _focusFault) ?? Volatile.Read(ref _terminalFault);
+        var fault = Volatile.Read(ref _terminalFault);
         if (fault is not null)
         {
             throw new AndroidAudioAdapterException(fault, "Воспроизведение недоступно.");
