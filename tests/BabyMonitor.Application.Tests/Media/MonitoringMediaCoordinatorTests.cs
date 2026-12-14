@@ -1887,6 +1887,44 @@ public sealed class MonitoringMediaCoordinatorTests
         Assert.Equal(MediaSessionState.Stopped, stop.Value.State);
     }
 
+    [Fact]
+    public async Task Parent_громкий_звук_включает_attention_а_тихий_снимает()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        await using var coordinator = harness.Create(DeviceRole.Parent);
+        await coordinator.StartAsync(CancellationToken.None);
+        harness.Discovery.LastSession!.AddPeer(CreatePeer());
+        await WaitForStateAsync(coordinator, MediaSessionState.Connected);
+        await WaitUntilAsync(() => harness.Playback.LastSession is not null, "playback стартовал");
+
+        var playback = harness.Playback.LastSession!;
+        for (var index = 0; index < AudioLevelOptions.DefaultAttackFrames; index++)
+        {
+            transport.PushEncodedFrame(new byte[] { 1 });
+        }
+
+        await WaitUntilAsync(
+            () => playback.GetAttentionChanges().Count > 0,
+            "attention включён на громком звуке");
+        Assert.True(playback.GetAttentionChanges()[^1]);
+
+        // Тишина должна снять attention только после hold-периода, не сразу.
+        harness.Codec.DecodedPayloadFill = [0x00];
+        for (var index = 0; index < AudioLevelOptions.DefaultHoldFrames; index++)
+        {
+            transport.PushEncodedFrame(new byte[] { 2 });
+        }
+
+        await WaitUntilAsync(
+            () => playback.GetAttentionChanges().Count > 1
+                && !playback.GetAttentionChanges()[^1],
+            "attention снят после hold-периода");
+        Assert.False(playback.GetAttentionChanges()[^1]);
+    }
+
     private static DiscoveredPeer CreatePeer(string discoveryId, string host) => new(
         discoveryId,
         new TransportEndpoint(host, PeerDiscoveryConstants.ProvisionalTransportPort),

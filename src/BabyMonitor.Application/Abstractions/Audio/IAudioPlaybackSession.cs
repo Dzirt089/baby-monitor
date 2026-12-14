@@ -11,6 +11,15 @@ public interface IAudioPlaybackSession : IAsyncDisposable
     AudioFormat Format { get; }
 
     /// <summary>
+    /// Включает или выключает приоритет радионяни. При <see langword="true"/> реализация
+    /// приглушает другие плееры через audio focus (may-duck) и оставляет собственный вывод
+    /// слышимым; при <see langword="false"/> возвращает им нормальную громкость. Вызов
+    /// идемпотентен и не блокирует media loop.
+    /// </summary>
+    /// <param name="active">true — звук ребёнка громкий, нужен приоритет.</param>
+    void SetAttention(bool active);
+
+    /// <summary>
     /// Записывает PCM-блок в воспроизведение. Не блокирует UI-поток; очередь ограничена, при
     /// переполнении допускается отбрасывание старых данных (latency не растёт безгранично).
     /// Runtime-отказ устройства (включая потерю audio focus) может подниматься как

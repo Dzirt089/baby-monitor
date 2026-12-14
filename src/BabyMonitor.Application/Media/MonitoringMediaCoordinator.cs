@@ -1444,6 +1444,8 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
         var failure = new TaskCompletionSource<Error>(TaskCreationOptions.RunContinuationsAsynchronously);
         var mediaFlowing = false;
         var audioDegraded = false;
+        var attentionActive = false;
+        var levelDetector = new AudioLevelDetector();
         var pendingReleases = new List<Task>();
 
         EventHandler<RealtimeTransportStateChangedEventArgs> transportHandler = (_, args) =>
@@ -1535,6 +1537,11 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
                             {
                                 playback = retryResult.Value;
                                 SetPlaybackActive(true);
+                                if (attentionActive)
+                                {
+                                    playback.SetAttention(true);
+                                }
+
                                 if (mediaFlowing)
                                 {
                                     PublishMediaFlowing();
@@ -1588,26 +1595,6 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
                         var payload = received.Current.Payload;
                         mediaCts.Token.ThrowIfCancellationRequested();
 
-                        if (playback is null)
-                        {
-                            // Локальный playback недоступен (звонок занял устройство): кадр
-                            // отбрасывается, но media flow и peer-alive остаются подтверждёнными.
-                            if (!audioDegraded)
-                            {
-                                PublishDegraded(DisconnectReason.MediaFlowLost);
-                                audioDegraded = true;
-                            }
-
-                            if (!mediaFlowing)
-                            {
-                                mediaFlowing = true;
-                                Volatile.Write(ref mediaFlowingFlag[0], true);
-                            }
-
-                            continue;
-                        }
-
-                        var activePlayback = playback;
                         int decodedBytes;
                         try
                         {
@@ -1633,6 +1620,33 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
                                 mediaFlowing);
                         }
 
+                        var attention = levelDetector.Process(pcmBuffer.AsSpan(0, decodedBytes));
+                        if (attention != attentionActive)
+                        {
+                            attentionActive = attention;
+                            playback?.SetAttention(attention);
+                        }
+
+                        if (playback is null)
+                        {
+                            // Локальный playback недоступен (звонок занял устройство): кадр
+                            // отбрасывается, но media flow и peer-alive остаются подтверждёнными.
+                            if (!audioDegraded)
+                            {
+                                PublishDegraded(DisconnectReason.MediaFlowLost);
+                                audioDegraded = true;
+                            }
+
+                            if (!mediaFlowing)
+                            {
+                                mediaFlowing = true;
+                                Volatile.Write(ref mediaFlowingFlag[0], true);
+                            }
+
+                            continue;
+                        }
+
+                        var activePlayback = playback;
                         Error? playbackError = null;
                         try
                         {

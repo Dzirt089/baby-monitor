@@ -819,6 +819,24 @@ internal sealed class FakeAudioPlaybackSession : IAudioPlaybackSession
 
     public int DisposeCalls { get; private set; }
 
+    private readonly List<bool> _attentionChanges = new();
+
+    public IReadOnlyList<bool> GetAttentionChanges()
+    {
+        lock (_sync)
+        {
+            return _attentionChanges.ToArray();
+        }
+    }
+
+    public void SetAttention(bool active)
+    {
+        lock (_sync)
+        {
+            _attentionChanges.Add(active);
+        }
+    }
+
     public IReadOnlyList<byte[]> GetWrittenPcm()
     {
         lock (_sync)
@@ -871,7 +889,7 @@ internal sealed class FakeAudioCodec : IAudioCodec, IDisposable
 
     public byte[] EncodedPayload { get; set; } = [0xAA, 0xBB];
 
-    public byte[] DecodedPayloadFill => [0x55];
+    public byte[] DecodedPayloadFill { get; set; } = [0x55];
 
     public IReadOnlyList<int> GetEncodedPcmLengths()
     {
