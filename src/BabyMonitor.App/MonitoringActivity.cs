@@ -8,6 +8,7 @@ using BabyMonitor.App.Presentation;
 using BabyMonitor.Application.Abstractions.Monitoring;
 using BabyMonitor.Application.Media;
 using BabyMonitor.Application.Monitoring;
+using BabyMonitor.Application.Results;
 using BabyMonitor.Domain.Devices;
 using BabyMonitor.Platform.Android.ForegroundServices;
 
@@ -214,11 +215,10 @@ public sealed class MonitoringActivity : PermissionActivity
             _error.Visibility = hasError ? ViewStates.Visible : ViewStates.Gone;
             if (hasError)
             {
-                var errorText = string.Format(
-                    System.Globalization.CultureInfo.InvariantCulture,
-                    GetString(Resource.String.monitoring_error_format),
+                var errorText = UserErrorFormatter.ForUser(
                     _model.ErrorCode,
-                    _model.ErrorMessage);
+                    _model.ErrorMessage,
+                    GetString(Resource.String.monitoring_unexpected_error));
                 SetTextIfChanged(_error, errorText, ref _lastErrorText);
             }
         }

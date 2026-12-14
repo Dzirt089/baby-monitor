@@ -19,11 +19,39 @@
             android:textSize="28sp"
             android:textStyle="bold" />
 
+        <!-- Компактная карточка сценария: два телефона, одна Wi-Fi, не медицинское изделие. -->
+        <LinearLayout
+            android:id="@+id/onboarding_card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:background="@drawable/bg_info_card"
+            android:orientation="vertical"
+            android:padding="16dp">
+
+            <TextView
+                android:id="@+id/onboarding_title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/onboarding_title"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/onboarding_body"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:lineSpacingMultiplier="1.1"
+                android:text="@string/onboarding_body"
+                android:textSize="14sp" />
+        </LinearLayout>
+
         <TextView
             android:id="@+id/role_note"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
+            android:layout_marginTop="20dp"
             android:gravity="center"
             android:text="@string/role_note"
             android:textSize="15sp" />
@@ -32,10 +60,18 @@
             android:id="@+id/role_child"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="24dp"
+            android:layout_marginTop="16dp"
             android:minHeight="56dp"
             android:contentDescription="@string/cd_role_child"
             android:text="@string/role_child_button" />
+
+        <TextView
+            android:id="@+id/role_child_hint"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="@string/role_child_hint"
+            android:textSize="13sp" />
 
         <Button
             android:id="@+id/role_parent"
@@ -45,6 +81,14 @@
             android:minHeight="56dp"
             android:contentDescription="@string/cd_role_parent"
             android:text="@string/role_parent_button" />
+
+        <TextView
+            android:id="@+id/role_parent_hint"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="@string/role_parent_hint"
+            android:textSize="13sp" />
 
         <Button
             android:id="@+id/updates_button"

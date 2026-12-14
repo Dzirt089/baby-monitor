@@ -5,6 +5,7 @@ using Android.Views;
 using Android.Widget;
 using BabyMonitor.App.Composition;
 using BabyMonitor.App.Presentation;
+using BabyMonitor.Application.Results;
 using OperationCanceledException = System.OperationCanceledException;
 
 namespace BabyMonitor.App;
@@ -173,11 +174,10 @@ public sealed class UpdateActivity : PermissionActivity
             _error.Visibility = hasError ? ViewStates.Visible : ViewStates.Gone;
             if (hasError)
             {
-                _error.Text = string.Format(
-                    CultureInfo.InvariantCulture,
-                    GetString(Resource.String.update_error_format),
+                _error.Text = UserErrorFormatter.ForUser(
                     _model.ErrorCode,
-                    _model.ErrorMessage);
+                    _model.ErrorMessage,
+                    GetString(Resource.String.update_status_failed));
             }
         }
 

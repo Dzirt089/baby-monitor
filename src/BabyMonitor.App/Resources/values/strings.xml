@@ -1,12 +1,15 @@
 <resources>
     <string name="app_name">Радионяня</string>
-    <string name="bootstrap_status">Каркас приложения создан. Мониторинг, обнаружение устройств и передача звука ещё не реализованы.</string>
-    <string name="bootstrap_note">Приложение не является медицинским изделием и не заменяет наблюдение взрослого.</string>
+
+    <string name="onboarding_title">Как это работает</string>
+    <string name="onboarding_body">Нужны два телефона в одной Wi-Fi-сети. Телефон у ребёнка слушает комнату и передаёт звук, ваш телефон его воспроизводит. Сначала выберите роль на каждом телефоне и сопряжите их по QR-коду. Приложение не является медицинским изделием и не заменяет наблюдение взрослого.</string>
 
     <string name="role_note">Выберите роль этого устройства. Ребёнок передаёт звук, родитель слушает. Роль можно сменить только остановив мониторинг.</string>
     <string name="role_child_button">Я ребёнок</string>
+    <string name="role_child_hint">Телефон у ребёнка: использует только микрофон и передаёт звук вашему телефону.</string>
     <string name="role_parent_button">Я родитель</string>
-    <string name="role_media_note">Передача звука добавлена в v0.3.0; работоспособность на двух устройствах ещё не подтверждена. Приложение не является медицинским изделием.</string>
+    <string name="role_parent_hint">Ваш телефон: использует только динамик и воспроизводит звук с телефона у ребёнка.</string>
+    <string name="role_media_note">Звук передаётся между двумя телефонами в одной Wi-Fi-сети. Приложение не является медицинским изделием и не заменяет наблюдение взрослого.</string>
 
     <string name="monitoring_label">Мониторинг</string>
     <string name="monitoring_title_child">Режим ребёнка</string>
@@ -15,7 +18,7 @@
     <string name="monitoring_start">Запустить мониторинг</string>
     <string name="monitoring_stop">Остановить</string>
     <string name="monitoring_back">Назад</string>
-    <string name="monitoring_media_note">Передача звука добавлена в v0.3.0; слышимость на двух устройствах ещё не подтверждена — проверьте перед использованием.</string>
+    <string name="monitoring_media_note">Звук идёт с телефона у ребёнка на ваш телефон по одной Wi-Fi-сети. Перед использованием проверьте слышимость в вашей квартире.</string>
     <string name="monitoring_unexpected_error">Не удалось выполнить операцию. Повторите позже.</string>
     <string name="monitoring_state_initial">Не запущено</string>
     <string name="monitoring_state_starting">Запуск…</string>
@@ -31,7 +34,6 @@
     <string name="monitoring_role_child">Ребёнок</string>
     <string name="monitoring_role_parent">Родитель</string>
     <string name="monitoring_diagnostics_format">Роль: {0} · Состояние: {1} · Media: {2}</string>
-    <string name="monitoring_error_format">{0}: {1}</string>
     <string name="cd_role_child">Выбрать роль ребёнка</string>
     <string name="cd_role_parent">Выбрать роль родителя</string>
     <string name="cd_monitoring_start">Запустить мониторинг</string>
@@ -86,10 +88,8 @@
     <string name="pairing_forget_confirm_positive">Забыть</string>
     <string name="pairing_forget_confirm_negative">Отмена</string>
     <string name="pairing_repair">Сопрячь заново</string>
-    <string name="pairing_skip">Продолжить без сопряжения</string>
-    <string name="pairing_media_note">Сопряжение выполняется офлайн через QR. Передача звука добавлена в v0.3.0; работоспособность на двух устройствах ещё не подтверждена.</string>
-    <string name="pairing_back">Назад</string>
-    <string name="pairing_error_format">{0}: {1}</string>
+    <string name="pairing_media_note">Сопряжение выполняется офлайн через QR-код. После него звук идёт с телефона у ребёнка на ваш телефон по одной Wi-Fi-сети. Приложение не является медицинским изделием.</string>
+    <string name="pairing_back">Отменить сопряжение</string>
     <string name="pairing_unexpected_error">Не удалось выполнить операцию сопряжения. Повторите позже.</string>
     <string name="pairing_no_camera_permission">Нет разрешения на камеру: используйте вставку QR-текста.</string>
 
@@ -113,7 +113,6 @@
     <string name="diagnostics_back">Назад</string>
     <string name="diagnostics_progress_cd">Обновление диагностики</string>
     <string name="diagnostics_media_note">Диагностика показывает состояние signaling/media без аудиоданных, секретов и приватных данных.</string>
-    <string name="diagnostics_error_format">{0}: {1}</string>
     <string name="diagnostics_unexpected_error">Не удалось обновить диагностику. Повторите позже.</string>
     <string name="monitoring_diagnostics_button">Диагностика</string>
     <!-- 009: app auto-update (GitHub Releases) -->
@@ -132,11 +131,10 @@
     <string name="update_status_install_succeeded">Установка подтверждена</string>
     <string name="update_status_install_cancelled">Установка отменена</string>
     <string name="update_status_failed">Не удалось выполнить операцию</string>
-    <string name="update_check_button">ПРОВЕРИТЬ ОБНОВЛЕНИЯ</string>
-    <string name="update_install_button">СКАЧАТЬ И УСТАНОВИТЬ</string>
+    <string name="update_check_button">Проверить обновления</string>
+    <string name="update_install_button">Скачать и установить</string>
     <string name="update_auto_check">Проверять автоматически раз в сутки (только Wi-Fi)</string>
     <string name="update_back">Назад</string>
-    <string name="update_error_format">{0}: {1}</string>
     <string name="update_network_note">Обновления скачиваются только по Wi-Fi; установку подтверждает пользователь.</string>
     <string name="update_progress_cd">Загрузка обновления</string>
     <string name="cd_update_check">Проверить обновления</string>

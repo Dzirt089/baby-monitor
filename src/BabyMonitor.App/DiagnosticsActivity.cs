@@ -11,6 +11,7 @@ using BabyMonitor.Application.Abstractions.Monitoring;
 using BabyMonitor.Application.Diagnostics;
 using BabyMonitor.Application.Media;
 using BabyMonitor.Application.Pairing;
+using BabyMonitor.Application.Results;
 using BabyMonitor.Domain.Devices;
 using BabyMonitor.Platform.Android.ForegroundServices;
 using OperationCanceledException = System.OperationCanceledException;
@@ -117,12 +118,7 @@ public sealed class DiagnosticsActivity : PermissionActivity
         catch (Exception exception)
         {
             // InitializeAsync — UI entry point: ошибка уже отображена через RefreshScreenAsync.
-            _errorText!.Visibility = ViewStates.Visible;
-            _errorText.Text = string.Format(
-                CultureInfo.CurrentCulture,
-                GetString(Resource.String.diagnostics_error_format),
-                "diagnostics.failed." + exception.GetType().Name,
-                GetString(Resource.String.diagnostics_unexpected_error));
+            ShowDiagnosticsError("diagnostics.failed." + exception.GetType().Name, null);
         }
     }
 
@@ -162,12 +158,7 @@ public sealed class DiagnosticsActivity : PermissionActivity
         catch (Exception exception)
         {
             // Экран диагностики не должен падать: ошибка уже отображается через модель.
-            _errorText!.Visibility = ViewStates.Visible;
-            _errorText.Text = string.Format(
-                CultureInfo.CurrentCulture,
-                GetString(Resource.String.diagnostics_error_format),
-                "diagnostics.failed." + exception.GetType().Name,
-                GetString(Resource.String.diagnostics_unexpected_error));
+            ShowDiagnosticsError("diagnostics.failed." + exception.GetType().Name, null);
         }
         finally
         {
@@ -230,14 +221,23 @@ public sealed class DiagnosticsActivity : PermissionActivity
         _errorText!.Visibility = string.IsNullOrWhiteSpace(_model.ErrorCode) ? ViewStates.Gone : ViewStates.Visible;
         if (!string.IsNullOrWhiteSpace(_model.ErrorCode))
         {
-            _errorText.Text = string.Format(
-                CultureInfo.CurrentCulture,
-                GetString(Resource.String.diagnostics_error_format),
-                _model.ErrorCode,
-                _model.ErrorMessage);
+            ShowDiagnosticsError(_model.ErrorCode, _model.ErrorMessage);
         }
 
         RenderTrustedDevices(snapshot?.TrustedDevices ?? Array.Empty<PairedDeviceSummary>());
+    }
+
+    /// <summary>
+    /// Экран диагностики — единственное место, где пользователь (и поддержка) видит код ошибки
+    /// рядом с текстом; форматирование вынесено в Application, чтобы правило было однозначным.
+    /// </summary>
+    private void ShowDiagnosticsError(string? code, string? message)
+    {
+        _errorText!.Visibility = ViewStates.Visible;
+        _errorText.Text = UserErrorFormatter.ForDiagnostics(
+            code,
+            message,
+            GetString(Resource.String.diagnostics_unexpected_error));
     }
 
     private void RenderTrustedDevices(IReadOnlyList<PairedDeviceSummary> devices)

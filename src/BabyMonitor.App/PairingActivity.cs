@@ -73,7 +73,6 @@ public sealed class PairingActivity : PermissionActivity
     private Button? _continueMonitoring;
     private Button? _forget;
     private Button? _repair;
-    private Button? _skip;
     private Button? _back;
 
     /// <summary>Создаёт Activity.</summary>
@@ -196,7 +195,6 @@ public sealed class PairingActivity : PermissionActivity
         _continueMonitoring = FindViewById<Button>(Resource.Id.pairing_continue_monitoring);
         _forget = FindViewById<Button>(Resource.Id.pairing_forget);
         _repair = FindViewById<Button>(Resource.Id.pairing_repair);
-        _skip = FindViewById<Button>(Resource.Id.pairing_skip);
         _back = FindViewById<Button>(Resource.Id.pairing_back);
     }
 
@@ -208,8 +206,7 @@ public sealed class PairingActivity : PermissionActivity
         _confirm!.Click += async (_, _) => await ExecuteAsync(() => ConfirmAsync(userConfirmed: true));
         _reject!.Click += async (_, _) => await ExecuteAsync(() => ConfirmAsync(userConfirmed: false));
         _continueMonitoring!.Click += (_, _) => OpenMonitoring();
-        _skip!.Click += (_, _) => OpenMonitoring();
-        _back!.Click += (_, _) => Finish();
+        _back!.Click += (_, _) => CancelPairingAndFinish();
         _forget!.Click += (_, _) => ShowForgetConfirmation();
         _repair!.Click += async (_, _) => await ExecuteAsync(StartRepairAsync);
     }
@@ -506,6 +503,17 @@ public sealed class PairingActivity : PermissionActivity
         Finish();
     }
 
+    /// <summary>
+    /// Отмена сопряжения: незавершённая сессия отменяется у обеих flow-моделей, чтобы протокол
+    /// не остался висеть в ожидании, и экран закрывается. Доверенное сопряжение это не затрагивает.
+    /// </summary>
+    private void CancelPairingAndFinish()
+    {
+        _childModel?.Cancel();
+        _parentModel?.Cancel();
+        Finish();
+    }
+
     private void OnScannerCodeDetected(object? sender, QrCameraScanner.QrCodeDetectedEventArgs args) =>
         RunOnUiThread(() => BeginConsume(args.Payload));
 
@@ -593,7 +601,7 @@ public sealed class PairingActivity : PermissionActivity
         _note.Visibility = state is PairingFlowState.Completed ? ViewStates.Gone : ViewStates.Visible;
         _progress!.Visibility = busy ? ViewStates.Visible : ViewStates.Gone;
 
-        RenderError(state);
+        RenderError();
 
         var showTrusted = trusted.HasTrustedPeer
             && (state is PairingFlowState.Completed
@@ -686,9 +694,6 @@ public sealed class PairingActivity : PermissionActivity
         _cameraContainer!.Visibility = _cameraActive ? ViewStates.Visible : ViewStates.Gone;
         _cameraCancel!.Visibility = _cameraActive ? ViewStates.Visible : ViewStates.Gone;
 
-        _skip!.Visibility = state is PairingFlowState.Completed || hasTrustedPeer
-            ? ViewStates.Gone
-            : ViewStates.Visible;
         _back!.Enabled = !busy;
     }
 
@@ -708,7 +713,7 @@ public sealed class PairingActivity : PermissionActivity
             : string.Empty;
     }
 
-    private void RenderError(PairingFlowState state)
+    private void RenderError()
     {
         var code = _localErrorCode ?? GetModelErrorCode();
         var message = _localErrorMessage ?? GetModelErrorMessage();
@@ -719,11 +724,10 @@ public sealed class PairingActivity : PermissionActivity
         }
 
         _error!.Visibility = ViewStates.Visible;
-        _error.Text = string.Format(
-            CultureInfo.CurrentCulture,
-            GetString(Resource.String.pairing_error_format),
-            code ?? state.ToString(),
-            message ?? GetString(Resource.String.pairing_unexpected_error));
+        _error.Text = UserErrorFormatter.ForUser(
+            code,
+            message,
+            GetString(Resource.String.pairing_unexpected_error));
     }
 
     private PairingFlowState GetState() => _role is DeviceRole.Child
