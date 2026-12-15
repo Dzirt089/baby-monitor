@@ -85,7 +85,101 @@
 - **Чем проверено:** `StoreReadinessTests` 6/6; `dotnet build BabyMonitor.slnx -c Release` — 0/0;
   `dotnet test --no-build -c Release` — 795/795 (Domain 48, Architecture 110, Infrastructure 232,
   Application 405); `rg` по битой кодировке пуст; `git diff --check` чист. Ниже вставлен вывод команд.
-- **Проверить на другой машине:** Android/AAB publish (dry-run и signed), YAML/release workflow,
-  GitHub Actions, реальные скриншоты/устройства, стор-ревью, юридическая проверка privacy/terms
-  владельцем/юристом.
+- **Проверить на другой машине:** см. раздел «Что осталось на другой машине» ниже —
+  Android/AAB publish (dry-run и signed), YAML/release workflow, GitHub Actions, реальные
+  скриншоты/устройства, стор-ревью, юридическая проверка privacy/terms владельцем/юристом.
 - **Решение:** `DECISIONS.md`
+
+## Что осталось на другой машине
+
+> Все внешние проверки — на другой машине (владелец). В этом окружении выполнялись только
+> build/test/format/vuln на SDK 11; Android/AAB/CI/store/device здесь не проверялись.
+
+### 1. Получить ветку
+
+```bash
+git clone --branch feature/gold-standard https://github.com/Dzirt089/baby-monitor.git
+cd baby-monitor
+# или в существующем клоне:
+git fetch origin feature/gold-standard
+git checkout feature/gold-standard
+git pull --ff-only origin feature/gold-standard
+git log --oneline -3   # ожидается 9fd3cf3 (или новее) и b323b78
+```
+
+**Требования:** .NET SDK `10.0.400` из `global.json` (`dotnet --version`), Android workload
+(`dotnet workload install android`), JDK 17+ (CI — Temurin 21), Android SDK platform `android-36`,
+build-tools `36.0.0`, platform-tools; при необходимости задать `ANDROID_HOME`/`ANDROID_SDK_ROOT`.
+
+### 2. Локальный gate (обязательно)
+
+```bash
+dotnet workload restore BabyMonitor.slnx   # если android workload ещё не установлен
+dotnet restore BabyMonitor.slnx
+dotnet build BabyMonitor.slnx --no-restore -c Release
+dotnet format BabyMonitor.slnx --verify-no-changes --no-restore
+dotnet list BabyMonitor.slnx package --vulnerable --include-transitive
+dotnet test BabyMonitor.slnx --no-build -c Release
+```
+
+Ожидается: build — 0 ошибок / 0 предупреждений; format — exit 0; vuln — уязвимых пакетов нет;
+тесты — **795/795** (Domain 48, Architecture 110, Infrastructure 232, Application 405),
+включая `StoreReadinessTests` 6/6.
+
+### 3. Android / AAB dry-run (unsigned, без секретов)
+
+```bash
+dotnet publish src/BabyMonitor.App/BabyMonitor.App.csproj \
+  -c Release -f net10.0-android --no-restore \
+  -p:AndroidPackageFormat=aab -p:AndroidKeyStore=false \
+  -o artifacts/dry-run-aab
+ls artifacts/dry-run-aab/*.aab
+unzip -l artifacts/dry-run-aab/*.aab | grep 'base/manifest/AndroidManifest.xml'
+```
+
+Ожидается: AAB собирается; это диагностический unsigned/dry-run артефакт, не для публикации.
+
+### 4. GitHub Actions: dry-run AAB
+
+Actions → **Release** → **Run workflow** → ветка `feature/gold-standard` (`workflow_dispatch`).
+Проверить: verify job зелёный; artifact `release-dry-run-aab` (хранение 7 дней); GitHub Release
+не создан; production-подпись не использовалась.
+
+### 5. GitHub Actions: signed store AAB (владелец, после настройки Environment `release`)
+
+- Secrets Environment `release`: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEY_ALIAS`,
+  `ANDROID_KEY_PASSWORD`, `ANDROID_KEYSTORE_PASSWORD` (только в GitHub, не в репозиторий).
+- В `CHANGELOG.md` должна быть секция `## [<VERSION>]` для нового тега; тег
+  `vMAJOR.MINOR.PATCH` создаёт/пушит владелец.
+- После run: artifact `store-aab` (14 дней, с `app-release.aab.sha256`); `Create GitHub Release`
+  содержит только APK/sha256/update-manifest (без `.aab`/`store-aab`); подпись не `CN=Android Debug`.
+- Скачать и проверить:
+
+```bash
+sha256sum -c app-release.aab.sha256
+jarsigner -verify artifacts/store-aab/*.aab
+jarsigner -verify -verbose -certs artifacts/store-aab/*.aab | grep 'CN=Android Debug'   # не должно находиться
+unzip -l artifacts/store-aab/*.aab | grep 'base/manifest/AndroidManifest.xml'
+```
+
+### 6. Стор (вручную, owner-gated)
+
+- Выбрать магазин (Google Play / RuStore / только GitHub Releases), контактный email/сайт,
+  юридические реквизиты, видимость репозитория; решить `REQUEST_INSTALL_PACKAGES`/side-load
+  автообновление vs политика магазина и Play App Signing (влияние на сертификат side-load).
+- Проверить владельцем/юристом `docs/legal/privacy-policy-ru.md` и
+  `terms-and-disclaimer-ru.md`, а также SIPSorcery Additional Use Restriction.
+- Подготовить ассеты по `docs/store/assets-checklist.md` (иконка 512×512, feature graphic
+  1024×500, 2–8 реальных скриншотов), заполнить листинг по `docs/store/listing-ru.md`,
+  Data Safety и FGS declarations по `docs/store/data-safety-ru.md`; загрузить AAB вручную;
+  стор-ревью и публикация — только владелец.
+- Закрыть device-матрицу 007 (OEM/soak/a11y/calls/BT/TalkBack и др.).
+
+### 7. Открытые задачи 008
+
+- Owner-gated/blocked: **T004, T006, T010, T011, T013**; критерии **AC-006, AC-009** остаются
+  открытыми (`- [ ]`).
+- Не закрыты и требуют решений/полных процедур: **T003** (ротация keystore/dry-run после неё),
+  **T005** (rollback), **T007** (лицензия/third-party после решения T006), **T014** (полный
+  incident runbook), **T015** (финальный release checklist).
+- Подробности: `docs/operations/008-exit-report.md`, `.specify/specs/008-release-readiness/tasks.md`.

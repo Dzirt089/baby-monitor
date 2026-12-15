@@ -54,3 +54,37 @@
   T005 (rollback описан лишь частично), T007 (SIPSorcery restriction помечена, но лицензия проекта
   — T006 — не решена), T013 (version policy 1.0.0), T014 (incident runbook — черновик),
   T015 (финальный release checklist не создан). T010/T011 остаются blocked, AC-006/AC-009 — открыты.
+
+## Что осталось сделать на другой машине
+
+Полный чек-лист с командами — `02-с-нуля/TASK.md`, раздел «Что осталось на другой машине».
+
+1. **Получить ветку:** `feature/gold-standard`, ожидаемый HEAD `9fd3cf3` или новее
+   (`git fetch origin feature/gold-standard`, `git checkout feature/gold-standard`,
+   `git pull --ff-only origin feature/gold-standard`).
+2. **Локальный gate:** .NET SDK `10.0.400` из `global.json`, Android workload, JDK 17+, Android SDK
+   platform `android-36` / build-tools `36.0.0`; выполнить:
+   `dotnet restore BabyMonitor.slnx`, `dotnet build BabyMonitor.slnx --no-restore -c Release`,
+   `dotnet format BabyMonitor.slnx --verify-no-changes --no-restore`,
+   `dotnet list BabyMonitor.slnx package --vulnerable --include-transitive`,
+   `dotnet test BabyMonitor.slnx --no-build -c Release`. Ожидается: build 0/0, format exit 0,
+   уязвимых пакетов нет, тесты **795/795** (включая `StoreReadinessTests` 6/6).
+3. **Android/AAB dry-run без секретов:** `dotnet publish src/BabyMonitor.App/BabyMonitor.App.csproj
+   -c Release -f net10.0-android --no-restore -p:AndroidPackageFormat=aab -p:AndroidKeyStore=false
+   -o artifacts/dry-run-aab`; проверить наличие `*.aab` и `base/manifest/AndroidManifest.xml`.
+4. **GitHub Actions dry-run AAB:** Actions → Release → Run workflow → `feature/gold-standard`;
+   проверить artifact `release-dry-run-aab` (7 дней), отсутствие GitHub Release и production-подписи.
+5. **GitHub Actions signed store AAB (владелец):** secrets Environment `release`
+   (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`,
+   `ANDROID_KEYSTORE_PASSWORD`), секция `## [<VERSION>]` в `CHANGELOG.md`, тег `vMAJOR.MINOR.PATCH`;
+   проверить artifact `store-aab` (14 дней, `app-release.aab.sha256`), `Create GitHub Release`
+   только с APK/sha256/update-manifest, подпись не `CN=Android Debug`; локально:
+   `sha256sum -c app-release.aab.sha256`, `jarsigner -verify`, `unzip -l ... base/manifest/AndroidManifest.xml`.
+6. **Стор (владелец, вручную):** выбор магазина/контактов/видимости, юридическая проверка
+   privacy/terms и SIPSorcery Additional Use Restriction, решение по `REQUEST_INSTALL_PACKAGES`/
+   side-load автообновлению и Play App Signing, ассеты по `docs/store/assets-checklist.md` (512×512,
+   1024×500, 2–8 реальных скриншотов), листинг/Data Safety/FGS declarations, ручная загрузка AAB,
+   стор-ревью и публикация.
+7. **Device-матрица 007:** OEM/soak/a11y/calls/BT/TalkBack и остальные незакрытые device-проверки.
+8. **Открытые задачи 008:** T004/T006/T010/T011/T013 (owner-gated/blocked), AC-006/AC-009,
+   а также T003/T005/T007/T014/T015 (требуют решений/полных процедур владельца).
