@@ -59,6 +59,11 @@ ML/детектор плача, несколько одновременных с
 - [docs/architecture/adr/](docs/architecture/adr/) — журнал архитектурных решений.
 - [.specify/specs/000-bootstrap/](.specify/specs/000-bootstrap/) — spec/plan/tasks текущей фазы.
 - [CHANGELOG.md](CHANGELOG.md) — выпущенные пользовательские изменения.
+- [docs/legal/privacy-policy-ru.md](docs/legal/privacy-policy-ru.md) — черновик политики
+  конфиденциальности (аудио не записывается/не отправляется; нет аккаунтов/аналитики/рекламы).
+- [docs/store/README.md](docs/store/README.md) — store-досье и owner-gated решения для публикации.
+- [docs/operations/store-release-runbook.md](docs/operations/store-release-runbook.md) — пошаговая
+  подготовка AAB (dry-run/signed artifacts) и ручная загрузка в магазин владельцем.
 
 ## Требования к окружению
 
@@ -131,6 +136,18 @@ SemVer-тегу `vMAJOR.MINOR.PATCH`. Тег создаёт владелец и�
 Если secrets не настроены, release job завершается понятной ошибкой до публикации;
 диагностический dry-run (без production-подписи) доступен только ручным запуском workflow,
 его артефакт не предназначен для установки как релиз.
+
+**Подготовка AAB (без публикации в GitHub Release).** Кроме APK workflow собирает Android App
+Bundle как artifact (не вложение GitHub Release, side-load APK и `update-manifest.json` не
+меняются):
+
+- `release-dry-run-aab` — diagnostic unsigned AAB (только `workflow_dispatch`, 7 дней);
+- `store-aab` — signed store AAB из release job (push тега, Environment `release`, 14 дней,
+  с `app-release.aab.sha256`).
+
+Публикация AAB в выбранный магазин (Google Play/RuStore), Play App Signing и Data Safety —
+**owner-gated** (решает и выполняет владелец вручную; см.
+[store-release-runbook](docs/operations/store-release-runbook.md)).
 
 > **ApplicationId:** `io.github.dzirt089.babymonitor` — утверждён в [ADR-0010](docs/architecture/adr/0010-final-application-id.md)
 > до первого тега. После публикации смена id означает другое приложение и ломает цепочку обновлений.

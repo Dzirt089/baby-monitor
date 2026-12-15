@@ -18,6 +18,12 @@ Restriction (раздел 2 лицензии). Текст ниже воспро�
 (разделы 1 и 2; раздел 3 относится к отдельному пакету SIPSorceryMedia.FFmpeg, который в проекте
 не используется).
 
+> **Проверка перед публикацией (owner/legal).** Additional Use Restriction (раздел 2 ниже)
+> ограничивает использование/распространение в отдельных юрисдикциях и является предметом
+> проверки владельцем/юристом до публикации приложения в магазине или иного публичного
+> распространения. Решение по лицензии проекта и допустимости распространения — owner-gated
+> (см. `.specify/specs/008-release-readiness/tasks.md`, T006/T007; `docs/operations/008-exit-report.md`).
+
 ---
 
 ## 1. BSD 3-Clause "New" or "Revised" License
@@ -339,3 +345,23 @@ OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWA
   используются только в тестовых сборках и не входят в APK; их лицензии — MIT/Apache-2.0
   согласно метаданным NuGet.
 - Транзитивные media-зависимости SIPSorcery перечислены в разделе выше (005 phase 2).
+
+## Сверка версий (по факту)
+
+Сверено с `Directory.Packages.props` (central package management) на 2026-12-15:
+
+| Пакет | Версия (Directory.Packages.props) | Примечание |
+|---|---|---|
+| SIPSorcery | 10.0.17 | BSD-3-Clause + Additional Use Restriction; проверка владельцем/юристом перед публикацией |
+| ZXing.Net | 0.16.11 | Apache-2.0 (только QR pairing) |
+| coverlet.collector | 10.1.0 | тестовая зависимость, не входит в APK |
+| Microsoft.NET.Test.Sdk | 18.11.0 | тестовая зависимость, не входит в APK |
+| xunit | 2.9.3 | тестовая зависимость, не входит в APK |
+| xunit.runner.visualstudio | 4.0.1 | тестовая зависимость, не входит в APK |
+
+Транзитивные media-зависимости SIPSorcery (`SIPSorceryMedia.Abstractions`, `Concentus`,
+`BouncyCastle.Cryptography`, `DnsClient`, `Makaretu.Dns.Multicast`, `SIPSorcery.WebSocketSharp`,
+`Microsoft.Extensions.Logging.Abstractions`) перечислены в таблице выше; их фактические версии
+фиксируются как транзитивные NuGet-зависимостью и не заданы напрямую в
+`Directory.Packages.props` (сверять `dotnet list BabyMonitor.slnx package --include-transitive`
+на машине с восстановленными пакетами).

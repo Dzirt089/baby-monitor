@@ -192,10 +192,31 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+      - name: Publish unsigned dry-run AAB
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          # Диагностический unsigned/dry-run AAB: без production-подписи, не для публикации и не в GitHub Release.
+          dotnet publish src/BabyMonitor.App/BabyMonitor.App.csproj \
+            -c Release -f net10.0-android --no-restore \
+            -p:AndroidPackageFormat=aab \
+            -p:AndroidKeyStore=false \
+            -o artifacts/dry-run-aab
+          echo "Unsigned dry-run AAB (diagnostic only; no production signing, do not publish)."
+
+      - name: Upload dry-run AAB
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-dry-run-aab
+          path: artifacts/dry-run-aab/*.aab
+          retention-days: 7
+          if-no-files-found: error
+
       - name: Explain dry-run result
         if: github.event_name == 'workflow_dispatch'
         run: |
           echo "Dry-run only: no production signing was used and no GitHub Release was created." >> "$GITHUB_STEP_SUMMARY"
+          echo "AAB dry-run artifact (release-dry-run-aab) is a diagnostic unsigned build without production signing and is not attached to any GitHub Release." >> "$GITHUB_STEP_SUMMARY"
 
   release:
     name: Publish signed release
@@ -445,6 +466,49 @@ jobs:
           EOF
           cat artifacts/release-apk/update-manifest.json
           jq empty artifacts/release-apk/update-manifest.json
+
+      - name: Publish signed store AAB
+        env:
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          dotnet publish src/BabyMonitor.App/BabyMonitor.App.csproj \
+            -c Release -f net10.0-android --no-restore \
+            -p:AndroidPackageFormat=aab \
+            -p:AndroidKeyStore=true \
+            -p:AndroidSigningKeyStore="$RUNNER_TEMP/release.keystore" \
+            -p:AndroidSigningKeyAlias="$ANDROID_KEY_ALIAS" \
+            -p:AndroidSigningKeyPass=env:ANDROID_KEY_PASSWORD \
+            -p:AndroidSigningStorePass=env:ANDROID_KEYSTORE_PASSWORD \
+            -p:BabyMonitorVersionMajor="$VERSION_MAJOR" \
+            -p:BabyMonitorVersionMinor="$VERSION_MINOR" \
+            -p:BabyMonitorVersionPatch="$VERSION_PATCH" \
+            -o artifacts/store-aab
+          AAB="$(ls artifacts/store-aab/*.aab)"
+          test -s "$AAB"
+          jarsigner -verify "$AAB"
+          if ! unzip -l "$AAB" | grep -q 'base/manifest/AndroidManifest.xml'; then
+            echo "::error::Store AAB is missing base/manifest/AndroidManifest.xml"
+            exit 1
+          fi
+          if jarsigner -verify -verbose -certs "$AAB" | grep -F "CN=Android Debug"; then
+            echo "::error::Store AAB is signed with the Android debug certificate; refusing to publish"
+            exit 1
+          fi
+          (cd artifacts/store-aab && sha256sum ./*.aab > app-release.aab.sha256 && cat app-release.aab.sha256)
+          # AAB — только artifact workflow; в GitHub Release он не прикладывается и update-manifest.json не меняет.
+
+      - name: Upload store AAB
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: store-aab
+          path: |
+            artifacts/store-aab/*.aab
+            artifacts/store-aab/app-release.aab.sha256
+          retention-days: 14
+          if-no-files-found: error
 
       - name: Create GitHub Release
         env:
