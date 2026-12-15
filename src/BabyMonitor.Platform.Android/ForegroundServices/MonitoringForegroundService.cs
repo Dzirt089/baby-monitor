@@ -1,4 +1,4 @@
-using System.Runtime.Versioning;
+﻿using System.Runtime.Versioning;
 using Android.App;
 using Android.Content;
 using Android.Content.PM;
@@ -8,6 +8,7 @@ using Android.OS;
 using Android.Util;
 using BabyMonitor.Application.Abstractions.Monitoring;
 using BabyMonitor.Application.Media;
+using BabyMonitor.Application.Monitoring;
 using BabyMonitor.Application.Results;
 using BabyMonitor.Domain.Devices;
 using OperationCanceledException = System.OperationCanceledException;
@@ -33,6 +34,9 @@ public sealed class MonitoringForegroundService : Service
     /// <summary>Действие остановки foreground-сессии (из уведомления или host).</summary>
     public const string ActionStop = "BabyMonitor.ForegroundServices.action.STOP";
 
+    /// <summary>Действие подтверждения тревоги Parent («Понял») из alarm-уведомления.</summary>
+    public const string ActionAlarmAcknowledge = "BabyMonitor.ForegroundServices.action.ALARM_ACKNOWLEDGE";
+
     /// <summary>Дополнительный параметр роли при запуске.</summary>
     public const string ExtraRole = "BabyMonitor.ForegroundServices.extra.ROLE";
 
@@ -54,13 +58,16 @@ public sealed class MonitoringForegroundService : Service
     private const string ActionStopLabel = "Остановить";
     private const string MediaFailureMessage = "Media-сеанс завершился ошибкой.";
     private const string TextParentAlarm = "Связь потеряна!";
-    private const string AlarmChannelId = "babymonitor_parent_alarm";
+    private const string AlarmChannelId = "babymonitor_parent_alarm_v2";
     private const string AlarmChannelName = "Тревога связи";
     private const string AlarmChannelDescription = "Локальная тревога при потере связи с детским устройством";
     private const string AlarmTitle = "Радионяня: связь потеряна";
     private const string AlarmText = "Нет связи с детским устройством. Проверьте соединение.";
+    private const string AlarmAcknowledgeLabel = "Понял";
     private const int AlarmNotificationId = 1004;
     private const int AlarmOpenRequestCode = 1005;
+    private const int AlarmAcknowledgeRequestCode = 1006;
+    private const int AlarmRepeatIntervalMs = 5000;
     private const string NoMediaState = "none";
 
     private readonly object _sync = new();
@@ -70,9 +77,12 @@ public sealed class MonitoringForegroundService : Service
     private CancellationTokenSource? _mediaCts;
     private Task? _mediaLifetime;
     private int _mediaGeneration;
-    private bool _parentAlarmActive;
+    private readonly ParentAlarmNotificationPolicy _parentAlarmPolicy = new();
     private bool _keepParentAlarmOnStop;
     private string? _lastNotificationFingerprint;
+    private global::Android.Media.Ringtone? _alarmRingtone;
+    private global::Android.OS.Handler? _alarmRepeatHandler;
+    private Action? _alarmRepeatAction;
 
     /// <summary>Создаёт сервис; Android создаёт его без зависимостей приложения.</summary>
     public MonitoringForegroundService()
@@ -124,6 +134,9 @@ public sealed class MonitoringForegroundService : Service
             case ActionStop:
                 StopSession();
                 break;
+            case ActionAlarmAcknowledge:
+                AcknowledgeParentAlarm();
+                break;
         }
 
         return StartCommandResult.NotSticky;
@@ -143,6 +156,7 @@ public sealed class MonitoringForegroundService : Service
 
         PublishTerminalIfNeeded();
         DismissParentAlarmOnStop();
+        StopParentAlarmSound();
         ResetNotificationFingerprint();
         StopMediaSession();
         base.OnDestroy();
@@ -532,11 +546,12 @@ public sealed class MonitoringForegroundService : Service
     }
 
     /// <summary>
-    /// Создаёт отдельный high-importance канал тревоги (звук/вибрация по умолчанию) только для
-    /// Parent. Best-effort: отсутствие права на звук/вибрацию не должно ломать foreground service.
+    /// Создаёт отдельный high-importance канал тревоги (вибрация, БЕЗ звука) только для Parent:
+    /// звук проигрывает сам сервис, чтобы не было двойного звука канала и Ringtone.
+    /// Best-effort: отсутствие права на вибрацию не должно ломать foreground service.
     /// </summary>
     /// <remarks>
-    /// Device-only: звук/вибрация/DND канала не покрыты unit-тестами Platform.Android;
+    /// Device-only: вибрация/DND канала не покрыты unit-тестами Platform.Android;
     /// manifest/VIBRATE не меняются. Для API 24–25 каналов нет — используется legacy builder.
     /// </remarks>
     private void CreateAlarmNotificationChannel()
@@ -573,23 +588,10 @@ public sealed class MonitoringForegroundService : Service
             Description = AlarmChannelDescription
         };
         channel.EnableVibration(true);
+        channel.EnableLights(true);
         channel.SetShowBadge(true);
-
-        var sound = RingtoneManager.GetDefaultUri(RingtoneType.Notification);
-        if (sound is not null)
-        {
-            var attributesBuilder = new AudioAttributes.Builder();
-            attributesBuilder.SetUsage(AudioUsageKind.Notification);
-            attributesBuilder.SetContentType(AudioContentType.Sonification);
-            var attributes = attributesBuilder.Build();
-            if (attributes is not null)
-            {
-                channel.SetSound(sound, attributes);
-                attributes.Dispose();
-            }
-
-            attributesBuilder.Dispose();
-        }
+        // Без звука канала: Ringtone/повтор играем сами, иначе звук наложится дважды.
+        channel.SetSound(null, null);
 
         manager.CreateNotificationChannel(channel);
     }
@@ -609,34 +611,24 @@ public sealed class MonitoringForegroundService : Service
     {
         var isActive = snapshot.Role is DeviceRole.Parent && snapshot.Media?.ParentAlarmActive is true;
 
-        bool raise;
-        bool cancel;
+        ParentAlarmNotificationAction action;
         lock (_sync)
         {
-            if (isActive == _parentAlarmActive)
+            action = _parentAlarmPolicy.Update(isActive);
+            if (action is ParentAlarmNotificationAction.Cancel && snapshot.State is MonitoringForegroundState.Running)
             {
-                raise = false;
-                cancel = false;
-            }
-            else
-            {
-                _parentAlarmActive = isActive;
-                raise = isActive;
-                cancel = !isActive;
-                if (!isActive && snapshot.State is MonitoringForegroundState.Running)
-                {
-                    // Успешное восстановление: отложенное сохранение alarm больше не нужно.
-                    _keepParentAlarmOnStop = false;
-                }
+                // Успешное восстановление: отложенное сохранение alarm больше не нужно.
+                _keepParentAlarmOnStop = false;
             }
         }
 
-        if (raise)
+        if (action is ParentAlarmNotificationAction.Raise)
         {
             ShowParentAlarmNotification();
         }
-        else if (cancel)
+        else if (action is ParentAlarmNotificationAction.Cancel)
         {
+            StopParentAlarmSound();
             bool keep;
             lock (_sync)
             {
@@ -650,7 +642,29 @@ public sealed class MonitoringForegroundService : Service
         }
     }
 
-    /// <summary>Показывает alarm-уведомление best-effort: отказ в notifications/звуке не роняет сервис.</summary>
+    /// <summary>
+    /// Пользователь подтвердил тревогу «Понял»: останавливает звук, снимает alarm-уведомление
+    /// и фиксирует подтверждение в политике, чтобы та же тревога не переподнималась до false→true/Reset.
+    /// </summary>
+    private void AcknowledgeParentAlarm()
+    {
+        ParentAlarmNotificationAction action;
+        lock (_sync)
+        {
+            action = _parentAlarmPolicy.Acknowledge();
+            _keepParentAlarmOnStop = false;
+        }
+
+        // Звук и уведомление останавливаем даже при None: acknowledge мог прийти после cancel/
+        // перезапуска, но звук мог ещё не успеть остановиться.
+        StopParentAlarmSound();
+        if (action is ParentAlarmNotificationAction.Cancel)
+        {
+            CancelAlarmNotificationOnly();
+        }
+    }
+
+    /// <summary>Показывает alarm-уведомление и запускает повторяющийся звук best-effort.</summary>
     private void ShowParentAlarmNotification()
     {
         try
@@ -662,6 +676,8 @@ public sealed class MonitoringForegroundService : Service
         {
             Log.Warn(LogTag, "Parent alarm notification failed: " + exception.GetType().Name);
         }
+
+        StartParentAlarmSound();
     }
 
     /// <summary>Снимает alarm-уведомление и сбрасывает флаг; идемпотентно.</summary>
@@ -669,15 +685,17 @@ public sealed class MonitoringForegroundService : Service
     {
         lock (_sync)
         {
-            _parentAlarmActive = false;
+            _parentAlarmPolicy.Reset();
         }
 
+        StopParentAlarmSound();
         CancelAlarmNotificationOnly();
     }
 
     /// <summary>
     /// Остановка сервиса: standalone alarm терминального Failed Parent сохраняется (AutoCancel
-    /// снимет его по тапу пользователя); в остальных случаях уведомление снимается.
+    /// снимет его по тапу пользователя), но звук останавливается всегда — после OnDestroy
+    /// сервиса играть его некому, звук прекращается при уничтожении сервиса (это допустимо).
     /// </summary>
     private void DismissParentAlarmOnStop()
     {
@@ -685,9 +703,10 @@ public sealed class MonitoringForegroundService : Service
         lock (_sync)
         {
             keep = _keepParentAlarmOnStop;
-            _parentAlarmActive = false;
         }
 
+        StopParentAlarmSound();
+        _parentAlarmPolicy.Reset();
         if (keep)
         {
             return;
@@ -701,11 +720,214 @@ public sealed class MonitoringForegroundService : Service
     {
         lock (_sync)
         {
-            _parentAlarmActive = false;
             _keepParentAlarmOnStop = false;
         }
 
+        StopParentAlarmSound();
+        _parentAlarmPolicy.Reset();
         CancelAlarmNotificationOnly();
+    }
+
+    /// <summary>
+    /// Запускает повторяющийся звук тревоги: Alarm-сигнал (fallback Notification) с USAGE_ALARM.
+    /// API 28+ использует встроенный looping Ringtone; API 24–27 перезапускает его по Handler
+    /// каждые 5 секунд. Повторный вызов не плодит несколько Ringtone.
+    /// </summary>
+    private void StartParentAlarmSound()
+    {
+        lock (_sync)
+        {
+            if (_alarmRingtone is not null || _alarmRepeatHandler is not null)
+            {
+                return;
+            }
+        }
+
+        try
+        {
+            // API 28+: Ringtone.IsLooping зацикливает сам сигнал; на 24–27 его нет — повтор через Handler.
+            if (OperatingSystem.IsAndroidVersionAtLeast(28))
+            {
+                var ringtone = ResolveAlarmRingtone();
+                if (ringtone is null)
+                {
+                    Log.Warn(LogTag, "Parent alarm ringtone unavailable.");
+                    return;
+                }
+
+                var attributes = CreateAlarmAudioAttributes();
+                if (attributes is not null)
+                {
+                    ringtone.AudioAttributes = attributes;
+                }
+                ringtone.Looping = true;
+                ringtone.Play();
+
+                bool alreadyStarted;
+                lock (_sync)
+                {
+                    alreadyStarted = _alarmRingtone is not null;
+                    if (!alreadyStarted)
+                    {
+                        _alarmRingtone = ringtone;
+                    }
+                }
+
+                if (alreadyStarted)
+                {
+                    ringtone.Stop();
+                    ringtone.Dispose();
+                }
+
+                return;
+            }
+
+            var legacyRingtone = ResolveAlarmRingtone();
+            if (legacyRingtone is null)
+            {
+                Log.Warn(LogTag, "Parent alarm ringtone unavailable.");
+                return;
+            }
+
+            var legacyAttributes = CreateAlarmAudioAttributes();
+            if (legacyAttributes is not null)
+            {
+                legacyRingtone.AudioAttributes = legacyAttributes;
+            }
+
+            legacyRingtone.Play();
+            lock (_sync)
+            {
+                if (_alarmRingtone is not null)
+                {
+                    legacyRingtone.Stop();
+                    legacyRingtone.Dispose();
+                    return;
+                }
+
+                _alarmRingtone = legacyRingtone;
+            }
+
+            var handler = new global::Android.OS.Handler(global::Android.OS.Looper.MainLooper!);
+            Action? repeat = null;
+            repeat = () =>
+            {
+                bool keepPlaying;
+                lock (_sync)
+                {
+                    keepPlaying = _alarmRingtone is not null && ReferenceEquals(_alarmRepeatAction, repeat);
+                }
+
+                if (!keepPlaying)
+                {
+                    return;
+                }
+
+                var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+                try
+                {
+                    _alarmRingtone?.Stop();
+                    _alarmRingtone?.Play();
+
+                    // Перепланирование: Handler.PostDelayed с measured delay держит ~5 с между сигналами.
+                    handler.PostDelayed(repeat!, Math.Max(0, AlarmRepeatIntervalMs - (int)stopwatch.ElapsedMilliseconds));
+                }
+                catch (Exception exception)
+                {
+                    Log.Warn(LogTag, "Parent alarm sound repeat failed: " + exception.GetType().Name);
+                }
+            };
+
+            lock (_sync)
+            {
+                _alarmRepeatHandler = handler;
+                _alarmRepeatAction = repeat;
+            }
+
+            handler.PostDelayed(repeat, AlarmRepeatIntervalMs);
+        }
+        catch (Exception exception)
+        {
+            Log.Warn(LogTag, "Parent alarm sound start failed: " + exception.GetType().Name);
+            StopParentAlarmSound();
+        }
+    }
+
+    /// <summary>Останавливает и освобождает звук тревоги и повтор; идемпотентно.</summary>
+    private void StopParentAlarmSound()
+    {
+        global::Android.Media.Ringtone? ringtone;
+        global::Android.OS.Handler? handler;
+        Action? repeat;
+        lock (_sync)
+        {
+            ringtone = _alarmRingtone;
+            _alarmRingtone = null;
+            handler = _alarmRepeatHandler;
+            _alarmRepeatHandler = null;
+            repeat = _alarmRepeatAction;
+            _alarmRepeatAction = null;
+        }
+
+        if (handler is not null && repeat is not null)
+        {
+            try
+            {
+                handler.RemoveCallbacks(repeat);
+            }
+            catch (Exception exception)
+            {
+                Log.Warn(LogTag, "Parent alarm sound timer stop failed: " + exception.GetType().Name);
+            }
+        }
+
+        if (ringtone is null)
+        {
+            return;
+        }
+
+        try
+        {
+            if (ringtone.IsPlaying)
+            {
+                ringtone.Stop();
+            }
+        }
+        catch (Exception exception)
+        {
+            Log.Warn(LogTag, "Parent alarm ringtone stop failed: " + exception.GetType().Name);
+        }
+
+        try
+        {
+            ringtone.Dispose();
+        }
+        catch (Exception exception)
+        {
+            Log.Warn(LogTag, "Parent alarm ringtone dispose failed: " + exception.GetType().Name);
+        }
+    }
+
+    private global::Android.Media.Ringtone? ResolveAlarmRingtone()
+    {
+        var uri = RingtoneManager.GetDefaultUri(RingtoneType.Alarm)
+            ?? RingtoneManager.GetDefaultUri(RingtoneType.Notification);
+        if (uri is null)
+        {
+            return null;
+        }
+
+        return RingtoneManager.GetRingtone(this, uri);
+    }
+
+    private AudioAttributes? CreateAlarmAudioAttributes()
+    {
+        var builder = new AudioAttributes.Builder();
+        builder.SetUsage(AudioUsageKind.Alarm);
+        builder.SetContentType(AudioContentType.Sonification);
+        var attributes = builder.Build();
+        builder.Dispose();
+        return attributes;
     }
 
     private void CancelAlarmNotificationOnly()
@@ -739,7 +961,8 @@ public sealed class MonitoringForegroundService : Service
     {
 #pragma warning disable CA1422 // Legacy builder нужен для API 24–25 (minSdk 24).
         var builder = new Notification.Builder(this);
-        builder.SetDefaults(NotificationDefaults.Sound | NotificationDefaults.Vibrate);
+        // Только вибрация: звук играем сами через Ringtone, иначе был бы двойной сигнал.
+        builder.SetDefaults(NotificationDefaults.Vibrate);
         builder.SetPriority((int)NotificationPriority.High);
 #pragma warning restore CA1422
         return PopulateParentAlarmNotification(builder);
@@ -757,13 +980,26 @@ public sealed class MonitoringForegroundService : Service
                 PendingIntentFlags.Immutable | PendingIntentFlags.UpdateCurrent));
         }
 
+        var acknowledgeIntent = new Intent(this, typeof(MonitoringForegroundService))
+            .SetAction(ActionAlarmAcknowledge);
+        var acknowledgePendingIntent = PendingIntent.GetService(
+            this,
+            AlarmAcknowledgeRequestCode,
+            acknowledgeIntent,
+            PendingIntentFlags.Immutable | PendingIntentFlags.UpdateCurrent);
+
         builder
             .SetContentTitle(AlarmTitle)
             .SetContentText(AlarmText)
             .SetSmallIcon(global::Android.Resource.Drawable.IcDialogAlert)
-            .SetAutoCancel(true)
-            .SetOngoing(false)
+            .SetAutoCancel(false)
+            .SetOngoing(true)
             .SetCategory(Notification.CategoryError);
+
+        builder.AddAction(new Notification.Action.Builder(
+            Icon.CreateWithResource(this, global::Android.Resource.Drawable.IcDialogAlert),
+            AlarmAcknowledgeLabel,
+            acknowledgePendingIntent).Build());
 
         return builder.Build();
     }

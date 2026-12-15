@@ -18,6 +18,7 @@
 - 2026-12-14 — созданы спека и план Phase 0, начата реализация 0.1.
 - 2026-12-14 — 0.1 «Правда и ошибки»: `UserErrorFormatter`, очистка строк от кодов, онбординг-карточка, удаление тупика «без сопряжения», отмена сопряжения; build Release 0 warnings, тесты 679/679.
 - 2026-12-14 — 0.2 «Безопасность и поддержка»: `DiagnosticsReportBuilder` + копирование отчёта, карточка энергосбережения с fallback, кнопка настроек при permission denied; build Release 0 warnings, тесты 686/686.
+- 2026-12-15 — 0.3 «Тревога»: `ParentAlarmNotificationPolicy`, ongoing-уведомление, действие «Понял», повторяющийся alarm-Ringtone (API 28+ looping, 24–27 Handler), live region; build Release 0 warnings, тесты 693/693, ревью MERGE/OK (P2 — follow-up).
 
 **Открытые вопросы:** повторяющийся звук тревоги и поведение OEM battery settings требуют device-прогона; пороги и формулы не меняются.
 

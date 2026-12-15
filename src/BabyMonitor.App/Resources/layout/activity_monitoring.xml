@@ -14,6 +14,7 @@
             android:id="@+id/monitoring_status"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:accessibilityLiveRegion="polite"
             android:text="@string/monitoring_status_initial"
             android:textSize="24sp"
             android:textStyle="bold" />
@@ -32,6 +33,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
+            android:accessibilityLiveRegion="polite"
             android:textColor="@color/monitoring_error_color"
             android:textSize="14sp"
             android:visibility="gone" />
