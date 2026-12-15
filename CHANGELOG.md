@@ -37,6 +37,21 @@
     `AudioLevelDetector.LevelPercent` (0..100, шкала −60..0 dBFS, быстрая атака/медленный спад),
     `MediaSessionSnapshot.AudioLevelPercent`; для Child секция скрыта. Attention-пороги не менялись.
 
+### Changed
+
+- **Gold-standard Phase 2 (инженерный стандарт мобильного проекта)**: правила кода
+  закреплены в `MOBILE.md`; `AGENTS.md` ссылается на него, `backend.md` помечен как
+  неприменимый шаблон микросервиса.
+  - Включены `EnableNETAnalyzers` и `EnforceCodeStyleInBuild`; в CI и release добавлен
+    gate `dotnet format BabyMonitor.slnx --verify-no-changes --no-restore`.
+  - `MonitoringActivity` логирует ошибки инициализации/команд без PII; `InitializeAsync`
+    в Pairing/Diagnostics переведён с `async void` на `async Task`; в MainActivity убран
+    лишний `Task.Run`; удалены мёртвые строки уведомлений и неиспользуемый `QuietThresholdDb`.
+  - Тесты переведены с reflection на публичные API; добавлены `AudioLevelOptionsTests`,
+    проверки `DiagnosticsReportBuilder`/`UserErrorFormatter`, регрессии `AudioLevelPercent`,
+    manifest guards и `MobileArchitectureGuardsTests` (включая запрет `async void` в
+    библиотечных проектах и полноту таблицы состояний).
+
 ### Fixed
 
 - **Гонка старт/стоп звука тревоги**: `StartParentAlarmSound`/`StopParentAlarmSound`
@@ -53,10 +68,13 @@
 
 ### Verification
 
-- Build Release: 0 warnings, 0 errors. Тесты: Domain 48, Architecture 83, Application 367,
-  Infrastructure 232 — всего **730/730** (включая ThemeResourcesTests 10/10 и ScreenRedesignTests 10/10).
-- Device-проверки Phase 1 (не заявлены как выполненные): светлая/тёмная тема и контраст,
-  Android 15 edge-to-edge, TalkBack, индикатор уровня звука на реальном плаче/шуме, OEM-шрифты.
+- Build Release: 0 warnings, 0 errors. Тесты: Domain 48, Architecture 104, Application 405,
+  Infrastructure 232 — всего **789/789**; `dotnet format --verify-no-changes --no-restore`
+  на временной копии без `global.json` — exit 0; `dotnet list package --vulnerable
+  --include-transitive` — уязвимых пакетов нет.
+- Device-проверки Phase 1/2 (не заявлены как выполненные): светлая/тёмная тема и контраст,
+  Android 15 edge-to-edge, TalkBack, индикатор уровня звука на реальном плаче/шуме, OEM-шрифты;
+  локальный `dotnet format` требует SDK 10.0.400 из `global.json`, штатный gate — в CI.
 
 _Следующая версия._
 

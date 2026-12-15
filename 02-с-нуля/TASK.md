@@ -20,6 +20,7 @@
 - 2026-12-15 — подпункт 2.1 «Мобильные правила и quality gates» готов и запушен: `MOBILE.md`, `AGENTS.md` → `MOBILE.md`, `EnableNETAnalyzers=true`/`EnforceCodeStyleInBuild=true`, format-правки, шаг `Check formatting` в CI/release, 735/735 зелёные, format clean.
 - 2026-12-15 — подпункт 2.2 «Код-гигиена» готов и запушен: логирование catch в MonitoringActivity, прямой await в MainActivity, `InitializeAsync` → `async Task` в Pairing/Diagnostics, удалены мёртвые `notification_*` и `QuietThresholdDb`, 740/740 зелёные, format clean.
 - 2026-12-15 — подпункт 2.3 «Тесты и guard-тесты» готов и запушен: убран reflection из тестов звука/координатора, добавлены AudioLevelOptionsTests, здоровье/приоритет ошибок/отсутствие секретов в DiagnosticsReportBuilderTests, null/whitespace в UserErrorFormatterTests, 3 регрессии AudioLevelPercent, manifest guards (exported/cleartext/targetSdk), MobileArchitectureGuardsTests (async void, таблица состояний), 789/789 зелёные, format clean.
+- 2026-12-15 — подпункт 2.4 «Документы и итог» готов и запушен: обновлены DECISIONS.md, CHANGELOG.md, README.md, TASK.md; финальные проверки — build 0/0, 789/789, format exit 0 на копии, vuln scan чистый.
 
 **Открытые вопросы:** `global.json` пиннит SDK 10.0.400, которого нет в локальном окружении; `dotnet format` проверяется на временной копии с SDK 11, штатный gate — в CI. `AnalysisLevel=latest-recommended` не включается из-за 58 CA-ошибок (в основном ложные для конвенций проекта); решение фиксируется в `DECISIONS.md`. Крупные классы не дробятся без отдельного плана и device-прогона.
 
@@ -60,16 +61,16 @@
 
 ## Критерии готовности
 
-- [ ] `MOBILE.md` создан; `AGENTS.md` и architecture-тест ссылаются на него; `backend.md` не требуется как правило кода.
-- [ ] `EnableNETAnalyzers=true` и `EnforceCodeStyleInBuild=true` включены; `dotnet format --verify-no-changes` проходит; format gate добавлен в CI/release.
-- [ ] Молчаливых `catch` в `MonitoringActivity` нет; лишнего `Task.Run` в `MainActivity` нет; `InitializeAsync` в Pairing/Diagnostics — `async Task`; мёртвые `notification_*` строки и `QuietThresholdDb` удалены.
-- [ ] Reflection из указанных тестов убран; новые тесты/guard'ы осмысленны и проходят; существующие тесты не ослаблены.
-- [ ] `dotnet build -c Release` — 0 warnings/0 errors; все тесты зелёные; format clean (временная копия/CI); vuln scan чистый.
-- [ ] `DECISIONS.md`, `CHANGELOG.md`, `TASK.md` обновлены; изменения запушены в `feature/gold-standard` после каждого подпункта.
+- [x] `MOBILE.md` создан; `AGENTS.md` и architecture-тест ссылаются на него; `backend.md` не требуется как правило кода.
+- [x] `EnableNETAnalyzers=true` и `EnforceCodeStyleInBuild=true` включены; `dotnet format --verify-no-changes` проходит; format gate добавлен в CI/release.
+- [x] Молчаливых `catch` в `MonitoringActivity` нет; лишнего `Task.Run` в `MainActivity` нет; `InitializeAsync` в Pairing/Diagnostics — `async Task`; мёртвые `notification_*` строки и `QuietThresholdDb` удалены.
+- [x] Reflection из указанных тестов убран; новые тесты/guard'ы осмысленны и проходят; существующие тесты не ослаблены.
+- [x] `dotnet build -c Release` — 0 warnings/0 errors; все тесты зелёные; format clean (временная копия/CI); vuln scan чистый.
+- [x] `DECISIONS.md`, `CHANGELOG.md`, `TASK.md` обновлены; изменения запушены в `feature/gold-standard` после каждого подпункта.
 
 ## Итог
 
-- **Сделано:**
-- **Чем проверено:**
+- **Сделано:** Phase 2 завершён: `MOBILE.md` как источник правил кода для Android-проекта (`AGENTS.md` → `MOBILE.md`, `backend.md` помечен как неприменимый шаблон микросервиса); включены `EnableNETAnalyzers` и `EnforceCodeStyleInBuild`, format gate в CI/release, устранены BOM/порядок using; код-гигиена (безопасное логирование catch в MonitoringActivity, прямой await в MainActivity, `InitializeAsync` → `async Task` в Pairing/Diagnostics, удалены мёртвые `notification_*` строки и `QuietThresholdDb`); тесты переведены с reflection на публичные API, добавлены AudioLevelOptionsTests, DiagnosticsReportBuilder/UserErrorFormatter кейсы, 3 регрессии AudioLevelPercent, manifest guards и MobileArchitectureGuardsTests.
+- **Чем проверено:** `dotnet build BabyMonitor.slnx -c Release` — 0 предупреждений/0 ошибок; `dotnet test --no-build -c Release` — 789/789 (Domain 48, Architecture 104, Application 405, Infrastructure 232); ревью подпунктов 2.1-2.3 — MERGE; `dotnet format --verify-no-changes --no-restore` на временной копии с SDK 11 — exit 0 (штатный gate в CI/release); `dotnet list package --vulnerable --include-transitive` — уязвимых пакетов нет; коммиты aca13c3 (2.1), 373cbfc (2.2), 50a3334 (2.3), финальный коммит 2.4 в feature/gold-standard.
 - **Проверить руками сверх критериев:** device-проверки Phase 1/2 (тема, edge-to-edge, TalkBack, индикатор звука, OEM-шрифты) остаются на реальном устройстве; локальный `dotnet format` требует SDK 10.0.400, штатный gate — в CI.
 - **Решение:** `DECISIONS.md`

@@ -49,7 +49,9 @@ ML/детектор плача, несколько одновременных с
 
 ## Документация
 
-- [AGENTS.md](AGENTS.md) — обязательные правила разработки и архитектурные границы.
+- [AGENTS.md](AGENTS.md) — процессные триггеры и ссылки на правила разработки.
+- [MOBILE.md](MOBILE.md) — правила кода и проверок мобильного Android-проекта.
+- [AGENTS_baby_monitor.md](AGENTS_baby_monitor.md) — подробный гайд проекта.
 - [.specify/memory/constitution.md](.specify/memory/constitution.md) — проверяемые инженерные принципы.
 - [docs/product/vision.md](docs/product/vision.md) — цели, пользователи, non-goals.
 - [docs/product/roadmap.md](docs/product/roadmap.md) — фазы и статус milestone.

@@ -116,3 +116,64 @@ health, telemetry и число доверенных устройств; fingerp
 
 **Что теперь нельзя:** добавлять новые permission для battery guidance без отдельного ADR и
 device-проверки.
+
+---
+
+## 2026-12-15 — Правила кода мобильного проекта в MOBILE.md
+
+**Что решили:** правила кода и проверок для этого репозитория — `MOBILE.md`, основанный на
+`AGENTS_baby_monitor.md` и `.specify/memory/constitution.md`. `AGENTS.md` ссылается на
+`MOBILE.md`; `backend.md` остаётся историческим шаблоном микросервиса и не применяется.
+
+**Почему:** `backend.md` описывает SQL Server/T-SQL, EF Core, IIS, Razor/WPF и Docker,
+которых в Android-приложении нет. Его правила про nullable, `sealed`, async и тесты полезны,
+но мобильные правила (жизненный цикл Android, permissions, foreground service, TalkBack,
+приватность аудио) должны быть основным источником.
+
+**Как реализовали:** создан `MOBILE.md`; обновлены `AGENTS.md`, `AgentsDocumentationTests`,
+README; `backend.md` не изменялся и помечен как неприменимый в `AGENTS.md`.
+
+**Что теперь нельзя:** требовать от агента чтения `backend.md` как обязательного правила кода
+или переносить в проект SQL Server/EF/IIS/Razor/WPF-требования из него.
+
+---
+
+## 2026-12-15 — Встроенные анализаторы без AnalysisLevel=latest-recommended
+
+**Что решили:** включить `EnableNETAnalyzers=true` и `EnforceCodeStyleInBuild=true`, но не
+включать `AnalysisLevel=latest-recommended`; в CI и release добавить
+`dotnet format BabyMonitor.slnx --verify-no-changes --no-restore`.
+
+**Почему:** пробный build с `AnalysisLevel=latest-recommended` дал 58 ошибок (warnings as
+errors), большинство из которых — ложные для конвенций проекта: CA1707 на русские имена
+тестов с `_`, CA1716/CA1711/CA1000 на существующие `Error`/`*Permission`/`Result<T>`,
+CA1068 на приватные методы с несколькими CancellationToken. Включать их без пользы для
+мобильного качества нельзя. `EnforceCodeStyleInBuild` на текущем коде проходит чисто и
+ловит расхождения `.editorconfig`.
+
+**Как реализовали:** `Directory.Build.props` (+2 свойства), `ci.yml` и `release.yml`
+(шаг `Check formatting` после Build), нормализованы BOM и порядок `using`.
+
+**Что теперь нельзя:** включать `AnalysisLevel=latest-recommended` или отключать
+`TreatWarningsAsErrors` без отдельного разбора и точечных исключений в `.editorconfig`.
+
+---
+
+## 2026-12-15 — Phase 2: границы инженерного стандарта
+
+**Что решили:** Phase 2 не меняет поведение и не дробит крупные device-tested классы
+(`MonitoringMediaCoordinator`, `QrCameraScanner`, `MonitoringForegroundService`,
+`PairingActivity`); миграция `xunit 2.x → v3` и полная замена реальных `Task.Delay` в
+таймерных тестах остаются отдельным техдолгом.
+
+**Почему:** эти классы прошли device-проверки media/audio и требуют отдельного плана и
+реального прогона; миграция тестового фреймворка не должна смешиваться с гигиеной сборки.
+В Phase 2 важнее закрепить мобильные правила, включить format/анализаторы, убрать мёртвый
+код и reflection из тестов, добавить guard'ы.
+
+**Как реализовали:** 2.1 (правила/quality gates), 2.2 (код-гигиена), 2.3 (тесты/guard'ы),
+2.4 (документы); build Release 0/0, 789 тестов, format clean, vuln scan чистый.
+
+**Что теперь нельзя:** выдавать Phase 2 за разрешение менять media transport, pairing,
+пороги attention или делать крупный рефакторинг ядра без отдельной спеки/плана и
+device-прогона.
