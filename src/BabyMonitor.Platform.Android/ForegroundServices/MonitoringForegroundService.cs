@@ -83,6 +83,10 @@ public sealed class MonitoringForegroundService : Service
     private global::Android.Media.Ringtone? _alarmRingtone;
     private global::Android.OS.Handler? _alarmRepeatHandler;
     private Action? _alarmRepeatAction;
+    private bool _alarmSoundStarting;
+    // Поколение запуска звука: Start/Stop под _sync инкрементируют его, чтобы старт,
+    // начатый до Stop, не мог присвоить/запустить Ringtone или запланировать повтор после остановки.
+    private long _alarmSoundGeneration;
 
     /// <summary>Создаёт сервис; Android создаёт его без зависимостей приложения.</summary>
     public MonitoringForegroundService()
@@ -655,11 +659,12 @@ public sealed class MonitoringForegroundService : Service
             _keepParentAlarmOnStop = false;
         }
 
-        // Звук и уведомление останавливаем даже при None: acknowledge мог прийти после cancel/
-        // перезапуска, но звук мог ещё не успеть остановиться.
-        StopParentAlarmSound();
+        // Снимаем звук и уведомление только когда политика реально закрыла активную тревогу (Cancel).
+        // При None активной тревоги уже нет (запоздалый PendingIntent старой кнопки «Понял»):
+        // безусловная остановка заглушила бы НОВУЮ тревогу, поднятую после Reset/нового старта.
         if (action is ParentAlarmNotificationAction.Cancel)
         {
+            StopParentAlarmSound();
             CancelAlarmNotificationOnly();
         }
     }
@@ -735,12 +740,18 @@ public sealed class MonitoringForegroundService : Service
     /// </summary>
     private void StartParentAlarmSound()
     {
+        long generation;
         lock (_sync)
         {
-            if (_alarmRingtone is not null || _alarmRepeatHandler is not null)
+            // Атомарная проверка-и-захват под _sync: два одновременных вызова не должны
+            // создать два Ringtone/Handler; второй выходит сразу, не дожидаясь конца старта.
+            if (_alarmSoundStarting || _alarmRingtone is not null || _alarmRepeatHandler is not null)
             {
                 return;
             }
+
+            _alarmSoundStarting = true;
+            generation = ++_alarmSoundGeneration;
         }
 
         try
@@ -755,28 +766,46 @@ public sealed class MonitoringForegroundService : Service
                     return;
                 }
 
-                var attributes = CreateAlarmAudioAttributes();
-                if (attributes is not null)
+                try
                 {
-                    ringtone.AudioAttributes = attributes;
-                }
-                ringtone.Looping = true;
-                ringtone.Play();
-
-                bool alreadyStarted;
-                lock (_sync)
-                {
-                    alreadyStarted = _alarmRingtone is not null;
-                    if (!alreadyStarted)
+                    var attributes = CreateAlarmAudioAttributes();
+                    if (attributes is not null)
                     {
-                        _alarmRingtone = ringtone;
+                        ringtone.AudioAttributes = attributes;
+                    }
+                    ringtone.Looping = true;
+
+                    // Присваивание и Play() атомарны под _sync и сверяются с поколением:
+                    // если Stop успел между захватом и этим блоком, ringtone не запускается.
+                    bool stale;
+                    lock (_sync)
+                    {
+                        stale = _alarmSoundGeneration != generation || _alarmRingtone is not null;
+                        if (!stale)
+                        {
+                            _alarmRingtone = ringtone;
+                            ringtone.Play();
+                        }
+                    }
+
+                    if (stale)
+                    {
+                        ringtone.Stop();
+                        ringtone.Dispose();
                     }
                 }
-
-                if (alreadyStarted)
+                catch
                 {
-                    ringtone.Stop();
-                    ringtone.Dispose();
+                    try
+                    {
+                        ringtone.Stop();
+                        ringtone.Dispose();
+                    }
+                    catch (Exception exception)
+                    {
+                        Log.Warn(LogTag, "Parent alarm ringtone cleanup failed: " + exception.GetType().Name);
+                    }
+                    throw;
                 }
 
                 return;
@@ -789,36 +818,59 @@ public sealed class MonitoringForegroundService : Service
                 return;
             }
 
-            var legacyAttributes = CreateAlarmAudioAttributes();
-            if (legacyAttributes is not null)
+            try
             {
-                legacyRingtone.AudioAttributes = legacyAttributes;
-            }
+                var legacyAttributes = CreateAlarmAudioAttributes();
+                if (legacyAttributes is not null)
+                {
+                    legacyRingtone.AudioAttributes = legacyAttributes;
+                }
 
-            legacyRingtone.Play();
-            lock (_sync)
-            {
-                if (_alarmRingtone is not null)
+                bool stale;
+                lock (_sync)
+                {
+                    stale = _alarmSoundGeneration != generation || _alarmRingtone is not null;
+                    if (!stale)
+                    {
+                        _alarmRingtone = legacyRingtone;
+                        legacyRingtone.Play();
+                    }
+                }
+
+                if (stale)
                 {
                     legacyRingtone.Stop();
                     legacyRingtone.Dispose();
                     return;
                 }
-
-                _alarmRingtone = legacyRingtone;
+            }
+            catch
+            {
+                try
+                {
+                    legacyRingtone.Stop();
+                    legacyRingtone.Dispose();
+                }
+                catch (Exception exception)
+                {
+                    Log.Warn(LogTag, "Parent alarm ringtone cleanup failed: " + exception.GetType().Name);
+                }
+                throw;
             }
 
             var handler = new global::Android.OS.Handler(global::Android.OS.Looper.MainLooper!);
             Action? repeat = null;
             repeat = () =>
             {
-                bool keepPlaying;
+                global::Android.Media.Ringtone? current;
                 lock (_sync)
                 {
-                    keepPlaying = _alarmRingtone is not null && ReferenceEquals(_alarmRepeatAction, repeat);
+                    current = _alarmSoundGeneration == generation && ReferenceEquals(_alarmRepeatAction, repeat)
+                        ? _alarmRingtone
+                        : null;
                 }
 
-                if (!keepPlaying)
+                if (current is null)
                 {
                     return;
                 }
@@ -826,11 +878,18 @@ public sealed class MonitoringForegroundService : Service
                 var stopwatch = System.Diagnostics.Stopwatch.StartNew();
                 try
                 {
-                    _alarmRingtone?.Stop();
-                    _alarmRingtone?.Play();
+                    current.Stop();
+                    current.Play();
 
                     // Перепланирование: Handler.PostDelayed с measured delay держит ~5 с между сигналами.
-                    handler.PostDelayed(repeat!, Math.Max(0, AlarmRepeatIntervalMs - (int)stopwatch.ElapsedMilliseconds));
+                    // PostDelayed снова под _sync: если Stop успел раньше, повтор не останется запланированным.
+                    lock (_sync)
+                    {
+                        if (_alarmSoundGeneration == generation && ReferenceEquals(_alarmRepeatAction, repeat))
+                        {
+                            handler.PostDelayed(repeat!, Math.Max(0, AlarmRepeatIntervalMs - (int)stopwatch.ElapsedMilliseconds));
+                        }
+                    }
                 }
                 catch (Exception exception)
                 {
@@ -838,18 +897,39 @@ public sealed class MonitoringForegroundService : Service
                 }
             };
 
+            bool cancelledBeforeSchedule;
             lock (_sync)
             {
-                _alarmRepeatHandler = handler;
-                _alarmRepeatAction = repeat;
+                cancelledBeforeSchedule = _alarmSoundGeneration != generation;
+                if (!cancelledBeforeSchedule)
+                {
+                    _alarmRepeatHandler = handler;
+                    _alarmRepeatAction = repeat;
+                }
             }
 
-            handler.PostDelayed(repeat, AlarmRepeatIntervalMs);
+            if (!cancelledBeforeSchedule)
+            {
+                // PostDelayed только когда handler/action уже видимы Stop под _sync:
+                // иначе Stop не снимет запланированный повтор.
+                handler.PostDelayed(repeat, AlarmRepeatIntervalMs);
+            }
         }
         catch (Exception exception)
         {
             Log.Warn(LogTag, "Parent alarm sound start failed: " + exception.GetType().Name);
             StopParentAlarmSound();
+        }
+        finally
+        {
+            lock (_sync)
+            {
+                // Сбрасываем флаг старта только для своего поколения, не затирая новый старт.
+                if (_alarmSoundGeneration == generation)
+                {
+                    _alarmSoundStarting = false;
+                }
+            }
         }
     }
 
@@ -867,6 +947,9 @@ public sealed class MonitoringForegroundService : Service
             _alarmRepeatHandler = null;
             repeat = _alarmRepeatAction;
             _alarmRepeatAction = null;
+            _alarmSoundStarting = false;
+            // Инвалидируем текущий старт: его Ringtone/Handler не будут присвоены после этой остановки.
+            _alarmSoundGeneration++;
         }
 
         if (handler is not null && repeat is not null)

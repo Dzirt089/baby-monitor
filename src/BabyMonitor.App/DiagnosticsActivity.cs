@@ -206,6 +206,11 @@ public sealed class DiagnosticsActivity : PermissionActivity
                 snapshot.Foreground,
                 snapshot.TrustedDevices.Count,
                 GetAppVersion());
+            if (string.IsNullOrWhiteSpace(report))
+            {
+                ShowToast(Resource.String.diagnostics_copy_unavailable);
+                return;
+            }
 
             var clipboard = (ClipboardManager?)GetSystemService(ClipboardService);
             if (clipboard is null)
@@ -273,6 +278,7 @@ public sealed class DiagnosticsActivity : PermissionActivity
 
         _progress!.Visibility = _model.IsBusy ? ViewStates.Visible : ViewStates.Gone;
         _refresh!.Enabled = !_model.IsBusy;
+        _copy!.Enabled = !_model.IsBusy && snapshot is not null;
 
         _errorText!.Visibility = string.IsNullOrWhiteSpace(_model.ErrorCode) ? ViewStates.Gone : ViewStates.Visible;
         if (!string.IsNullOrWhiteSpace(_model.ErrorCode))

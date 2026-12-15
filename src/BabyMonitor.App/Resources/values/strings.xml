@@ -124,7 +124,7 @@
     <string name="monitoring_diagnostics_button">Диагностика</string>
     <string name="diagnostics_copy">Скопировать диагностику</string>
     <string name="cd_diagnostics_copy">Скопировать текст диагностики для поддержки</string>
-    <string name="diagnostics_copy_label">Скопировать диагностику</string>
+    <string name="diagnostics_copy_label">Диагностика радионяни</string>
     <string name="diagnostics_copied">Диагностика скопирована</string>
     <string name="diagnostics_copy_unavailable">Не удалось скопировать диагностику.</string>
     <!-- 009: app auto-update (GitHub Releases) -->

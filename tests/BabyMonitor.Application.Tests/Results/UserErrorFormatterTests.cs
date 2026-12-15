@@ -58,4 +58,32 @@ public sealed class UserErrorFormatterTests
 
         Assert.Equal("pairing.invalid_qr: Ошибка.", text);
     }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    public void Для_пользователя_null_или_пустой_код_даёт_только_сообщение_без_двоеточия(string? code)
+    {
+        var text = UserErrorFormatter.ForUser(code, "QR повреждён", "Что-то пошло не так.");
+
+        Assert.Equal("QR повреждён", text);
+        Assert.DoesNotContain(":", text);
+    }
+
+    [Fact]
+    public void Для_диагностики_null_код_даёт_только_сообщение()
+    {
+        var text = UserErrorFormatter.ForDiagnostics(null, "QR повреждён", "Ошибка.");
+
+        Assert.Equal("QR повреждён", text);
+        Assert.DoesNotContain(":", text);
+    }
+
+    [Fact]
+    public void Для_пользователя_сообщение_с_двоеточием_не_обрезается()
+    {
+        var text = UserErrorFormatter.ForUser("pairing.invalid_qr", "Ошибка: подробности", "Что-то пошло не так.");
+
+        Assert.Equal("Ошибка: подробности", text);
+    }
 }

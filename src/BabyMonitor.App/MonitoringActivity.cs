@@ -8,6 +8,7 @@ using Android.Widget;
 using AndroidUri = Android.Net.Uri;
 using BabyMonitor.App.Composition;
 using BabyMonitor.App.Presentation;
+using BabyMonitor.Application.Abstractions.Audio;
 using BabyMonitor.Application.Abstractions.Discovery;
 using BabyMonitor.Application.Abstractions.Monitoring;
 using BabyMonitor.Application.Media;
@@ -229,6 +230,7 @@ public sealed class MonitoringActivity : PermissionActivity
     private static bool IsPermissionError(string? errorCode) => errorCode is
         ForegroundSessionErrorCodes.MicrophonePermissionDenied
         or ForegroundSessionErrorCodes.NotificationPermissionDenied
+        or AudioErrorCodes.CapturePermissionDenied
         or DiscoveryErrorCodes.PermissionDenied;
 
     private void Render()
