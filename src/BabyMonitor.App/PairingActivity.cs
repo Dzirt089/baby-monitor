@@ -97,6 +97,8 @@ public sealed class PairingActivity : PermissionActivity
         Title = GetString(_role is DeviceRole.Child
             ? Resource.String.pairing_title_child
             : Resource.String.pairing_title_parent);
+        ActionBar?.SetDisplayHomeAsUpEnabled(true);
+        ActionBar?.SetHomeActionContentDescription(Resource.String.pairing_back);
 
         BindViews();
         _composition = new PairingComposition(this, _role);
@@ -124,6 +126,22 @@ public sealed class PairingActivity : PermissionActivity
         StopExpiryTimer();
         StopCamera(render: false);
         base.OnPause();
+    }
+
+    /// <inheritdoc />
+    public override bool OnOptionsItemSelected(IMenuItem item)
+    {
+        if (item.ItemId == Android.Resource.Id.Home)
+        {
+            if (!IsBusy())
+            {
+                CancelPairingAndFinish();
+            }
+
+            return true;
+        }
+
+        return base.OnOptionsItemSelected(item);
     }
 
     /// <inheritdoc />

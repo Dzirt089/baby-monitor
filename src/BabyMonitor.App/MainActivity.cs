@@ -3,6 +3,7 @@ using Android.App;
 using Android.Content;
 using Android.OS;
 using Android.Util;
+using Android.Views;
 using Android.Widget;
 using BabyMonitor.App.Composition;
 using BabyMonitor.App.Presentation;
@@ -32,8 +33,8 @@ public sealed class MainActivity : PermissionActivity
         base.OnCreate(savedInstanceState);
         SetContentView(Resource.Layout.activity_main);
 
-        FindViewById<Button>(Resource.Id.role_child)!.Click += (_, _) => OpenPairing(DeviceRole.Child);
-        FindViewById<Button>(Resource.Id.role_parent)!.Click += (_, _) => OpenPairing(DeviceRole.Parent);
+        FindViewById<View>(Resource.Id.role_child)!.Click += (_, _) => OpenPairing(DeviceRole.Child);
+        FindViewById<View>(Resource.Id.role_parent)!.Click += (_, _) => OpenPairing(DeviceRole.Parent);
         FindViewById<Button>(Resource.Id.updates_button)!.Click += (_, _) => OpenUpdates();
 
         StartAutoUpdateCheck();

@@ -11,97 +11,127 @@
         android:orientation="vertical"
         android:padding="24dp">
 
-        <TextView
-            android:id="@+id/diagnostics_role"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:textSize="24sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:id="@+id/diagnostics_foreground"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:textSize="16sp" />
-
-        <TextView
-            android:id="@+id/diagnostics_media"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:textSize="16sp" />
-
-        <TextView
-            android:id="@+id/diagnostics_telemetry"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:textSize="14sp" />
-
-        <TextView
-            android:id="@+id/diagnostics_last_error"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:textSize="14sp" />
-
-        <TextView
-            android:id="@+id/diagnostics_app_version"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:textSize="14sp" />
-
-        <TextView
-            android:id="@+id/diagnostics_error"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:textColor="@color/monitoring_error_color"
-            android:textSize="14sp"
-            android:visibility="gone" />
-
-        <ProgressBar
-            android:id="@+id/diagnostics_progress"
-            style="?android:attr/progressBarStyleHorizontal"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:indeterminate="true"
-            android:visibility="gone" />
-
-        <TextView
-            android:id="@+id/diagnostics_trusted_title"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="24dp"
-            android:text="@string/diagnostics_trusted_title"
-            android:textSize="18sp"
-            android:textStyle="bold" />
-
+        <!-- Карточка сводки: роль, foreground-сессия, media, метрики, ошибки. -->
         <LinearLayout
-            android:id="@+id/diagnostics_trusted_list"
+            android:id="@+id/diagnostics_summary_card"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:orientation="vertical" />
+            android:layout_marginTop="0dp"
+            android:background="@drawable/bg_card"
+            android:orientation="vertical"
+            android:padding="16dp">
 
-        <TextView
-            android:id="@+id/diagnostics_trusted_empty"
+            <TextView
+                android:id="@+id/diagnostics_role"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Headline" />
+
+            <TextView
+                android:id="@+id/diagnostics_foreground"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Body" />
+
+            <TextView
+                android:id="@+id/diagnostics_media"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Body" />
+
+            <TextView
+                android:id="@+id/diagnostics_telemetry"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:fontFamily="monospace"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Caption" />
+
+            <TextView
+                android:id="@+id/diagnostics_last_error"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Caption" />
+
+            <TextView
+                android:id="@+id/diagnostics_app_version"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Caption" />
+
+            <TextView
+                android:id="@+id/diagnostics_error"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Body"
+                android:textColor="@color/monitoring_error_color"
+                android:visibility="gone" />
+
+            <ProgressBar
+                android:id="@+id/diagnostics_progress"
+                style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:contentDescription="@string/diagnostics_progress_cd"
+                android:indeterminate="true"
+                android:visibility="gone" />
+        </LinearLayout>
+
+        <!-- Доверенные устройства. -->
+        <LinearLayout
+            android:id="@+id/diagnostics_trusted_card"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:text="@string/diagnostics_trusted_empty"
-            android:textSize="14sp" />
+            android:layout_marginTop="16dp"
+            android:background="@drawable/bg_card"
+            android:orientation="vertical"
+            android:padding="16dp">
+
+            <TextView
+                android:id="@+id/diagnostics_trusted_title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/diagnostics_trusted_title"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Title" />
+
+            <LinearLayout
+                android:id="@+id/diagnostics_trusted_list"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:orientation="vertical" />
+
+            <TextView
+                android:id="@+id/diagnostics_trusted_empty"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="@string/diagnostics_trusted_empty"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Caption" />
+        </LinearLayout>
+
+        <Button
+            android:id="@+id/diagnostics_copy"
+            style="@style/Widget.BabyMonitor.Button.Primary"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:contentDescription="@string/cd_diagnostics_copy"
+            android:text="@string/diagnostics_copy" />
 
         <Button
             android:id="@+id/diagnostics_refresh"
+            style="@style/Widget.BabyMonitor.Button.Secondary"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
             android:contentDescription="@string/diagnostics_refresh"
-            android:minHeight="56dp"
             android:text="@string/diagnostics_refresh" />
 
         <TextView
@@ -111,24 +141,6 @@
             android:layout_marginTop="16dp"
             android:gravity="center"
             android:text="@string/diagnostics_media_note"
-            android:textSize="13sp" />
-
-        <Button
-            android:id="@+id/diagnostics_copy"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:contentDescription="@string/cd_diagnostics_copy"
-            android:minHeight="56dp"
-            android:text="@string/diagnostics_copy" />
-
-        <Button
-            android:id="@+id/diagnostics_back"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:contentDescription="@string/diagnostics_back"
-            android:minHeight="56dp"
-            android:text="@string/diagnostics_back" />
+            android:textAppearance="@style/TextAppearance.BabyMonitor.Caption" />
     </LinearLayout>
 </ScrollView>

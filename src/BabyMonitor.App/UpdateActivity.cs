@@ -32,7 +32,6 @@ public sealed class UpdateActivity : PermissionActivity
     private CheckBox? _autoCheck;
     private Button? _check;
     private Button? _install;
-    private Button? _back;
     private Task? _initialCheck;
     private bool _suppressAutoCheck;
 
@@ -49,6 +48,8 @@ public sealed class UpdateActivity : PermissionActivity
 
         SetContentView(Resource.Layout.activity_update);
         Title = GetString(Resource.String.update_title);
+        ActionBar?.SetDisplayHomeAsUpEnabled(true);
+        ActionBar?.SetHomeActionContentDescription(Resource.String.cd_update_back);
 
         _currentVersion = FindViewById<TextView>(Resource.Id.update_current_version);
         _availableVersion = FindViewById<TextView>(Resource.Id.update_available_version);
@@ -58,7 +59,6 @@ public sealed class UpdateActivity : PermissionActivity
         _autoCheck = FindViewById<CheckBox>(Resource.Id.update_auto_check);
         _check = FindViewById<Button>(Resource.Id.update_check);
         _install = FindViewById<Button>(Resource.Id.update_install);
-        _back = FindViewById<Button>(Resource.Id.update_back);
 
         var updates = (Application as BabyMonitorApplication)?.Updates;
         if (updates is null)
@@ -74,7 +74,6 @@ public sealed class UpdateActivity : PermissionActivity
 
         _check!.Click += async (_, _) => await ExecuteAsync(token => _model.CheckAsync(token));
         _install!.Click += async (_, _) => await ExecuteAsync(token => _model.DownloadAndInstallAsync(token));
-        _back!.Click += (_, _) => Finish();
         _autoCheck!.CheckedChange += OnAutoCheckChanged;
 
         Render();
@@ -83,6 +82,18 @@ public sealed class UpdateActivity : PermissionActivity
         {
             _initialCheck = ExecuteAsync(token => autoCheckModel.CheckAsync(token));
         }
+    }
+
+    /// <inheritdoc />
+    public override bool OnOptionsItemSelected(IMenuItem item)
+    {
+        if (item.ItemId == Android.Resource.Id.Home)
+        {
+            Finish();
+            return true;
+        }
+
+        return base.OnOptionsItemSelected(item);
     }
 
     /// <inheritdoc />

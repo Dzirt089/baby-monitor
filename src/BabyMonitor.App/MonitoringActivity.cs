@@ -79,6 +79,8 @@ public sealed class MonitoringActivity : PermissionActivity
         Title = GetString(_role is DeviceRole.Child
             ? Resource.String.monitoring_title_child
             : Resource.String.monitoring_title_parent);
+        ActionBar?.SetDisplayHomeAsUpEnabled(true);
+        ActionBar?.SetHomeActionContentDescription(Resource.String.cd_monitoring_back);
 
         _status = FindViewById<TextView>(Resource.Id.monitoring_status);
         _diagnostics = FindViewById<TextView>(Resource.Id.monitoring_diagnostics_text);
@@ -105,10 +107,20 @@ public sealed class MonitoringActivity : PermissionActivity
             _permissionSettings.Click += (_, _) => OpenApplicationSettings();
         }
 
-        FindViewById<Button>(Resource.Id.monitoring_back)!.Click += (_, _) => Finish();
-
         Render();
         _initialization = InitializeAsync();
+    }
+
+    /// <inheritdoc />
+    public override bool OnOptionsItemSelected(IMenuItem item)
+    {
+        if (item.ItemId == Android.Resource.Id.Home)
+        {
+            Finish();
+            return true;
+        }
+
+        return base.OnOptionsItemSelected(item);
     }
 
     /// <inheritdoc />
@@ -231,6 +243,16 @@ public sealed class MonitoringActivity : PermissionActivity
     private void ShowSettingsUnavailable() =>
         Toast.MakeText(this, Resource.String.monitoring_settings_unavailable, ToastLength.Long)?.Show();
 
+    private static int MapForegroundState(MonitoringForegroundState? state) => state switch
+    {
+        MonitoringForegroundState.Starting => Resource.String.monitoring_state_starting,
+        MonitoringForegroundState.Running => Resource.String.monitoring_state_running,
+        MonitoringForegroundState.Stopping => Resource.String.monitoring_state_stopping,
+        MonitoringForegroundState.Stopped => Resource.String.monitoring_state_stopped,
+        MonitoringForegroundState.Failed => Resource.String.monitoring_state_failed,
+        _ => Resource.String.monitoring_state_initial
+    };
+
     /// <summary>
     /// Отказ в разрешении оставляет только путь через системные настройки: прячем кнопку,
     /// пока ошибки нет или она не про права, чтобы не отправлять пользователя в настройки зря.
@@ -256,15 +278,7 @@ public sealed class MonitoringActivity : PermissionActivity
             var statusText = media is { ParentAlarmActive: true }
                 ? GetString(Resource.String.monitoring_state_parent_alarm)
                 : media is null
-                ? GetString(state switch
-                {
-                    MonitoringForegroundState.Starting => Resource.String.monitoring_state_starting,
-                    MonitoringForegroundState.Running => Resource.String.monitoring_state_running,
-                    MonitoringForegroundState.Stopping => Resource.String.monitoring_state_stopping,
-                    MonitoringForegroundState.Stopped => Resource.String.monitoring_state_stopped,
-                    MonitoringForegroundState.Failed => Resource.String.monitoring_state_failed,
-                    _ => Resource.String.monitoring_state_initial
-                })
+                ? GetString(MapForegroundState(state))
                 : GetString(media.State switch
                 {
                     MediaSessionState.MediaFlowing => Resource.String.monitoring_state_media_flowing,
@@ -284,10 +298,10 @@ public sealed class MonitoringActivity : PermissionActivity
             var roleText = GetString(_model.Role is DeviceRole.Child
                 ? Resource.String.monitoring_role_child
                 : Resource.String.monitoring_role_parent);
-            var stateText = state?.ToString() ?? GetString(Resource.String.monitoring_state_initial);
+            var stateText = GetString(MapForegroundState(state));
             var mediaText = media is null
-                ? GetString(Resource.String.diagnostics_media_state_idle)
-                : media.State.ToString();
+                ? GetString(Resource.String.monitoring_media_state_idle)
+                : GetString(MediaStateLabels.ToResourceId(media.State));
             var diagnosticsText = string.Format(
                 System.Globalization.CultureInfo.InvariantCulture,
                 GetString(Resource.String.monitoring_diagnostics_format),

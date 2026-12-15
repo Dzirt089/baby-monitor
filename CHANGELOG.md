@@ -24,9 +24,15 @@
     повторяющийся alarm-Ringtone (API 28+ looping, API 24–27 повтор через Handler) и
     live region для TalkBack.
   - Кнопка «Открыть настройки» при отказе в разрешении, включая `AudioErrorCodes.CapturePermissionDenied`.
-- **Gold-standard Phase 1 (тема и индикатор звука)**: платформенная тема `Theme.BabyMonitor`
-  со светлой и тёмной палитрой (`values/`, `values-night/`), токены, стили кнопок, карточки,
-  поля ввода и drawable индикатора уровня без `Xamarin.Google.Android.Material`.
+- **Gold-standard Phase 1 (тема, редизайн и индикатор звука)**: платформенная тема `Theme.BabyMonitor`
+  со светлой и тёмной палитрой (`values/`, `values-night/`), токены, стили кнопок
+  Primary/Secondary/Text с disabled-состояниями, карточки, поля ввода и drawable индикатора
+  уровня без `Xamarin.Google.Android.Material`.
+  - Редизайн пяти экранов: кликабельные карточки ролей Child/Parent с акцентными контейнерами,
+    карточки Pairing/Diagnostics/Updates, моноширинный код подтверждения, стилизованные кнопки
+    и поле ввода, ActionBar up на внутренних экранах и удаление нижних кнопок «Назад»
+    у Monitoring/Diagnostics/Updates.
+  - Русские подписи состояний media на Monitoring и Diagnostics вместо сырых имён enum.
   - Живой индикатор уровня звука ребёнка на экране Monitoring для Parent: сглаженный
     `AudioLevelDetector.LevelPercent` (0..100, шкала −60..0 dBFS, быстрая атака/медленный спад),
     `MediaSessionSnapshot.AudioLevelPercent`; для Child секция скрыта. Attention-пороги не менялись.
@@ -47,8 +53,10 @@
 
 ### Verification
 
-- Build Release: 0 warnings, 0 errors. Тесты: Domain 48, Architecture 73, Application 367,
-  Infrastructure 232 — всего **720/720**.
+- Build Release: 0 warnings, 0 errors. Тесты: Domain 48, Architecture 83, Application 367,
+  Infrastructure 232 — всего **730/730** (включая ThemeResourcesTests 10/10 и ScreenRedesignTests 10/10).
+- Device-проверки Phase 1 (не заявлены как выполненные): светлая/тёмная тема и контраст,
+  Android 15 edge-to-edge, TalkBack, индикатор уровня звука на реальном плаче/шуме, OEM-шрифты.
 
 _Следующая версия._
 

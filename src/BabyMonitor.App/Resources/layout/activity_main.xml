@@ -17,8 +17,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="@string/app_name"
-            android:textSize="28sp"
-            android:textStyle="bold" />
+            android:textAppearance="@style/TextAppearance.BabyMonitor.Headline" />
 
         <!-- Компактная карточка сценария: два телефона, одна Wi-Fi, не медицинское изделие. -->
         <LinearLayout
@@ -35,9 +34,8 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:text="@string/onboarding_title"
-                android:textColor="@color/on_primary_container"
-                android:textSize="16sp"
-                android:textStyle="bold" />
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Title"
+                android:textColor="@color/on_primary_container" />
 
             <TextView
                 android:id="@+id/onboarding_body"
@@ -46,8 +44,8 @@
                 android:layout_marginTop="6dp"
                 android:lineSpacingMultiplier="1.1"
                 android:text="@string/onboarding_body"
-                android:textColor="@color/on_primary_container"
-                android:textSize="14sp" />
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Body"
+                android:textColor="@color/on_primary_container" />
         </LinearLayout>
 
         <TextView
@@ -57,48 +55,78 @@
             android:layout_marginTop="20dp"
             android:gravity="center"
             android:text="@string/role_note"
-            android:textSize="15sp" />
+            android:textAppearance="@style/TextAppearance.BabyMonitor.Body" />
 
-        <Button
+        <!-- Кликабельная карточка роли «ребёнок». -->
+        <LinearLayout
             android:id="@+id/role_child"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
-            android:minHeight="56dp"
+            android:background="@drawable/bg_role_child"
+            android:clickable="true"
             android:contentDescription="@string/cd_role_child"
-            android:text="@string/role_child_button" />
+            android:focusable="true"
+            android:minHeight="56dp"
+            android:orientation="vertical"
+            android:padding="16dp">
 
-        <TextView
-            android:id="@+id/role_child_hint"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:text="@string/role_child_hint"
-            android:textSize="13sp" />
+            <TextView
+                android:id="@+id/role_child_title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/role_child_button"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Title"
+                android:textColor="@color/on_child_container" />
 
-        <Button
+            <TextView
+                android:id="@+id/role_child_hint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="@string/role_child_hint"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Caption"
+                android:textColor="@color/on_child_container" />
+        </LinearLayout>
+
+        <!-- Кликабельная карточка роли «родитель». -->
+        <LinearLayout
             android:id="@+id/role_parent"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:minHeight="56dp"
+            android:layout_marginTop="16dp"
+            android:background="@drawable/bg_role_parent"
+            android:clickable="true"
             android:contentDescription="@string/cd_role_parent"
-            android:text="@string/role_parent_button" />
+            android:focusable="true"
+            android:minHeight="56dp"
+            android:orientation="vertical"
+            android:padding="16dp">
 
-        <TextView
-            android:id="@+id/role_parent_hint"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:text="@string/role_parent_hint"
-            android:textSize="13sp" />
+            <TextView
+                android:id="@+id/role_parent_title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/role_parent_button"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Title"
+                android:textColor="@color/on_parent_container" />
+
+            <TextView
+                android:id="@+id/role_parent_hint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="@string/role_parent_hint"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Caption"
+                android:textColor="@color/on_parent_container" />
+        </LinearLayout>
 
         <Button
             android:id="@+id/updates_button"
+            style="@style/Widget.BabyMonitor.Button.Secondary"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="24dp"
-            android:minHeight="56dp"
             android:contentDescription="@string/cd_updates_button"
             android:text="@string/updates_button" />
 
@@ -109,6 +137,6 @@
             android:layout_marginTop="24dp"
             android:gravity="center"
             android:text="@string/role_media_note"
-            android:textSize="13sp" />
+            android:textAppearance="@style/TextAppearance.BabyMonitor.Caption" />
     </LinearLayout>
 </ScrollView>

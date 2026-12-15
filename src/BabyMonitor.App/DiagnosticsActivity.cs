@@ -49,7 +49,6 @@ public sealed class DiagnosticsActivity : PermissionActivity
     private TextView? _trustedEmpty;
     private Button? _refresh;
     private Button? _copy;
-    private Button? _back;
 
     /// <summary>Создаёт Activity.</summary>
     public DiagnosticsActivity()
@@ -76,6 +75,8 @@ public sealed class DiagnosticsActivity : PermissionActivity
 
         SetContentView(Resource.Layout.activity_diagnostics);
         Title = GetString(Resource.String.diagnostics_title);
+        ActionBar?.SetDisplayHomeAsUpEnabled(true);
+        ActionBar?.SetHomeActionContentDescription(Resource.String.diagnostics_back);
 
         _roleText = FindViewById<TextView>(Resource.Id.diagnostics_role);
         _foregroundText = FindViewById<TextView>(Resource.Id.diagnostics_foreground);
@@ -89,7 +90,6 @@ public sealed class DiagnosticsActivity : PermissionActivity
         _trustedEmpty = FindViewById<TextView>(Resource.Id.diagnostics_trusted_empty);
         _refresh = FindViewById<Button>(Resource.Id.diagnostics_refresh);
         _copy = FindViewById<Button>(Resource.Id.diagnostics_copy);
-        _back = FindViewById<Button>(Resource.Id.diagnostics_back);
 
         var composition = DiagnosticsComposition.Create(this, _role);
         _host = composition.Host;
@@ -98,7 +98,6 @@ public sealed class DiagnosticsActivity : PermissionActivity
 
         _refresh!.Click += async (_, _) => await RefreshAsync();
         _copy!.Click += (_, _) => CopyDiagnosticsReport();
-        _back!.Click += (_, _) => Finish();
 
         _appVersionText!.Text = string.Format(
             CultureInfo.CurrentCulture,
@@ -109,6 +108,17 @@ public sealed class DiagnosticsActivity : PermissionActivity
         InitializeAsync();
     }
 
+    /// <inheritdoc />
+    public override bool OnOptionsItemSelected(IMenuItem item)
+    {
+        if (item.ItemId == Android.Resource.Id.Home)
+        {
+            Finish();
+            return true;
+        }
+
+        return base.OnOptionsItemSelected(item);
+    }
     private async void InitializeAsync()
     {
         try
@@ -260,6 +270,13 @@ public sealed class DiagnosticsActivity : PermissionActivity
                 ? GetString(Resource.String.diagnostics_foreground_none)
                 : GetString(MapForegroundState(foreground.State)));
 
+        var mediaState = foreground?.Media?.State;
+        _mediaText!.Text = string.Format(
+            CultureInfo.CurrentCulture,
+            GetString(Resource.String.diagnostics_media_format),
+            GetString(mediaState is null
+                ? Resource.String.monitoring_media_state_idle
+                : MediaStateLabels.ToResourceId(mediaState.Value)));
         var telemetry = foreground?.Media?.Telemetry;
         _telemetryText!.Text = telemetry is null
             ? GetString(Resource.String.diagnostics_telemetry_none)
