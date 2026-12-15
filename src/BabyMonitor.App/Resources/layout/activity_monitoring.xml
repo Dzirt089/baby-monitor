@@ -2,6 +2,7 @@
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
+    android:fitsSystemWindows="true"
     android:fillViewport="true">
 
     <LinearLayout
@@ -98,6 +99,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:text="@string/monitoring_battery_title"
+                android:textColor="@color/on_primary_container"
                 android:textSize="16sp"
                 android:textStyle="bold" />
 
@@ -108,6 +110,7 @@
                 android:layout_marginTop="6dp"
                 android:lineSpacingMultiplier="1.1"
                 android:text="@string/monitoring_battery_body"
+                android:textColor="@color/on_primary_container"
                 android:textSize="14sp" />
 
             <Button

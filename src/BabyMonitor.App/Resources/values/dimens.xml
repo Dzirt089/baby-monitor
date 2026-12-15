@@ -1,0 +1,16 @@
+<resources>
+    <dimen name="screen_padding">24dp</dimen>
+    <dimen name="space_xs">4dp</dimen>
+    <dimen name="space_s">8dp</dimen>
+    <dimen name="space_m">16dp</dimen>
+    <dimen name="space_l">24dp</dimen>
+    <dimen name="card_padding">16dp</dimen>
+    <dimen name="card_radius">16dp</dimen>
+    <dimen name="input_radius">12dp</dimen>
+    <dimen name="button_min_height">56dp</dimen>
+    <dimen name="button_radius">28dp</dimen>
+    <dimen name="touch_target_min_height">48dp</dimen>
+    <dimen name="level_meter_height">8dp</dimen>
+    <dimen name="level_meter_radius">6dp</dimen>
+    <dimen name="stroke_width">1dp</dimen>
+</resources>
