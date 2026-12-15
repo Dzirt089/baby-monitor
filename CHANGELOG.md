@@ -24,6 +24,12 @@
     повторяющийся alarm-Ringtone (API 28+ looping, API 24–27 повтор через Handler) и
     live region для TalkBack.
   - Кнопка «Открыть настройки» при отказе в разрешении, включая `AudioErrorCodes.CapturePermissionDenied`.
+- **Gold-standard Phase 1 (тема и индикатор звука)**: платформенная тема `Theme.BabyMonitor`
+  со светлой и тёмной палитрой (`values/`, `values-night/`), токены, стили кнопок, карточки,
+  поля ввода и drawable индикатора уровня без `Xamarin.Google.Android.Material`.
+  - Живой индикатор уровня звука ребёнка на экране Monitoring для Parent: сглаженный
+    `AudioLevelDetector.LevelPercent` (0..100, шкала −60..0 dBFS, быстрая атака/медленный спад),
+    `MediaSessionSnapshot.AudioLevelPercent`; для Child секция скрыта. Attention-пороги не менялись.
 
 ### Fixed
 
@@ -41,8 +47,8 @@
 
 ### Verification
 
-- Build Release: 0 warnings, 0 errors. Тесты: Domain 48, Architecture 63, Application 356,
-  Infrastructure 232 — всего **699/699**.
+- Build Release: 0 warnings, 0 errors. Тесты: Domain 48, Architecture 73, Application 367,
+  Infrastructure 232 — всего **720/720**.
 
 _Следующая версия._
 

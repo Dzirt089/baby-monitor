@@ -34,6 +34,8 @@
     <string name="monitoring_role_child">Ребёнок</string>
     <string name="monitoring_role_parent">Родитель</string>
     <string name="monitoring_diagnostics_format">Роль: {0} · Состояние: {1} · Media: {2}</string>
+    <string name="monitoring_audio_level_label">Уровень звука</string>
+    <string name="monitoring_audio_level_value_format">Уровень звука: {0}%</string>
     <string name="cd_role_child">Выбрать роль ребёнка</string>
     <string name="cd_role_parent">Выбрать роль родителя</string>
     <string name="cd_monitoring_start">Запустить мониторинг</string>

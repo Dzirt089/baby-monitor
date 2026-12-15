@@ -127,6 +127,7 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
     private int _reconnectAttempts;
     private long _lastMediaFrameAtUnixMilliseconds = -1;
     private DateTimeOffset _telemetryStartedAt;
+    private int _audioLevelPercent;
 
     /// <summary>Создаёт координатор media-сеанса для одной роли.</summary>
     /// <param name="role">Роль локального устройства: Child или Parent.</param>
@@ -317,6 +318,7 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
                 Interlocked.Exchange(ref _receivedFrames, 0);
                 Volatile.Write(ref _reconnectAttempts, 0);
                 Interlocked.Exchange(ref _lastMediaFrameAtUnixMilliseconds, -1);
+                _audioLevelPercent = 0;
                 _telemetryStartedAt = _timeProvider.GetUtcNow();
                 _session = MonitoringSession.Create(Guid.NewGuid().ToString("N"), _role, _timeProvider);
                 startTcs = new TaskCompletionSource<Result<MediaSessionSnapshot>>(
@@ -1623,6 +1625,11 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
                         }
 
                         var attention = levelDetector.Process(pcmBuffer.AsSpan(0, decodedBytes));
+                        if (_role is DeviceRole.Parent)
+                        {
+                            UpdateAudioLevelPercent(levelDetector.LevelPercent, mediaCts.Token);
+                        }
+
                         if (attention != attentionActive)
                         {
                             attentionActive = attention;
@@ -1822,6 +1829,7 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
             _playbackActive = false;
             _mediaAlarmActive = false;
             _healthMonitor.Reset();
+            _audioLevelPercent = 0;
 
             if (_session is { } session && !session.IsTerminal)
             {
@@ -2472,7 +2480,29 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
             health,
             _session?.Id,
             _session is null ? null : BuildTelemetryLocked(),
-            IsParentAlarmActiveLocked(state, error));
+            IsParentAlarmActiveLocked(state, error),
+            _audioLevelPercent);
+    }
+
+    /// <summary>
+    /// Записывает уровень звука Parent под тем же lock, что и терминальный снимок: поздний кадр
+    /// не должен перезаписать 0 после остановки, освобождения или терминального снимка.
+    /// </summary>
+    private void UpdateAudioLevelPercent(int level, CancellationToken token)
+    {
+        lock (_sync)
+        {
+            if (_disposed
+                || _stopRequested
+                || token.IsCancellationRequested
+                || _snapshot is null
+                || _snapshot.IsTerminal)
+            {
+                return;
+            }
+
+            _audioLevelPercent = Math.Clamp(level, 0, 100);
+        }
     }
 
     private bool IsParentAlarmActiveLocked(MediaSessionState state, Error? error) =>

@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using System.Reflection;
+using System.Runtime.ExceptionServices;
 using BabyMonitor.Application.Abstractions.Audio;
 using BabyMonitor.Application.Abstractions.Connectivity;
 using BabyMonitor.Application.Abstractions.Discovery;
@@ -1011,6 +1013,147 @@ public sealed class MonitoringMediaCoordinatorTests
             parentAlarmActive: true);
         Assert.True(parent.ParentAlarmActive);
         Assert.Null(parent.Telemetry);
+    }
+
+    [Fact]
+    public void MediaSessionSnapshot_AudioLevelPercent_по_умолчанию_ноль()
+    {
+        var snapshot = new MediaSessionSnapshot(DeviceRole.Child, MediaSessionState.Connected);
+
+        Assert.Equal(0, ReadAudioLevelPercent(snapshot));
+    }
+
+    [Fact]
+    public void MediaSessionSnapshot_AudioLevelPercent_сохраняет_переданное_значение()
+    {
+        var snapshot = CreateSnapshotWithAudioLevel(DeviceRole.Parent, MediaSessionState.MediaFlowing, 75);
+
+        Assert.Equal(75, ReadAudioLevelPercent(snapshot));
+    }
+
+    [Fact]
+    public void MediaSessionSnapshot_AudioLevelPercent_отрицательный_бросает_ArgumentOutOfRangeException()
+    {
+        var exception = Assert.Throws<ArgumentOutOfRangeException>(
+            () => CreateSnapshotWithAudioLevel(DeviceRole.Parent, MediaSessionState.MediaFlowing, -1));
+
+        Assert.Equal("audioLevelPercent", exception.ParamName);
+    }
+
+    [Fact]
+    public void MediaSessionSnapshot_AudioLevelPercent_больше_100_бросает_ArgumentOutOfRangeException()
+    {
+        var exception = Assert.Throws<ArgumentOutOfRangeException>(
+            () => CreateSnapshotWithAudioLevel(DeviceRole.Parent, MediaSessionState.MediaFlowing, 101));
+
+        Assert.Equal("audioLevelPercent", exception.ParamName);
+    }
+
+    [Fact]
+    public async Task Parent_громкие_кадры_поднимают_AudioLevelPercent_в_snapshot_а_тишина_снижает()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        await using var coordinator = harness.Create(DeviceRole.Parent);
+        await StartFlowingParentAsync(harness, coordinator, transport);
+        var liveSnapshots = new ConcurrentQueue<MediaSessionSnapshot>();
+        coordinator.SnapshotChanged += (_, snapshot) => liveSnapshots.Enqueue(snapshot);
+
+        // FakeAudioCodec заполняет декодированный PCM одним байтом: 0x7F7F = 32639 — громкий звук.
+        harness.Codec.DecodedPayloadFill = [0x7F];
+        for (var index = 0; index < 20; index++)
+        {
+            transport.RaiseHeartbeat();
+            transport.PushEncodedFrame(new byte[] { 1 });
+            harness.Time.Advance(TimeSpan.FromMilliseconds(250));
+            await Task.Delay(5);
+        }
+
+        await WaitUntilAsync(
+            () => coordinator.Snapshot is { } snapshot && ReadAudioLevelPercent(snapshot) > 0,
+            "AudioLevelPercent поднялся на громких кадрах");
+        var loudLevel = ReadAudioLevelPercent(coordinator.Snapshot!);
+        Assert.True(loudLevel > 0, $"Ожидался ненулевой AudioLevelPercent на громком звуке, факт: {loudLevel}.");
+        Assert.Contains(liveSnapshots, snapshot => ReadAudioLevelPercent(snapshot) > 0);
+
+        // Тишина: FakeAudioCodec заполняет PCM нулями; уровень обязан снизиться.
+        harness.Codec.DecodedPayloadFill = [0x00];
+        for (var index = 0; index < 60; index++)
+        {
+            transport.RaiseHeartbeat();
+            transport.PushEncodedFrame(new byte[] { 2 });
+            harness.Time.Advance(TimeSpan.FromMilliseconds(250));
+            await Task.Delay(5);
+        }
+
+        await WaitUntilAsync(
+            () => coordinator.Snapshot is { } snapshot && ReadAudioLevelPercent(snapshot) < loudLevel,
+            "AudioLevelPercent снизился на тишине");
+        var silentLevel = ReadAudioLevelPercent(coordinator.Snapshot!);
+        Assert.True(
+            silentLevel < loudLevel,
+            $"Ожидалось снижение AudioLevelPercent после тишины: громкий {loudLevel}, тихий {silentLevel}.");
+    }
+
+    [Fact]
+    public async Task Child_держит_AudioLevelPercent_ноль_во_время_media_flow()
+    {
+        var harness = new Harness();
+        harness.Listener.TransportFactory = () => new FakeRealtimeTransportSession();
+        await using var coordinator = harness.Create(DeviceRole.Child);
+        await StartFlowingChildAsync(harness, coordinator);
+
+        Assert.Equal(0, ReadAudioLevelPercent(coordinator.Snapshot!));
+    }
+
+    private static MediaSessionSnapshot CreateSnapshotWithAudioLevel(
+        DeviceRole role,
+        MediaSessionState state,
+        int audioLevelPercent)
+    {
+        var constructor = typeof(MediaSessionSnapshot)
+            .GetConstructors()
+            .SingleOrDefault(candidate => candidate.GetParameters()
+                .Any(parameter => parameter.Name == "audioLevelPercent"));
+        Assert.True(
+            constructor is not null,
+            "MediaSessionSnapshot должен иметь конструктор с параметром audioLevelPercent (Phase 1.2).");
+        var parameters = constructor!.GetParameters();
+        var arguments = new object?[parameters.Length];
+        for (var index = 0; index < parameters.Length; index++)
+        {
+            var parameter = parameters[index];
+            arguments[index] = parameter.Name switch
+            {
+                "role" => role,
+                "state" => state,
+                "audioLevelPercent" => audioLevelPercent,
+                _ => parameter.HasDefaultValue ? parameter.DefaultValue : null,
+            };
+        }
+
+        try
+        {
+            return (MediaSessionSnapshot)constructor.Invoke(arguments);
+        }
+        catch (TargetInvocationException exception) when (exception.InnerException is not null)
+        {
+            ExceptionDispatchInfo.Capture(exception.InnerException).Throw();
+            throw;
+        }
+    }
+
+    private static int ReadAudioLevelPercent(MediaSessionSnapshot snapshot)
+    {
+        var property = typeof(MediaSessionSnapshot).GetProperty(
+            "AudioLevelPercent",
+            BindingFlags.Public | BindingFlags.Instance);
+        Assert.True(
+            property is not null,
+            "MediaSessionSnapshot.AudioLevelPercent должен существовать (Phase 1.2, индикатор уровня звука).");
+        return (int)property!.GetValue(snapshot)!;
     }
 
     [Fact]

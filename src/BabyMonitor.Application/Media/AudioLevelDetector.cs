@@ -17,9 +17,19 @@ public sealed class AudioLevelDetector
 {
     private const double FullScale = 32768d;
 
+    /// <summary>Нижняя граница шкалы индикатора уровня в dBFS (тишина и −∞).</summary>
+    private const double LevelFloorDb = -60d;
+
+    /// <summary>Коэффициент EMA при росте уровня: быстрая атака, чтобы индикатор отзывался сразу.</summary>
+    private const double AttackAlpha = 0.35d;
+
+    /// <summary>Коэффициент EMA при снижении: медленный спад, чтобы индикатор не дёргался между кадрами.</summary>
+    private const double ReleaseAlpha = 0.06d;
+
     private readonly AudioLevelOptions _options;
     private int _consecutiveLoudFrames;
     private int _holdFramesRemaining;
+    private double _smoothedLevelPercent;
 
     /// <summary>Создаёт детектор.</summary>
     /// <param name="options">Пороги; null — значения по умолчанию.</param>
@@ -31,6 +41,12 @@ public sealed class AudioLevelDetector
     /// <summary>Текущее состояние: true — звук громкий, другие плееры нужно приглушить.</summary>
     public bool IsAttentionActive { get; private set; }
 
+    /// <summary>
+    /// Сглаженный индикатор уровня звука в процентах (0..100): 0 — тишина или ниже −60 dBFS,
+    /// 100 — полная шкала (0 dBFS). Считается независимо от attention.
+    /// </summary>
+    public int LevelPercent { get; private set; }
+
     /// <summary>Обрабатывает один PCM16-кадр и возвращает новое состояние attention.</summary>
     /// <param name="pcm16">PCM16 mono little-endian (кадр 20 мс).</param>
     /// <returns>true — звук громкий и удержание активно.</returns>
@@ -40,6 +56,8 @@ public sealed class AudioLevelDetector
         var decibels = peak == 0
             ? double.NegativeInfinity
             : 20d * Math.Log10(peak / FullScale);
+
+        UpdateLevelPercent(decibels);
 
         if (decibels >= _options.LoudThresholdDb)
         {
@@ -68,6 +86,17 @@ public sealed class AudioLevelDetector
         }
 
         return IsAttentionActive;
+    }
+
+    private void UpdateLevelPercent(double decibels)
+    {
+        var target = double.IsNegativeInfinity(decibels)
+            ? 0d
+            : Math.Clamp((decibels - LevelFloorDb) / -LevelFloorDb * 100d, 0d, 100d);
+        var alpha = target >= _smoothedLevelPercent ? AttackAlpha : ReleaseAlpha;
+        _smoothedLevelPercent += alpha * (target - _smoothedLevelPercent);
+        var rounded = Math.Round(_smoothedLevelPercent, MidpointRounding.AwayFromZero);
+        LevelPercent = (int)Math.Clamp(rounded, 0d, 100d);
     }
 
     private static int PeakAmplitude(ReadOnlySpan<byte> pcm16)

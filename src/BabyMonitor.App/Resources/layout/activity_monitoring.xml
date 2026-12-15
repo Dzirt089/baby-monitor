@@ -50,6 +50,38 @@
             android:text="@string/monitoring_open_settings"
             android:visibility="gone" />
 
+        <!-- Индикатор уровня звука Parent (Phase 1.2): только для роли Parent. -->
+        <LinearLayout
+            android:id="@+id/monitoring_audio_level_section"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/monitoring_audio_level_label"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/monitoring_audio_level_label"
+                android:textSize="13sp" />
+
+            <ProgressBar
+                android:id="@+id/monitoring_audio_level"
+                style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="match_parent"
+                android:layout_height="@dimen/level_meter_height"
+                android:layout_marginTop="8dp"
+                android:importantForAccessibility="no"
+                android:indeterminate="false"
+                android:max="100"
+                android:maxHeight="@dimen/level_meter_height"
+                android:minHeight="0dp"
+                android:padding="0dp"
+                android:progress="0"
+                android:progressDrawable="@drawable/level_meter" />
+        </LinearLayout>
+
         <TextView
             android:id="@+id/monitoring_diagnostics_text"
             android:layout_width="match_parent"

@@ -39,12 +39,17 @@ public sealed class MonitoringActivity : PermissionActivity
     private TextView? _error;
     private Button? _permissionSettings;
     private ProgressBar? _progress;
+    private View? _audioLevelSection;
+    private TextView? _audioLevelLabel;
+    private ProgressBar? _audioLevel;
     private Button? _start;
     private Button? _stop;
     private DeviceRole _role;
     private string? _lastStatusText;
     private string? _lastDiagnosticsText;
     private string? _lastErrorText;
+    private string? _lastAudioLevelLabelText;
+    private int _lastAudioLevelPercent = -1;
 
     /// <summary>Создаёт Activity.</summary>
     public MonitoringActivity()
@@ -80,6 +85,9 @@ public sealed class MonitoringActivity : PermissionActivity
         _error = FindViewById<TextView>(Resource.Id.monitoring_error);
         _permissionSettings = FindViewById<Button>(Resource.Id.monitoring_permission_settings);
         _progress = FindViewById<ProgressBar>(Resource.Id.monitoring_progress);
+        _audioLevelSection = FindViewById<View>(Resource.Id.monitoring_audio_level_section);
+        _audioLevelLabel = FindViewById<TextView>(Resource.Id.monitoring_audio_level_label);
+        _audioLevel = FindViewById<ProgressBar>(Resource.Id.monitoring_audio_level);
         _start = FindViewById<Button>(Resource.Id.monitoring_start);
         _stop = FindViewById<Button>(Resource.Id.monitoring_stop);
 
@@ -313,6 +321,31 @@ public sealed class MonitoringActivity : PermissionActivity
         if (_progress is not null)
         {
             _progress.Visibility = _model.IsBusy ? ViewStates.Visible : ViewStates.Gone;
+        }
+
+        var showAudioLevel = _role is DeviceRole.Parent;
+        if (_audioLevelSection is not null)
+        {
+            _audioLevelSection.Visibility = showAudioLevel ? ViewStates.Visible : ViewStates.Gone;
+        }
+
+        if (showAudioLevel)
+        {
+            var audioLevelPercent = Math.Clamp(media?.AudioLevelPercent ?? 0, 0, 100);
+            if (_audioLevel is not null && _lastAudioLevelPercent != audioLevelPercent)
+            {
+                _lastAudioLevelPercent = audioLevelPercent;
+                _audioLevel.Progress = audioLevelPercent;
+            }
+
+            if (_audioLevelLabel is not null)
+            {
+                var audioLevelText = string.Format(
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    GetString(Resource.String.monitoring_audio_level_value_format),
+                    audioLevelPercent);
+                SetTextIfChanged(_audioLevelLabel, audioLevelText, ref _lastAudioLevelLabelText);
+            }
         }
 
         if (_start is not null)

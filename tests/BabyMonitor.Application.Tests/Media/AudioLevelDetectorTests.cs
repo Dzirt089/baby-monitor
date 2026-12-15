@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Reflection;
 using BabyMonitor.Application.Abstractions.Audio;
 using BabyMonitor.Application.Media;
 
@@ -120,6 +121,123 @@ public sealed class AudioLevelDetectorTests
         }
 
         Assert.True(detector.IsAttentionActive);
+    }
+
+    [Fact]
+    public void Тишина_с_нового_детектора_держит_LevelPercent_ноль_и_в_границах()
+    {
+        var detector = new AudioLevelDetector();
+
+        Assert.Equal(0, ReadLevelPercent(detector));
+
+        for (var index = 0; index < 50; index++)
+        {
+            detector.Process(CreatePcm(0));
+            Assert.Equal(0, ReadLevelPercent(detector));
+        }
+    }
+
+    [Fact]
+    public void Громкий_звук_поднимает_LevelPercent_выше_тихого_и_растёт_с_амплитудой()
+    {
+        var fullScale = ProcessFrames(short.MaxValue, frames: 10);
+        var loud = ProcessFrames(2000, frames: 10);
+        var quiet = ProcessFrames(200, frames: 10);
+
+        Assert.True(
+            fullScale > loud && loud > quiet,
+            $"Ожидалось fullScale(32767) > loud(2000) > quiet(200), факт: {fullScale}, {loud}, {quiet}.");
+        Assert.True(loud > 40, $"Громкий звук (2000) должен давать заметно высокий уровень, факт: {loud}.");
+        Assert.InRange(fullScale, 0, 100);
+        Assert.InRange(loud, 0, 100);
+        Assert.InRange(quiet, 0, 100);
+    }
+
+    [Fact]
+    public void После_громкого_звука_один_тихий_кадр_снижает_но_не_обнуляет_LevelPercent_а_долгая_тишина_гасит()
+    {
+        var detector = new AudioLevelDetector();
+        for (var index = 0; index < 10; index++)
+        {
+            detector.Process(CreatePcm(2000));
+            Assert.InRange(ReadLevelPercent(detector), 0, 100);
+        }
+
+        var loud = ReadLevelPercent(detector);
+        Assert.True(loud > 40, $"Перед спадом ожидался высокий уровень, факт: {loud}.");
+
+        detector.Process(CreatePcm(0));
+        var afterOneSilentFrame = ReadLevelPercent(detector);
+        Assert.True(
+            afterOneSilentFrame < loud && afterOneSilentFrame > 0,
+            $"Один тихий кадр должен снизить уровень, но не обнулить: было {loud}, стало {afterOneSilentFrame}.");
+
+        for (var index = 0; index < 200; index++)
+        {
+            detector.Process(CreatePcm(0));
+            Assert.InRange(ReadLevelPercent(detector), 0, 100);
+        }
+
+        var afterSilence = ReadLevelPercent(detector);
+        Assert.True(
+            afterSilence <= 1,
+            $"После 200 кадров тишины уровень должен быть близок к нулю, факт: {afterSilence}.");
+    }
+
+    [Fact]
+    public void Полномасштабный_отрицательный_пик_не_выводит_LevelPercent_за_100_и_даёт_высокий_уровень()
+    {
+        var detector = new AudioLevelDetector();
+
+        for (var index = 0; index < 20; index++)
+        {
+            detector.Process(CreatePcm(short.MinValue));
+            Assert.InRange(ReadLevelPercent(detector), 0, 100);
+        }
+
+        var level = ReadLevelPercent(detector);
+        Assert.InRange(level, 0, 100);
+        Assert.True(level > 80, $"Полномасштабный пик должен давать высокий уровень, факт: {level}.");
+    }
+
+    [Fact]
+    public void Промежуточный_уровень_700_даёт_LevelPercent_больше_нуля_без_attention()
+    {
+        var detector = new AudioLevelDetector();
+
+        for (var index = 0; index < 10; index++)
+        {
+            Assert.False(detector.Process(CreatePcm(700)));
+            Assert.InRange(ReadLevelPercent(detector), 0, 100);
+        }
+
+        Assert.False(detector.IsAttentionActive);
+        Assert.True(ReadLevelPercent(detector) > 0, "Промежуточный уровень 700 должен давать LevelPercent > 0.");
+    }
+
+    private static int ProcessFrames(short amplitude, int frames)
+    {
+        var detector = new AudioLevelDetector();
+        var level = 0;
+        for (var index = 0; index < frames; index++)
+        {
+            detector.Process(CreatePcm(amplitude));
+            level = ReadLevelPercent(detector);
+            Assert.InRange(level, 0, 100);
+        }
+
+        return level;
+    }
+
+    private static int ReadLevelPercent(AudioLevelDetector detector)
+    {
+        var property = typeof(AudioLevelDetector).GetProperty(
+            "LevelPercent",
+            BindingFlags.Public | BindingFlags.Instance);
+        Assert.True(
+            property is not null,
+            "AudioLevelDetector.LevelPercent должен существовать (Phase 1.2, индикатор уровня звука).");
+        return (int)property!.GetValue(detector)!;
     }
 
     private static byte[] CreatePcm(short amplitude)
