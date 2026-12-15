@@ -36,6 +36,21 @@
   - Живой индикатор уровня звука ребёнка на экране Monitoring для Parent: сглаженный
     `AudioLevelDetector.LevelPercent` (0..100, шкала −60..0 dBFS, быстрая атака/медленный спад),
     `MediaSessionSnapshot.AudioLevelPercent`; для Child секция скрыта. Attention-пороги не менялись.
+- **Gold-standard Phase 3 (подготовка к публикации в сторе)**: юридические документы,
+  store-досье и AAB-сборка в release workflow без публикации и без секретов.
+  - Политика конфиденциальности и условия/дисклеймер (`docs/legal/privacy-policy-ru.md`,
+    `docs/legal/terms-and-disclaimer-ru.md`), store-досье (`docs/store/`): листинг, Data Safety,
+    чек-лист ассетов; runbook подготовки к стору (`docs/operations/store-release-runbook.md`)
+    и exit report 008 (`docs/operations/008-exit-report.md`) — черновики с owner-gated пунктами.
+  - `release.yml`: dry-run AAB (`workflow_dispatch`, artifact `release-dry-run-aab`) и
+    signed store AAB (Environment `release`, `jarsigner -verify`, `unzip` manifest,
+    `app-release.aab.sha256`, artifact `store-aab`); AAB не добавляется в GitHub Release,
+    APK/update-manifest не изменены.
+  - Guard-тесты `StoreReadinessTests` (6) на обязательные документы, маркеры privacy/Data Safety,
+    ссылки README и честный owner-gated статус 008; 008 tasks/spec закрыты только по факту,
+    T010/T011 и AC-006/AC-009 остаются открытыми.
+  - README, `docs/operations/release-runbook.md` и `THIRD-PARTY-NOTICES.md` (сверка версий,
+    пометка SIPSorcery Additional Use Restriction) актуализированы.
 
 ### Changed
 
@@ -68,13 +83,15 @@
 
 ### Verification
 
-- Build Release: 0 warnings, 0 errors. Тесты: Domain 48, Architecture 104, Application 405,
-  Infrastructure 232 — всего **789/789**; `dotnet format --verify-no-changes --no-restore`
+- Build Release: 0 warnings, 0 errors. Тесты: Domain 48, Architecture 110, Application 405,
+  Infrastructure 232 — всего **795/795**; `dotnet format --verify-no-changes --no-restore`
   на временной копии без `global.json` — exit 0; `dotnet list package --vulnerable
   --include-transitive` — уязвимых пакетов нет.
-- Device-проверки Phase 1/2 (не заявлены как выполненные): светлая/тёмная тема и контраст,
+- Device-проверки Phase 1/2/3 (не заявлены как выполненные): светлая/тёмная тема и контраст,
   Android 15 edge-to-edge, TalkBack, индикатор уровня звука на реальном плаче/шуме, OEM-шрифты;
   локальный `dotnet format` требует SDK 10.0.400 из `global.json`, штатный gate — в CI.
+  Android/AAB publish, YAML/release workflow, GitHub Actions, реальные скриншоты/устройства,
+  стор-ревью и юридическая проверка privacy/terms — на другой машине/владельцем.
 
 _Следующая версия._
 

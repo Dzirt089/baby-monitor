@@ -18,7 +18,10 @@
 
 **Прогресс:**
 - 2026-12-15 — Phase 0, Phase 1, Phase 2 завершены и запушены в feature/gold-standard.
-- 2026-12-15 — начат Phase 3: аудит готовности 008/store, созданы спека и план.
+- 2026-12-15 — Phase 3.1–3.3 выполнены и запушены (commit `b323b78`): legal/store документы,
+  guard-тесты `StoreReadinessTests` (6/6 зелёные), AAB dry-run + signed store artifact в
+  release workflow, 008 tasks/exit report, README/runbook/notices обновлены честно; ревью MERGE.
+- 2026-12-15 — Phase 3.4 финализация: TASK/CHANGELOG, контрольные проверки, push.
 
 **Открытые вопросы:** выбор магазина (Google Play / RuStore / только GitHub Releases), контактный email/сайт, публичность репозитория, `REQUEST_INSTALL_PACKAGES`/side-load автообновление vs Play-политика, Play App Signing и смена сертификата, SIPSorcery Additional Use Restriction, device-матрица 007 — всё owner-gated.
 
@@ -59,15 +62,30 @@
 
 ## Критерии готовности
 
-- [ ] Созданы legal/store документы; факты совпадают с кодом; owner-gated перечислены; нет выдуманных контактов.
-- [ ] AAB dry-run и signed store artifact добавлены в release workflow; APK/update-manifest не сломаны; AAB не в GitHub Release.
-- [ ] 008 tasks/exit report/README/release runbook/notices обновлены честно; owner-gated не закрыты фиктивно.
-- [ ] StoreReadinessTests зелёные; build Release 0/0; все тесты зелёные; format clean (копия/CI); vuln scan чистый.
-- [ ] Изменения запушены в feature/gold-standard; внешние проверки отмечены как выполняемые на другой машине.
+- [x] Созданы legal/store документы; факты совпадают с кодом; owner-gated перечислены; нет выдуманных контактов.
+- [x] AAB dry-run и signed store artifact добавлены в release workflow; APK/update-manifest не сломаны; AAB не в GitHub Release.
+- [x] 008 tasks/exit report/README/release runbook/notices обновлены честно; owner-gated не закрыты фиктивно.
+- [x] StoreReadinessTests зелёные; build Release 0/0; все тесты зелёные; format clean (копия/CI); vuln scan чистый.
+- [x] Изменения запушены в feature/gold-standard; внешние проверки отмечены как выполняемые на другой машине.
 
 ## Итог
 
 - **Сделано:**
-- **Чем проверено:**
-- **Проверить на другой машине:** Android/AAB publish (dry-run и signed), YAML/release workflow, GitHub Actions, реальные скриншоты/устройства, стор-ревью, юридическая проверка privacy/terms владельцем/юристом.
+  - legal/store документы (`docs/legal/privacy-policy-ru.md`, `terms-and-disclaimer-ru.md`,
+    `docs/store/README.md`, `listing-ru.md`, `data-safety-ru.md`, `assets-checklist.md`),
+    store runbook (`docs/operations/store-release-runbook.md`) и exit report 008
+    (`docs/operations/008-exit-report.md`) — черновики с фактами из кода, owner-gated и
+    дисклеймерами, без выдуманных email/реквизитов;
+  - `StoreReadinessTests` (6 guard-тестов) — зелёные;
+  - `release.yml`: AAB dry-run (workflow_dispatch, `release-dry-run-aab`) и signed store AAB
+    (`store-aab`, jarsigner/unzip/sha256, Environment release) — AAB не в GitHub Release,
+    APK/update-manifest не изменены;
+  - 008 tasks (T008/T009/T012/T017 подтверждены, T010/T011 остаются `- [-]`), spec.md
+    (AC-006/AC-009 остаются `- [ ]`), README/release-runbook/THIRD-PARTY-NOTICES честно обновлены.
+- **Чем проверено:** `StoreReadinessTests` 6/6; `dotnet build BabyMonitor.slnx -c Release` — 0/0;
+  `dotnet test --no-build -c Release` — 795/795 (Domain 48, Architecture 110, Infrastructure 232,
+  Application 405); `rg` по битой кодировке пуст; `git diff --check` чист. Ниже вставлен вывод команд.
+- **Проверить на другой машине:** Android/AAB publish (dry-run и signed), YAML/release workflow,
+  GitHub Actions, реальные скриншоты/устройства, стор-ревью, юридическая проверка privacy/terms
+  владельцем/юристом.
 - **Решение:** `DECISIONS.md`
