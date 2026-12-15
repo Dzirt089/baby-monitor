@@ -33,6 +33,7 @@ public sealed class PairingActivity : PermissionActivity
     private readonly EventHandler _modelChangedHandler;
     private readonly CancellationTokenSource _lifetime = new();
     private PairingComposition? _composition;
+    private Task? _initialization;
     private DeviceRole _role;
     private ChildPairingScreenModel? _childModel;
     private ParentPairingScreenModel? _parentModel;
@@ -109,7 +110,7 @@ public sealed class PairingActivity : PermissionActivity
 
         BindActions();
         Render();
-        InitializeAsync();
+        _initialization = InitializeAsync();
     }
 
     /// <inheritdoc />
@@ -248,7 +249,7 @@ public sealed class PairingActivity : PermissionActivity
         }
     }
 
-    private async void InitializeAsync()
+    private async Task InitializeAsync()
     {
         try
         {
@@ -479,6 +480,10 @@ public sealed class PairingActivity : PermissionActivity
         builder.Show();
     }
 
+    /// <summary>
+    /// UI event handler диалога подтверждения «Забыть устройство»: async void допустим только для
+    /// настоящих UI-обработчиков событий и всегда с try/catch по MOBILE.md §3.
+    /// </summary>
     private async void BeginForget(string fingerprintSha256)
     {
         try
@@ -535,6 +540,10 @@ public sealed class PairingActivity : PermissionActivity
     private void OnScannerCodeDetected(object? sender, QrCameraScanner.QrCodeDetectedEventArgs args) =>
         RunOnUiThread(() => BeginConsume(args.Payload));
 
+    /// <summary>
+    /// UI event handler распознанного QR-кода: async void допустим только для настоящих
+    /// UI-обработчиков событий и всегда с try/catch по MOBILE.md §3.
+    /// </summary>
     private async void BeginConsume(string payload)
     {
         try

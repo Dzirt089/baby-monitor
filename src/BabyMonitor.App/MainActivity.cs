@@ -92,9 +92,7 @@ public sealed class MainActivity : PermissionActivity
     {
         try
         {
-            var result = await Task.Run(
-                () => updates.CheckAutomaticAsync(cancellationToken),
-                cancellationToken);
+            var result = await updates.CheckAutomaticAsync(cancellationToken);
             if (cancellationToken.IsCancellationRequested || !result.IsSuccess || result.Value is null)
             {
                 return;

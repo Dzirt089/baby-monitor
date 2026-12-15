@@ -7,11 +7,11 @@ namespace BabyMonitor.Application.Media;
 /// приглушить другие плееры. Работает по кадрам 20 мс, не аллоцирует и не содержит Android-типов.
 /// </summary>
 /// <remarks>
-/// Пик амплитуды переводится в dBFS. Включение требует <see cref="AudioLevelOptions.AttackFrames"/>
-/// громких кадров подряд (одиночный щелчок не считается), удержание —
-/// <see cref="AudioLevelOptions.HoldFrames"/> кадров. Гистерезис между
-/// <see cref="AudioLevelOptions.LoudThresholdDb"/> и <see cref="AudioLevelOptions.QuietThresholdDb"/>
-/// не даёт состоянию дребезжать на границе порога.
+/// Пик амплитуды переводится в dBFS. Внимание включается, когда уровень достигает порога входа
+/// <see cref="AudioLevelOptions.LoudThresholdDb"/> <see cref="AudioLevelOptions.AttackFrames"/>
+/// кадров подряд (одиночный щелчок не считается) и удерживается
+/// <see cref="AudioLevelOptions.HoldFrames"/> кадров после последнего громкого кадра. Тихий шум
+/// удержание не продлевает: по истечении hold внимание снимается.
 /// </remarks>
 public sealed class AudioLevelDetector
 {

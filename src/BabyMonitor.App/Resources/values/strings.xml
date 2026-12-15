@@ -62,14 +62,6 @@
     <string name="monitoring_open_settings">Открыть настройки</string>
     <string name="monitoring_settings_unavailable">Не удалось открыть настройки. Откройте их вручную в настройках телефона.</string>
 
-    <string name="notification_channel_name">Мониторинг</string>
-    <string name="notification_channel_description">Постоянное уведомление о работе радионяни</string>
-    <string name="notification_title_child">Радионяня: ребёнок</string>
-    <string name="notification_title_parent">Радионяня: родитель</string>
-    <string name="notification_text_running">Мониторинг активен</string>
-    <string name="notification_text_stopped">Мониторинг остановлен</string>
-    <string name="notification_action_stop">Остановить</string>
-
     <!-- 006 phase 2: pairing UI (офлайн QR-обмен, verification code) -->
     <string name="pairing_label">Сопряжение</string>
     <string name="pairing_title_child">Сопряжение ребёнка</string>

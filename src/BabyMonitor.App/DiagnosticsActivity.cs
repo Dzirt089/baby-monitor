@@ -34,6 +34,7 @@ public sealed class DiagnosticsActivity : PermissionActivity
     private readonly CancellationTokenSource _lifetime = new();
     private AndroidForegroundSessionHost? _host;
     private DiagnosticsScreenModel? _model;
+    private Task? _initialization;
     private DeviceRole _role;
     private bool _destroyed;
 
@@ -105,7 +106,7 @@ public sealed class DiagnosticsActivity : PermissionActivity
             GetAppVersion());
 
         Render();
-        InitializeAsync();
+        _initialization = InitializeAsync();
     }
 
     /// <inheritdoc />
@@ -119,7 +120,7 @@ public sealed class DiagnosticsActivity : PermissionActivity
 
         return base.OnOptionsItemSelected(item);
     }
-    private async void InitializeAsync()
+    private async Task InitializeAsync()
     {
         try
         {

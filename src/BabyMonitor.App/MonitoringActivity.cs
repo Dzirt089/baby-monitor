@@ -150,6 +150,7 @@ public sealed class MonitoringActivity : PermissionActivity
         }
         catch (Exception exception) when (exception is not System.OperationCanceledException)
         {
+            Log.Warn(nameof(MonitoringActivity), "Monitoring operation failed: " + exception.GetType().Name);
             RunOnUiThread(Render);
         }
         finally
@@ -171,6 +172,7 @@ public sealed class MonitoringActivity : PermissionActivity
         }
         catch (Exception exception) when (exception is not System.OperationCanceledException)
         {
+            Log.Warn(nameof(MonitoringActivity), "Monitoring operation failed: " + exception.GetType().Name);
             RunOnUiThread(Render);
         }
         finally
