@@ -122,6 +122,165 @@ public sealed class DiagnosticsReportBuilderTests
     }
 
     [Fact]
+    public void Build_Содержит_Health_Секцию_C_Control_Media_Capture_Playback()
+    {
+        var health = new SessionHealth(
+            SessionChannelState.Connected,
+            AudioFlowState.Flowing,
+            captureActive: true,
+            playbackActive: false);
+        var media = HealthyMedia(health: health);
+
+        var report = DiagnosticsReportBuilder.Build(
+            DeviceRole.Child,
+            RunningForeground(DeviceRole.Child, media),
+            trustedDeviceCount: 1,
+            appVersion: "0.3.0");
+
+        Assert.Contains("Health: control=Connected, media=Flowing, capture=да, playback=нет", report);
+    }
+
+    [Fact]
+    public void Build_Health_показывает_нет_для_неактивных_и_да_для_активных_capture_playback()
+    {
+        var parentHealth = new SessionHealth(
+            SessionChannelState.Degraded,
+            AudioFlowState.Stalled,
+            captureActive: false,
+            playbackActive: true);
+        var media = new MediaSessionSnapshot(
+            DeviceRole.Parent,
+            MediaSessionState.Degraded,
+            health: parentHealth,
+            sessionId: "sess-health-parent");
+
+        var report = DiagnosticsReportBuilder.Build(
+            DeviceRole.Parent,
+            RunningForeground(DeviceRole.Parent, media),
+            trustedDeviceCount: 0,
+            appVersion: "0.3.0");
+
+        Assert.Contains("Health: control=Degraded, media=Stalled, capture=нет, playback=да", report);
+    }
+
+    [Fact]
+    public void Build_Без_Health_В_Media_Пишет_н_д()
+    {
+        var media = new MediaSessionSnapshot(
+            DeviceRole.Parent,
+            MediaSessionState.Connecting,
+            sessionId: "sess-no-health");
+
+        var report = DiagnosticsReportBuilder.Build(
+            DeviceRole.Parent,
+            RunningForeground(DeviceRole.Parent, media),
+            trustedDeviceCount: 0,
+            appVersion: "0.3.0");
+
+        Assert.Contains("Media: Connecting", report);
+        Assert.Contains("Health: н/д", report);
+    }
+
+    [Fact]
+    public void Build_Приоритет_ошибки_foreground_выше_media()
+    {
+        var foregroundError = new Error("foreground.microphone_denied", "Нет доступа к микрофону.");
+        var mediaError = new Error("media.ice_failed", "Не удалось установить соединение.");
+        var media = HealthyMedia(error: mediaError, peerFingerprintShort: null);
+        var foreground = new ForegroundSessionSnapshot(
+            DeviceRole.Child,
+            MonitoringForegroundState.Failed,
+            error: foregroundError,
+            media: media);
+
+        var report = DiagnosticsReportBuilder.Build(
+            DeviceRole.Child,
+            foreground,
+            trustedDeviceCount: 1,
+            appVersion: "0.3.0");
+
+        Assert.Contains("Ошибка: foreground.microphone_denied: Нет доступа к микрофону.", report);
+        Assert.DoesNotContain("media.ice_failed", report);
+        Assert.DoesNotContain("Не удалось установить соединение.", report);
+    }
+
+    [Fact]
+    public void Build_Без_ошибки_foreground_показывает_ошибку_media()
+    {
+        var mediaError = new Error("media.ice_failed", "Не удалось установить соединение.");
+        var media = HealthyMedia(error: mediaError, peerFingerprintShort: null);
+
+        var report = DiagnosticsReportBuilder.Build(
+            DeviceRole.Child,
+            RunningForeground(DeviceRole.Child, media),
+            trustedDeviceCount: 1,
+            appVersion: "0.3.0");
+
+        Assert.Contains("Ошибка: media.ice_failed: Не удалось установить соединение.", report);
+    }
+
+    [Fact]
+    public void Build_Не_Содержит_SessionId()
+    {
+        var sessionId = "sess-privacy-0123456789abcdef";
+        var media = new MediaSessionSnapshot(
+            DeviceRole.Child,
+            MediaSessionState.MediaFlowing,
+            peerFingerprintShort: "abcdef12",
+            health: new SessionHealth(SessionChannelState.Connected, AudioFlowState.Flowing, true, false),
+            sessionId: sessionId);
+
+        var report = DiagnosticsReportBuilder.Build(
+            DeviceRole.Child,
+            RunningForeground(DeviceRole.Child, media),
+            trustedDeviceCount: 1,
+            appVersion: "0.3.0");
+
+        Assert.DoesNotContain(sessionId, report);
+        Assert.DoesNotContain("sess-", report);
+    }
+
+    [Fact]
+    public void Build_Не_Содержит_Токены_Секреты_Fingerprint_IP_И_Аудиомаркеры()
+    {
+        // Значения ниже — маркеры того, что не должно утечь в отчёт поддержки.
+        const string pairingToken = "pairing-token-MARKER-7f3a9c";
+        const string fullFingerprint =
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        const string ipAddress = "192.168.1.42";
+        const string audioMarker = "PCM-AUDIO-MARKER-4471";
+
+        var media = new MediaSessionSnapshot(
+            DeviceRole.Parent,
+            MediaSessionState.MediaFlowing,
+            error: null,
+            peerFingerprintShort: fullFingerprint[..8],
+            health: new SessionHealth(SessionChannelState.Connected, AudioFlowState.Flowing, false, true),
+            sessionId: "session-" + pairingToken,
+            telemetry: new MediaSessionTelemetry(5, 10, 1, Uptime),
+            parentAlarmActive: false,
+            audioLevelPercent: 37);
+        var foreground = new ForegroundSessionSnapshot(
+            DeviceRole.Parent,
+            MonitoringForegroundState.Running,
+            media: media);
+
+        var report = DiagnosticsReportBuilder.Build(
+            DeviceRole.Parent,
+            foreground,
+            trustedDeviceCount: 0,
+            appVersion: "0.3.0");
+
+        Assert.DoesNotContain(pairingToken, report);
+        Assert.DoesNotContain(fullFingerprint, report);
+        Assert.DoesNotContain("01234567", report);
+        Assert.DoesNotContain(ipAddress, report);
+        Assert.DoesNotContain(audioMarker, report);
+        Assert.DoesNotContain("audio_level", report);
+        Assert.DoesNotContain("AudioLevel", report);
+    }
+
+    [Fact]
     public void Build_Отрицательное_Число_Доверенных_Устройств_Бросает_ArgumentOutOfRange()
     {
         Assert.Throws<ArgumentOutOfRangeException>(

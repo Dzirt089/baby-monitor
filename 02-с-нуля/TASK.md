@@ -19,6 +19,7 @@
 - 2026-12-15 — начат Phase 2: проведён read-only аудит сборки/анализаторов/зависимостей, кода и тестов; владелец уточнил, что эталон правил — мобильный проект, а не `backend.md`.
 - 2026-12-15 — подпункт 2.1 «Мобильные правила и quality gates» готов и запушен: `MOBILE.md`, `AGENTS.md` → `MOBILE.md`, `EnableNETAnalyzers=true`/`EnforceCodeStyleInBuild=true`, format-правки, шаг `Check formatting` в CI/release, 735/735 зелёные, format clean.
 - 2026-12-15 — подпункт 2.2 «Код-гигиена» готов и запушен: логирование catch в MonitoringActivity, прямой await в MainActivity, `InitializeAsync` → `async Task` в Pairing/Diagnostics, удалены мёртвые `notification_*` и `QuietThresholdDb`, 740/740 зелёные, format clean.
+- 2026-12-15 — подпункт 2.3 «Тесты и guard-тесты» готов и запушен: убран reflection из тестов звука/координатора, добавлены AudioLevelOptionsTests, здоровье/приоритет ошибок/отсутствие секретов в DiagnosticsReportBuilderTests, null/whitespace в UserErrorFormatterTests, 3 регрессии AudioLevelPercent, manifest guards (exported/cleartext/targetSdk), MobileArchitectureGuardsTests (async void, таблица состояний), 789/789 зелёные, format clean.
 
 **Открытые вопросы:** `global.json` пиннит SDK 10.0.400, которого нет в локальном окружении; `dotnet format` проверяется на временной копии с SDK 11, штатный gate — в CI. `AnalysisLevel=latest-recommended` не включается из-за 58 CA-ошибок (в основном ложные для конвенций проекта); решение фиксируется в `DECISIONS.md`. Крупные классы не дробятся без отдельного плана и device-прогона.
 

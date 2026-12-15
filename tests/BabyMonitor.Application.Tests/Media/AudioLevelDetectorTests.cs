@@ -1,5 +1,4 @@
 using System.Buffers.Binary;
-using System.Reflection;
 using BabyMonitor.Application.Abstractions.Audio;
 using BabyMonitor.Application.Media;
 
@@ -128,12 +127,12 @@ public sealed class AudioLevelDetectorTests
     {
         var detector = new AudioLevelDetector();
 
-        Assert.Equal(0, ReadLevelPercent(detector));
+        Assert.Equal(0, detector.LevelPercent);
 
         for (var index = 0; index < 50; index++)
         {
             detector.Process(CreatePcm(0));
-            Assert.Equal(0, ReadLevelPercent(detector));
+            Assert.Equal(0, detector.LevelPercent);
         }
     }
 
@@ -160,14 +159,14 @@ public sealed class AudioLevelDetectorTests
         for (var index = 0; index < 10; index++)
         {
             detector.Process(CreatePcm(2000));
-            Assert.InRange(ReadLevelPercent(detector), 0, 100);
+            Assert.InRange(detector.LevelPercent, 0, 100);
         }
 
-        var loud = ReadLevelPercent(detector);
+        var loud = detector.LevelPercent;
         Assert.True(loud > 40, $"Перед спадом ожидался высокий уровень, факт: {loud}.");
 
         detector.Process(CreatePcm(0));
-        var afterOneSilentFrame = ReadLevelPercent(detector);
+        var afterOneSilentFrame = detector.LevelPercent;
         Assert.True(
             afterOneSilentFrame < loud && afterOneSilentFrame > 0,
             $"Один тихий кадр должен снизить уровень, но не обнулить: было {loud}, стало {afterOneSilentFrame}.");
@@ -175,10 +174,10 @@ public sealed class AudioLevelDetectorTests
         for (var index = 0; index < 200; index++)
         {
             detector.Process(CreatePcm(0));
-            Assert.InRange(ReadLevelPercent(detector), 0, 100);
+            Assert.InRange(detector.LevelPercent, 0, 100);
         }
 
-        var afterSilence = ReadLevelPercent(detector);
+        var afterSilence = detector.LevelPercent;
         Assert.True(
             afterSilence <= 1,
             $"После 200 кадров тишины уровень должен быть близок к нулю, факт: {afterSilence}.");
@@ -192,10 +191,10 @@ public sealed class AudioLevelDetectorTests
         for (var index = 0; index < 20; index++)
         {
             detector.Process(CreatePcm(short.MinValue));
-            Assert.InRange(ReadLevelPercent(detector), 0, 100);
+            Assert.InRange(detector.LevelPercent, 0, 100);
         }
 
-        var level = ReadLevelPercent(detector);
+        var level = detector.LevelPercent;
         Assert.InRange(level, 0, 100);
         Assert.True(level > 80, $"Полномасштабный пик должен давать высокий уровень, факт: {level}.");
     }
@@ -208,11 +207,11 @@ public sealed class AudioLevelDetectorTests
         for (var index = 0; index < 10; index++)
         {
             Assert.False(detector.Process(CreatePcm(700)));
-            Assert.InRange(ReadLevelPercent(detector), 0, 100);
+            Assert.InRange(detector.LevelPercent, 0, 100);
         }
 
         Assert.False(detector.IsAttentionActive);
-        Assert.True(ReadLevelPercent(detector) > 0, "Промежуточный уровень 700 должен давать LevelPercent > 0.");
+        Assert.True(detector.LevelPercent > 0, "Промежуточный уровень 700 должен давать LevelPercent > 0.");
     }
 
     private static int ProcessFrames(short amplitude, int frames)
@@ -222,22 +221,11 @@ public sealed class AudioLevelDetectorTests
         for (var index = 0; index < frames; index++)
         {
             detector.Process(CreatePcm(amplitude));
-            level = ReadLevelPercent(detector);
+            level = detector.LevelPercent;
             Assert.InRange(level, 0, 100);
         }
 
         return level;
-    }
-
-    private static int ReadLevelPercent(AudioLevelDetector detector)
-    {
-        var property = typeof(AudioLevelDetector).GetProperty(
-            "LevelPercent",
-            BindingFlags.Public | BindingFlags.Instance);
-        Assert.True(
-            property is not null,
-            "AudioLevelDetector.LevelPercent должен существовать (Phase 1.2, индикатор уровня звука).");
-        return (int)property!.GetValue(detector)!;
     }
 
     private static byte[] CreatePcm(short amplitude)
