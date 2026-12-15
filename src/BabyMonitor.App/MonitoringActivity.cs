@@ -5,7 +5,6 @@ using Android.Provider;
 using Android.Util;
 using Android.Views;
 using Android.Widget;
-using AndroidUri = Android.Net.Uri;
 using BabyMonitor.App.Composition;
 using BabyMonitor.App.Presentation;
 using BabyMonitor.Application.Abstractions.Audio;
@@ -16,6 +15,7 @@ using BabyMonitor.Application.Monitoring;
 using BabyMonitor.Application.Results;
 using BabyMonitor.Domain.Devices;
 using BabyMonitor.Platform.Android.ForegroundServices;
+using AndroidUri = Android.Net.Uri;
 
 namespace BabyMonitor.App;
 

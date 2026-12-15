@@ -1,4 +1,4 @@
-﻿using BabyMonitor.Application.Media;
+using BabyMonitor.Application.Media;
 
 namespace BabyMonitor.App.Presentation;
 

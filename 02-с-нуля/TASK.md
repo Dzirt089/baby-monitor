@@ -1,4 +1,4 @@
-# Задача с нуля: Phase 1 — Material 3-стиль, темы, редизайн, индикатор звука
+# Задача с нуля: Phase 2 — инженерный стандарт мобильного проекта
 
 **Сценарий:** 02 — задача с нуля
 
@@ -6,21 +6,20 @@
 
 ## Ядро v1
 
-**Цель:** дать приложению цельный визуальный язык и понятные экраны на платформенных виджетах: светлая/тёмная тема, карточки и кнопки в духе Material 3 без `Xamarin.Google.Android.Material`, редизайн пяти экранов, живой индикатор уровня звука ребёнка на Parent.
+**Цель:** закрепить и применить правила разработки именно для Android-приложения «Радионяня»: мобильный стандарт вместо микросервисного `backend.md`, встроенные анализаторы/форматирование в сборке и CI, безопасная код-гигиена и более сильные guard-тесты без изменения поведения, протокола и media-транспорта.
 
 **Что нельзя:**
-- не менять: media transport, pairing-криптографию, роли Child/Parent, формат протокола, пороги attention;
-- не использовать: `Xamarin.Google.Android.Material` и новые NuGet-пакеты, опасные permissions, запись/логирование аудио, PII;
-- не расширять: стор-метаданные, видео, облако, ML, многопользовательские сессии.
+- не применять `backend.md` целиком: это шаблон микросервиса (SQL Server/T-SQL, EF Core, IIS, Razor/WPF, Docker), а не правила мобильного Android-проекта;
+- не менять: media transport, pairing-криптографию, роли Child/Parent, формат протокола, пороги attention, UX-сценарии;
+- не использовать: новые NuGet-пакеты, `Xamarin.Google.Android.Material`, опасные permissions, запись/логирование аудио, PII;
+- не расширять: стор-метаданные, видео, облако, ML, многопользовательские сессии, крупный распил device-tested классов в этой фазе.
 
 **Прогресс:**
-- 2026-12-15 — Phase 0 завершён и запушен (699/699, ветка feature/gold-standard).
-- 2026-12-15 — созданы спека и план Phase 1.
-- 2026-12-15 — подпункт 1.1 «Фундамент темы» готов и запушен: платформенные светлая/тёмная темы, токены, стили кнопок и drawable, 709/709 зелёные.
-- 2026-12-15 — подпункт 1.2 «Индикатор уровня звука» готов и запушен: `AudioLevelDetector.LevelPercent` (EMA −60..0 dBFS), `MediaSessionSnapshot.AudioLevelPercent`, обновление в Parent media loop под `_sync`, секция на Monitoring только для Parent, 720/720 зелёные.
-- 2026-12-15 — подпункт 1.3 «Редизайн экранов и навигации» готов и запушен: общие стили кнопок/карточек/поля ввода, disabled-состояния, ActionBar up на 4 внутренних экранах, удалены нижние «Назад» у Monitoring/Diagnostics/Updates, русские подписи состояний, кликабельные карточки ролей, моноширинный код, 730/730 зелёные.
+- 2026-12-15 — Phase 1 завершён и запушен (730/730, ветка feature/gold-standard).
+- 2026-12-15 — начат Phase 2: проведён read-only аудит сборки/анализаторов/зависимостей, кода и тестов; владелец уточнил, что эталон правил — мобильный проект, а не `backend.md`.
+- 2026-12-15 — подпункт 2.1 «Мобильные правила и quality gates» готов и запушен: `MOBILE.md`, `AGENTS.md` → `MOBILE.md`, `EnableNETAnalyzers=true`/`EnforceCodeStyleInBuild=true`, format-правки, шаг `Check formatting` в CI/release, 735/735 зелёные, format clean.
 
-**Открытые вопросы:** вид тёмной темы и отступы edge-to-edge на Android 15+ проверяются на устройстве; плавность индикатора при 1 Гц live-refresh.
+**Открытые вопросы:** `global.json` пиннит SDK 10.0.400, которого нет в локальном окружении; `dotnet format` проверяется на временной копии с SDK 11, штатный gate — в CI. `AnalysisLevel=latest-recommended` не включается из-за 58 CA-ошибок (в основном ложные для конвенций проекта); решение фиксируется в `DECISIONS.md`. Крупные классы не дробятся без отдельного плана и device-прогона.
 
 ---
 
@@ -28,45 +27,47 @@
 
 | # | Вопрос | Ответ |
 |---|---|---|
-| 1 | Какая UI-библиотека? | Только платформенные виджеты Android, без Xamarin.Google.Android.Material — владелец, 2026-12-15. |
-| 2 | Что входит в Phase 1? | Material 3-стиль, светлая/тёмная тема, редизайн экранов, индикатор уровня звука — владелец, 2026-12-15. |
+| 1 | Что входит в Phase 2? | Инженерный стандарт мобильного проекта: правила, quality gates, код-гигиена, тесты/guard'ы, документы — владелец, 2026-12-15. |
+| 2 | Какие правила применять? | `AGENTS_baby_monitor.md`, `.specify/memory/constitution.md`, `MOBILE.md`; `backend.md` — шаблон микросервиса, не применять целиком — владелец, 2026-12-15. |
+| 3 | Можно ли менять поведение/проводить крупный рефакторинг? | Нет: Phase 2 без изменения поведения, media-ядро и крупные классы не трогаем без отдельного плана — spec Phase 2. |
 
 ## Эталон
 
-`MainActivity.cs`, `PairingActivity.cs`, `MonitoringActivity.cs`, `DiagnosticsActivity.cs`, `UpdateActivity.cs`, `activity_*.xml`, `strings.xml`, `AuditResult`/`MediaSessionSnapshot`.
+`AGENTS_baby_monitor.md`, `.specify/memory/constitution.md`, `Directory.Build.props`, `.editorconfig`, `.github/workflows/ci.yml`, `MonitoringActivity.cs`, `PairingActivity.cs`, `DiagnosticsActivity.cs`, `AudioLevelOptions.cs`, `AudioLevelDetector.cs`, `MonitoringMediaCoordinatorTests.cs`, `AndroidManifestTests.cs`, `AgentsDocumentationTests.cs`.
 
 ## Что можно параллелить
 
 | Единица работы | Файлы | Зависит от |
 |---|---|---|
-| 1.1 Тема и токены | values/*, drawable/*, manifest, strings | — |
-| 1.2 Индикатор звука | AudioLevelDetector.cs, MediaSessionSnapshot.cs, координатор, MonitoringActivity | 1.1 |
-| 1.3 Редизайн экранов | activity_*.xml, Activities | 1.1, 1.2 |
+| 2.1 Мобильные правила и quality gates | MOBILE.md, AGENTS.md, Directory.Build.props, format-правки, workflows, AgentsDocumentationTests | — |
+| 2.2 Код-гигиена | MonitoringActivity, PairingActivity, DiagnosticsActivity, MainActivity, strings.xml, AudioLevelOptions/Detector | 2.1 |
+| 2.3 Тесты и guard'ы | AudioLevelDetectorTests, MonitoringMediaCoordinatorTests, новые guard/unit-тесты | 2.2 |
+| 2.4 Документы и итог | DECISIONS.md, CHANGELOG.md, TASK.md, README.md | 2.1-2.3 |
 
 ## Спека
 
-`docs/superpowers/specs/2026-12-15-phase1-material3-theme-redesign-design.md`.
+`docs/superpowers/specs/2026-12-15-phase2-engineering-standard-design.md`.
 
-**Одобрение спеки:** 2026-12-15, владелец («Продолжай Phase 1: Material 3, светлая/тёмная тема, редизайн экранов и индикатор уровня звука. Используй платформенные виджеты, без Xamarin.Google.Android.Material»).
+**Одобрение спеки:** 2026-12-15, владелец: «Продолжаем Phase 2» + уточнение «backend от микросервиса, а тут мобильное приложение. Поэтому надо найти подходящие правила под этот проект».
 
 ## План
 
-`docs/superpowers/plans/2026-12-15-phase1-material3-theme-redesign.md`.
+`docs/superpowers/plans/2026-12-15-phase2-engineering-standard.md`.
 
-**Одобрение плана:** 2026-12-15, владелец сказал «Продолжай Phase 1» — приступаю.
+**Одобрение плана:** 2026-12-15, владелец: «Продолжаем Phase 2» — приступаю по мобильным правилам.
 
 ## Критерии готовности
 
-- [x] Манифест использует `Theme.BabyMonitor`; есть `values-night`; цвета/стили токенами.
-- [x] Все 5 экранов используют общие стили; нижние «Назад» удалены, up-навигация работает.
-- [x] В UI нет ALL CAPS и сырых enum-имён.
-- [x] Parent показывает индикатор уровня звука; Child — нет; значение следует за громкостью.
-- [x] `dotnet build -c Release` и все тесты зелёные; device-проверки перечислены.
-- [x] План, спека, тесты и изменения закоммичены и запушены после каждого подпункта.
+- [ ] `MOBILE.md` создан; `AGENTS.md` и architecture-тест ссылаются на него; `backend.md` не требуется как правило кода.
+- [ ] `EnableNETAnalyzers=true` и `EnforceCodeStyleInBuild=true` включены; `dotnet format --verify-no-changes` проходит; format gate добавлен в CI/release.
+- [ ] Молчаливых `catch` в `MonitoringActivity` нет; лишнего `Task.Run` в `MainActivity` нет; `InitializeAsync` в Pairing/Diagnostics — `async Task`; мёртвые `notification_*` строки и `QuietThresholdDb` удалены.
+- [ ] Reflection из указанных тестов убран; новые тесты/guard'ы осмысленны и проходят; существующие тесты не ослаблены.
+- [ ] `dotnet build -c Release` — 0 warnings/0 errors; все тесты зелёные; format clean (временная копия/CI); vuln scan чистый.
+- [ ] `DECISIONS.md`, `CHANGELOG.md`, `TASK.md` обновлены; изменения запушены в `feature/gold-standard` после каждого подпункта.
 
 ## Итог
 
-- **Сделано:** Phase 1 завершён: платформенная тема `Theme.BabyMonitor` со светлой/тёмной палитрой и токенами, общие стили кнопок (Primary/Secondary/Text с disabled-состояниями), карточек, поля ввода и level meter; редизайн Main/Pairing/Monitoring/Diagnostics/Updates; ActionBar up и удаление нижних «Назад»; русские подписи состояний media без сырых enum; индикатор уровня звука Parent (EMA, −60..0 dBFS) на Monitoring; guard-тесты темы и редизайна.
-- **Чем проверено:** `dotnet build BabyMonitor.slnx -c Release` — 0 предупреждений/0 ошибок; `dotnet test --no-build -c Release` — 730/730 (Domain 48, Architecture 83, Application 367, Infrastructure 232), в т.ч. ThemeResourcesTests 10/10 и ScreenRedesignTests 10/10; ревью каждого подпункта — MERGE; коммиты 83ab0a9 (1.1), b8c169c (1.2), финальный коммит 1.3 в feature/gold-standard.
-- **Проверить руками сверх критериев:** светлая/тёмная тема, Android 15 edge-to-edge, TalkBack, индикатор звука на реальном плаче/шуме, OEM-шрифты.
+- **Сделано:**
+- **Чем проверено:**
+- **Проверить руками сверх критериев:** device-проверки Phase 1/2 (тема, edge-to-edge, TalkBack, индикатор звука, OEM-шрифты) остаются на реальном устройстве; локальный `dotnet format` требует SDK 10.0.400, штатный gate — в CI.
 - **Решение:** `DECISIONS.md`
