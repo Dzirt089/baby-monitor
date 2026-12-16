@@ -200,12 +200,12 @@ Architecture — 110; Domain 48, Application 405, Infrastructure 232. Запис
 
 ## 2026-12-16 — исправление находок ревью (feature/gold-standard)
 
-**Что решили:** целевая ветка исправлений — eature/gold-standard (содержит ix/call-ducking
+**Что решили:** целевая ветка исправлений — feature/gold-standard (содержит fix/call-ducking
 как предка 49477b2); hotfix для v0.6.x при отдельном требовании владельца — cherry-pick.
 Восстанавливаем QuietThresholdDb (−38 dBFS) и гистерезис детектора поверх текущего
 LevelPercent; AudioLevelOptions отвергает NaN/±Infinity/порог > 0 (ранее зафиксированный
 контракт −Infinity признан ошибочным). Для вибрации тревоги Parent добавляем
-ndroid.permission.VIBRATE в манифест и expected-список guard-теста (осознанное расширение).
+android.permission.VIBRATE в манифест и expected-список guard-теста (осознанное расширение).
 Строки UI/уведомлений по возможности передаём из ресурсов App; платформенное ограничение
 Platform.Android (доступ к ресурсам App) фиксируем явно, если не решается без протаскивания
 Android-контекста в Application. Ошибки best-effort очистки координатора наблюдаем через
@@ -225,3 +225,18 @@ docs/superpowers/plans/2026-12-16-review-fixes.md.
 проекта App без протаскивания Android-контекста/ресурсов в Application; платформенное ограничение
 зафиксировано здесь, пользовательские строки App/Activity — в strings.xml. Все тесты после
 исправлений: 810/810 (Domain 48, Architecture 110, Infrastructure 232, Application 420).
+
+
+**Дополнение 2026-12-16 (финализация после повторного ревью):** по замечаниям ревью доработаны:
+stale-завершения `RunMediaSessionAsync` (проверка поколения перед публикацией Failed/Running,
+освобождение созданного сеанса в catch/failure через `ReleaseOwnedSessionAsync`, ожидание
+предыдущей `_mediaLifetime` перед новым стартом); `AcknowledgeParentAlarm` при `None` в
+живом foreground-сервисе не трогает звук/уведомление, а на не-foreground сервисе снимает stale
+alarm-уведомление, звук и вызывает `StopSelf(startId)`; запись `AudioTrack` переведена на
+`WriteMode.NonBlocking` с коротким `_trackGate` на вызов и паузой 5 мс при заполненном
+буфере; не-recoverable ошибки `ReadAsync` capture и `WriteAsync` playback дают терминальный
+`Failed`. Добавлены тесты: non-recoverable ReadAsync/WriteAsync → terminal Failed (2) и
+stale/повторный ack политики (2). Актуальный прогон: build Release 0/0, тесты **814/814**
+(Domain 48, Architecture 110, Infrastructure 232, Application 424); `dotnet format
+--verify-no-changes` на копии без `global.json` — exit 0; `dotnet list package --vulnerable
+--include-transitive` — уязвимых пакетов нет.

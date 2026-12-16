@@ -122,6 +122,32 @@ public sealed class ParentAlarmNotificationPolicyTests
     }
 
     [Fact]
+    public void Запоздалый_ack_после_сброса_не_мешает_новой_тревоге()
+    {
+        var policy = new ParentAlarmNotificationPolicy();
+        policy.Reset();
+
+        Assert.Equal(ParentAlarmNotificationAction.None, policy.Acknowledge());
+        Assert.False(policy.IsAcknowledged);
+        Assert.Equal(ParentAlarmNotificationAction.Raise, policy.Update(true));
+        Assert.True(policy.IsActive);
+    }
+
+    [Fact]
+    public void Повторный_ack_подтверждённой_тревоги_возвращает_None_и_сохраняет_подтверждение()
+    {
+        var policy = new ParentAlarmNotificationPolicy();
+        policy.Update(true);
+        Assert.Equal(ParentAlarmNotificationAction.Cancel, policy.Acknowledge());
+
+        Assert.Equal(ParentAlarmNotificationAction.None, policy.Acknowledge());
+        Assert.True(policy.IsAcknowledged);
+        Assert.Equal(ParentAlarmNotificationAction.None, policy.Update(true));
+        Assert.Equal(ParentAlarmNotificationAction.Cancel, policy.Update(false));
+        Assert.Equal(ParentAlarmNotificationAction.Raise, policy.Update(true));
+    }
+
+    [Fact]
     public void Параллельные_update_acknowledge_reset_не_бросают_и_оставляют_согласованное_состояние()
     {
         var policy = new ParentAlarmNotificationPolicy();

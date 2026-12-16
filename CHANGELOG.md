@@ -73,19 +73,22 @@
 - **Исправления по ревью 2026-12-16 (call/ducking/gold-standard)**:
   - MonitoringMediaCoordinator: один переиспользуемый retry-таймер playback (восстановление
     работает при непрерывном потоке кадров 20 мс), терминальный Failed для не-recoverable
-    ошибок StartAsync в циклах восстановления, очистка pendingReleases, наблюдатель ошибок
-    best-effort очистки (cleanupFailureObserver), throttled-публикация AudioLevelPercent
-    (~10 Гц) без 1-секундной задержки.
+    ошибок StartAsync, ReadAsync (capture) и WriteAsync (playback) в циклах восстановления,
+    очистка pendingReleases, наблюдатель ошибок best-effort очистки (cleanupFailureObserver),
+    throttled-публикация AudioLevelPercent (~10 Гц) без 1-секундной задержки.
   - AudioLevelOptions/AudioLevelDetector: восстановлен QuietThresholdDb (−38 dBFS) и
     гистерезис; пороги отвергают NaN/±Infinity; LevelPercent сохранён.
   - AndroidAudioPlaybackSession: SetAttention — идемпотентное желаемое состояние с
     повторным запросом focus (rate-limit 1 с), LossTransientCanDuck приглушает собственный
     вывод вместо полной паузы, SetWillPauseWhenDucked(false), сброс _focusLost при
     освобождении focus/звонке, focus-callback без блокировки на _trackGate, duck-громкость
-    и возобновление в writer loop.
+    и возобновление в writer loop, запись через WriteMode.NonBlocking короткими вызовами
+    под _trackGate без удержания lock на время ожидания устройства.
   - MonitoringForegroundService: идемпотентное подтверждение тревоги после перезапуска
     сервиса (снимает stale standalone alarm и вызывает StopSelf(startId)), атомарная защита
-    старта media-сеанса и владение CTS в задаче старта, публикация/уведомления/Ringtone на
+    старта media-сеанса, владение CTS в задаче старта, проверка поколения перед публикацией
+    результата старта, освобождение созданного сеанса при отмене/ошибке старта и ожидание
+    предыдущей _mediaLifetime перед новым стартом, публикация/уведомления/Ringtone на
     main Looper, защита подписчиков SnapshotChanged, ParentAlarmAcknowledged в снимке/UI
     и постоянном уведомлении, VIBRATE в манифесте и guard-тесте.
   - MonitoringActivity: OperationCanceledException не вылетает из async-команд при
@@ -94,9 +97,10 @@
 - **Гонка старт/стоп звука тревоги**: `StartParentAlarmSound`/`StopParentAlarmSound`
   используют generation token и атомарный захват под `_sync` — два одновременных вызова
   не создают два Ringtone/Handler, а остановка не оставляет запущенный звук.
-- **Запоздалый «Понял» не глушит новую тревогу**: `AcknowledgeParentAlarm` останавливает
-  звук и снимает alarm-уведомление только когда политика вернула `Cancel`; при `None`
-  (уже снятая/запоздалая тревога) ничего не трогает.
+- **Запоздалый «Понял» не глушит новую тревогу**: `AcknowledgeParentAlarm` при `Cancel`
+  останавливает звук и снимает alarm-уведомление, при `None` в живом foreground-сервисе
+  ничего не трогает, а на не-foreground сервисе идемпотентно снимает stale alarm-уведомление,
+  останавливает звук и вызывает `StopSelf(startId)`.
 - **Копирование пустой диагностики**: `DiagnosticsActivity` проверяет отчёт на
   `IsNullOrWhiteSpace` и показывает `diagnostics_copy_unavailable`; кнопка копирования
   отключена во время загрузки и до первого снимка.
@@ -105,10 +109,10 @@
 
 ### Verification
 
-- Build Release: 0 warnings, 0 errors. Тесты: Domain 48, Architecture 110, Application 405,
-  Infrastructure 232 — всего **795/795**; `dotnet format --verify-no-changes --no-restore`
-  на временной копии без `global.json` — exit 0; `dotnet list package --vulnerable
-  --include-transitive` — уязвимых пакетов нет.
+- Build Release: 0 warnings, 0 errors. Тесты (повторный прогон после финализации ревью):
+  Domain 48, Architecture 110, Application 424, Infrastructure 232 — всего **814/814**;
+  `dotnet format --verify-no-changes --no-restore` на временной копии без `global.json` —
+  exit 0; `dotnet list package --vulnerable --include-transitive` — уязвимых пакетов нет.
 - Device-проверки Phase 1/2/3 (не заявлены как выполненные): светлая/тёмная тема и контраст,
   Android 15 edge-to-edge, TalkBack, индикатор уровня звука на реальном плаче/шуме, OEM-шрифты;
   локальный `dotnet format` требует SDK 10.0.400 из `global.json`, штатный gate — в CI.

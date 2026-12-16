@@ -1280,10 +1280,7 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
                         var startError = MapCaptureFailure(exception);
                         if (!IsRecoverableAudioFailure(startError))
                         {
-                            return AttemptOutcome.SessionLost(
-                                startError,
-                                DisconnectReason.MediaFlowLost,
-                                mediaFlowing);
+                            return AttemptOutcome.TerminalFailure(startError);
                         }
 
                         var failedCapture = currentCapture;
@@ -1320,10 +1317,7 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
                         var readError = MapCaptureFailure(exception);
                         if (!IsRecoverableAudioFailure(readError))
                         {
-                            return AttemptOutcome.SessionLost(
-                                readError,
-                                DisconnectReason.MediaFlowLost,
-                                mediaFlowing);
+                            return AttemptOutcome.TerminalFailure(readError);
                         }
 
                         var failedCapture = currentCapture;
@@ -1712,10 +1706,7 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
                         {
                             if (!IsRecoverableAudioFailure(playbackError))
                             {
-                                return AttemptOutcome.SessionLost(
-                                    playbackError,
-                                    DisconnectReason.MediaFlowLost,
-                                    mediaFlowing);
+                                return AttemptOutcome.TerminalFailure(playbackError);
                             }
 
                             playback = null;

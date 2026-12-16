@@ -1,6 +1,7 @@
 # 2026-12-14 — Устойчивость к звонку и ducking плееров
 
-**Статус:** принято к реализации.
+**Статус:** реализовано 2026-12-14; актуализировано 2026-12-16 по итогам ревью (см.
+`docs/superpowers/specs/2026-12-16-review-fixes-design.md`).
 
 ## 1. Проблема
 
@@ -119,3 +120,27 @@ foreground service вызывает `StopSession()`. После окончани
 - Музыка/аудиокнига на Parent: тихий шум не duck-ит, плач duck-ит; после плача
   громкость плеера возвращается.
 - Наушники/Bluetooth: ducking и focus ведут себя предсказуемо.
+
+## 6. Фактическая реализация и уточнения (2026-12-16)
+
+- Позиции §2.1/§2.2 реализованы в `MonitoringMediaCoordinator`,
+  `AndroidAudioPlaybackSession`, `AudioLevelDetector`/`AudioLevelOptions`; уточнения и
+  исправления по ревью — `docs/superpowers/specs/2026-12-16-review-fixes-design.md`.
+- Гистерезис детектора: вход — не менее `AttackFrames` кадров подряд `>= LoudThresholdDb`;
+  удержание — `HoldFrames`; пока уровень `>= QuietThresholdDb`, удержание не сбрасывается;
+  выход — только после `HoldFrames` подряд ниже `QuietThresholdDb`. Пороги отвергают
+  `NaN`/`±Infinity`/значения `> 0`; `LevelPercent` не изменил семантику.
+- Attention/ducking: `SetAttention(bool)` — идемпотентное желаемое состояние; focus
+  запрашивается с `SetWillPauseWhenDucked(false)` и повторяется не чаще 1 раза в секунду;
+  `LossTransientCanDuck` снижает собственную громкость (`DuckVolume = 0.2`) вместо паузы;
+  `Loss`/`LossTransient` и телефонный звонок по `AudioManager.Mode` ставят вывод на паузу с
+  отбрасыванием устаревших кадров. Вместо программного усиления/limiter собственный вывод
+  играет на системной громкости media-потока (усиление не добавлялось).
+- Запись в `AudioTrack` — `WriteMode.NonBlocking` короткими вызовами под `_trackGate` без
+  удержания lock на время ожидания устройства: Stop/Pause/Flush и focus-callback не
+  блокируются writer-потоком.
+- Не-recoverable ошибки `StartAsync`/`ReadAsync`/`WriteAsync` в циклах восстановления дают
+  терминальный `Failed` с исходным кодом ошибки; recoverable ошибки (`CaptureUnavailable`,
+  `PlaybackUnavailable`, `AdapterFailed`) продолжают ретраиться с публикацией `Degraded`.
+- Device-проверки §5 остаются ручными: чеклист
+  `docs/operations/device-test-checklist-v0.3.0.md`, раздел F; PASS на устройстве не заявлен.

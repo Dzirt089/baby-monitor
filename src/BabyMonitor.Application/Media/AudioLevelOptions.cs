@@ -1,4 +1,4 @@
-﻿namespace BabyMonitor.Application.Media;
+namespace BabyMonitor.Application.Media;
 
 /// <summary>
 /// Пороги детектора громкости звука ребёнка. Значения — измеряемые настройки, не скрытые:

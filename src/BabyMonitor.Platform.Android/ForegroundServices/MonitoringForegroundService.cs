@@ -241,6 +241,7 @@ public sealed class MonitoringForegroundService : Service
 
         CancellationTokenSource cts;
         int generation;
+        Task? previous;
         lock (_sync)
         {
             if (_mediaSession is not null || _mediaStarting)
@@ -254,32 +255,45 @@ public sealed class MonitoringForegroundService : Service
             generation = ++_mediaGeneration;
             cts = new CancellationTokenSource();
             _mediaCts = cts;
+            previous = _mediaLifetime;
         }
 
-        _mediaLifetime = RunMediaSessionAsync(provider, role, generation, cts);
+        _mediaLifetime = RunMediaSessionAsync(provider, role, generation, cts, previous);
     }
 
     private async Task RunMediaSessionAsync(
         IMonitoringMediaSessionFactoryProvider provider,
         DeviceRole role,
         int generation,
-        CancellationTokenSource cts)
+        CancellationTokenSource cts,
+        Task? previous)
     {
         var cancellationToken = cts.Token;
+        MonitoringMediaSession? session = null;
         try
         {
+            // Предыдущая остановка/освобождение должна завершиться раньше нового старта,
+            // чтобы два сеанса не конкурировали за аудиоустройство и transport.
+            await AwaitPreviousLifetimeAsync(previous).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+
             var created = await provider.MediaSessions.CreateAsync(role, cancellationToken).ConfigureAwait(false);
             if (!created.IsSuccess)
             {
-                PostToMain(() => PublishMediaFailure(role, created.Error!));
+                if (IsCurrentGeneration(generation))
+                {
+                    var error = created.Error!;
+                    PostToMain(() => PublishMediaFailureIfCurrent(role, generation, error));
+                }
+
                 return;
             }
 
-            var session = created.Value;
+            session = created.Value;
             bool stale;
             lock (_sync)
             {
-                stale = generation != _mediaGeneration;
+                stale = generation != _mediaGeneration || cancellationToken.IsCancellationRequested;
                 if (!stale)
                 {
                     _mediaSession = session;
@@ -290,6 +304,7 @@ public sealed class MonitoringForegroundService : Service
             {
                 // Сеанс остановлен/перезапущен, пока шло создание: освобождаем результат.
                 await DisposeMediaSessionAsync(session).ConfigureAwait(false);
+                session = null;
                 return;
             }
 
@@ -297,22 +312,38 @@ public sealed class MonitoringForegroundService : Service
             var started = await session.Coordinator.StartAsync(cancellationToken).ConfigureAwait(false);
             if (!started.IsSuccess)
             {
-                PostToMain(() => PublishMediaFailure(role, started.Error!));
+                var error = started.Error!;
+                await ReleaseOwnedSessionAsync(session).ConfigureAwait(false);
+                session = null;
+                PostToMain(() => PublishMediaFailureIfCurrent(role, generation, error));
                 return;
             }
 
-            PostToMain(() => PublishComposed(role, MonitoringForegroundState.Running, error: null, started.Value));
+            PostToMain(() =>
+            {
+                if (IsCurrentGeneration(generation))
+                {
+                    PublishComposed(role, MonitoringForegroundState.Running, error: null, started.Value);
+                }
+            });
         }
         catch (OperationCanceledException)
         {
             // Штатная остановка сервиса/сеанса: отмена во время старта media-сеанса не ошибка.
+            // Если сеанс уже успел стать текущим (StopMediaSession не забирал его), освобождаем
+            // его здесь, иначе он навсегда заблокирует следующий StartMediaSession.
+            await ReleaseOwnedSessionAsync(session).ConfigureAwait(false);
+            session = null;
             Log.Info(LogTag, "Media session start cancelled.");
         }
         catch (Exception exception)
         {
+            await ReleaseOwnedSessionAsync(session).ConfigureAwait(false);
+            session = null;
             Log.Warn(LogTag, "Media session start failed: " + exception.GetType().Name);
-            PostToMain(() => PublishMediaFailure(
+            PostToMain(() => PublishMediaFailureIfCurrent(
                 role,
+                generation,
                 new Error(MediaSessionErrorCodes.AdapterFailure, MediaFailureMessage)));
         }
         finally
@@ -332,6 +363,74 @@ public sealed class MonitoringForegroundService : Service
 
             cts.Dispose();
         }
+    }
+
+    private static async Task AwaitPreviousLifetimeAsync(Task? previous)
+    {
+        if (previous is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await previous.ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            // Задачи старта/освобождения уже логируют свои ошибки и не должны ронять новую сессию.
+            Log.Warn(LogTag, "Previous media lifetime failed: " + exception.GetType().Name);
+        }
+    }
+
+    private bool IsCurrentGeneration(int generation)
+    {
+        lock (_sync)
+        {
+            return generation == _mediaGeneration;
+        }
+    }
+
+    private void PublishMediaFailureIfCurrent(DeviceRole role, int generation, Error error)
+    {
+        if (!IsCurrentGeneration(generation))
+        {
+            // Старт устаревшего поколения не должен завершать/портить текущую новую сессию.
+            return;
+        }
+
+        PublishMediaFailure(role, error);
+    }
+
+    /// <summary>
+    /// Освобождает сеанс, если он всё ещё принадлежит этому запуску (не был забран
+    /// StopMediaSession). StopMediaSession, забравший сеанс, освобождает его сам через
+    /// _mediaLifetime, поэтому повторный Dispose здесь не допускается.
+    /// </summary>
+    private async Task ReleaseOwnedSessionAsync(MonitoringMediaSession? session)
+    {
+        if (session is null)
+        {
+            return;
+        }
+
+        bool owned;
+        lock (_sync)
+        {
+            owned = ReferenceEquals(_mediaSession, session);
+            if (owned)
+            {
+                _mediaSession = null;
+            }
+        }
+
+        if (!owned)
+        {
+            return;
+        }
+
+        session.Coordinator.SnapshotChanged -= OnMediaSnapshotChanged;
+        await DisposeMediaSessionAsync(session).ConfigureAwait(false);
     }
 
     private void OnMediaSnapshotChanged(object? sender, MediaSessionSnapshot media)
@@ -648,7 +747,8 @@ public sealed class MonitoringForegroundService : Service
     /// </summary>
     /// <remarks>
     /// Device-only: вибрация/DND канала не покрыты unit-тестами Platform.Android;
-    /// manifest/VIBRATE не меняются. Для API 24–25 каналов нет — используется legacy builder.
+    /// android.permission.VIBRATE объявлен в манифесте и проверяется AndroidManifestTests.
+    /// Для API 24–25 каналов нет — используется legacy builder.
     /// </remarks>
     private void CreateAlarmNotificationChannel()
     {
@@ -700,8 +800,8 @@ public sealed class MonitoringForegroundService : Service
     /// </summary>
     /// <remarks>
     /// Device-only: путь уведомлений Platform.Android не покрыт unit-тестами (нет test infra);
-    /// звук, вибрация, heads-up и Do Not Disturb проверяются на устройстве. Manifest/VIBRATE не
-    /// меняются; без права вибрации уведомление деградирует best-effort.
+    /// звук, вибрация, heads-up и Do Not Disturb проверяются на устройстве. android.permission.VIBRATE
+    /// объявлен в манифесте; без системного права уведомление деградирует best-effort.
     /// </remarks>
     private void UpdateParentLossAlarm(ForegroundSessionSnapshot snapshot)
     {
@@ -754,7 +854,9 @@ public sealed class MonitoringForegroundService : Service
             action = _parentAlarmPolicy.Acknowledge();
             _keepParentAlarmOnStop = false;
             foregroundRunning = _snapshot is { State: MonitoringForegroundState.Running };
-            if (foregroundRunning && _snapshot is { } current)
+            if (foregroundRunning
+                && _parentAlarmPolicy.IsAcknowledged
+                && _snapshot is { } current)
             {
                 acknowledgedSnapshot = new ForegroundSessionSnapshot(
                     current.Role,
@@ -765,16 +867,14 @@ public sealed class MonitoringForegroundService : Service
             }
         }
 
-        // Cancel — активная тревога была и закрыта; None на свежем сервисе — stale standalone
-        // уведомление после StopSelf. Новую активную тревогу в живом сервисе закрывает Cancel.
+        // Cancel — активная тревога закрыта «Понял». None при живом foreground-сервисе —
+        // тревога уже подтверждена или её нет: ничего не трогаем, чтобы не задеть новую
+        // тревогу/звук. None на не-foreground сервисе — stale standalone alarm после StopSelf
+        // или action на уже остановленной сессии: снимаем уведомление и звук.
         if (action is ParentAlarmNotificationAction.Cancel || !foregroundRunning)
         {
             StopParentAlarmSound();
             CancelAlarmNotificationOnly();
-        }
-        else
-        {
-            StopParentAlarmSound();
         }
 
         if (acknowledgedSnapshot is not null)

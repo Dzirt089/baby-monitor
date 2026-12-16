@@ -39,6 +39,7 @@ internal sealed class AndroidAudioPlaybackSession : IAudioPlaybackSession
     private const long FocusRetryIntervalMilliseconds = 1000;
 
     private static readonly TimeSpan StopTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan OutputPollInterval = TimeSpan.FromMilliseconds(5);
 
     private readonly AudioManager _audioManager;
     private readonly AudioAttributes _audioAttributes;
@@ -376,7 +377,7 @@ internal sealed class AndroidAudioPlaybackSession : IAudioPlaybackSession
 
                     ResumeOutputOnce();
                     ApplyDuckVolumeIfChanged();
-                    WriteFrame(track, lease.Value);
+                    await WriteFrameAsync(track, lease.Value, cancellationToken).ConfigureAwait(false);
                 }
                 finally
                 {
@@ -406,52 +407,67 @@ internal sealed class AndroidAudioPlaybackSession : IAudioPlaybackSession
         }
     }
 
-    private void WriteFrame(AudioTrack track, in BoundedAudioFrameBuffer.FrameLease lease)
+    private async Task WriteFrameAsync(
+        AudioTrack track,
+        BoundedAudioFrameBuffer.FrameLease lease,
+        CancellationToken cancellationToken)
     {
-        // Аудиоустройство Android не документировано как потокобезопасное: запись, пауза и
-        // освобождение сериализуются _trackGate. Блокирующая запись ограничена размером буфера
-        // AudioTrack, поэтому потеря focus/Stop не зависают.
-        lock (_trackGate)
+        // NonBlocking-write возвращается сразу, поэтому _trackGate не удерживается на время
+        // ожидания аудиоустройства: Stop/Pause/Flush и focus-callback не ждут блокирующую запись.
+        // Вызовы Write/Pause/Flush/Release по-прежнему сериализуются коротким _trackGate.
+        var offset = 0;
+        while (offset < lease.Length)
         {
-            if (Volatile.Read(ref _focusLost) == 1 || Volatile.Read(ref _callPaused) == 1)
+            cancellationToken.ThrowIfCancellationRequested();
+            if (IsOutputSuspendedOrStopped())
             {
                 return;
             }
 
-            var offset = 0;
-            while (offset < lease.Length)
+            int written;
+            lock (_trackGate)
             {
-                if (Volatile.Read(ref _focusLost) == 1 || Volatile.Read(ref _callPaused) == 1)
+                if (IsOutputSuspendedOrStopped())
                 {
                     return;
                 }
 
-                var written = track.Write(lease.Buffer, offset, lease.Length - offset);
-                if (written < 0)
-                {
-                    if (Volatile.Read(ref _focusLost) == 1
-                        || Volatile.Read(ref _callPaused) == 1
-                        || Volatile.Read(ref _stopped) == 1)
-                    {
-                        return;
-                    }
-
-                    SetTerminalFault(new Error(
-                        AudioErrorCodes.AdapterFailed,
-                        "Воспроизведение остановлено ошибкой устройства."));
-                    return;
-                }
-
-                if (written == 0)
-                {
-                    // Данные не приняты (пауза/потеря фокуса) — кадр отбрасывается.
-                    return;
-                }
-
-                offset += written;
+                written = track.Write(
+                    lease.Buffer,
+                    offset,
+                    lease.Length - offset,
+                    WriteMode.NonBlocking);
             }
+
+            if (written < 0)
+            {
+                if (IsOutputSuspendedOrStopped())
+                {
+                    return;
+                }
+
+                SetTerminalFault(new Error(
+                    AudioErrorCodes.AdapterFailed,
+                    "Воспроизведение остановлено ошибкой устройства."));
+                return;
+            }
+
+            if (written == 0)
+            {
+                // Буфер AudioTrack заполнен (или вывод приостановлен): ждём коротко без lock,
+                // чтобы отмена/Stop/звонок прерывали ожидание и не зависали.
+                await Task.Delay(OutputPollInterval, cancellationToken).ConfigureAwait(false);
+                continue;
+            }
+
+            offset += written;
         }
     }
+
+    private bool IsOutputSuspendedOrStopped() =>
+        Volatile.Read(ref _focusLost) == 1
+        || Volatile.Read(ref _callPaused) == 1
+        || Volatile.Read(ref _stopped) == 1;
 
     private Error? RequestAttentionAudioFocus()
     {

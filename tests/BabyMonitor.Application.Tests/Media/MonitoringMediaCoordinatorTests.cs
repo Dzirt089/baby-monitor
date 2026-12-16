@@ -2203,6 +2203,42 @@ public sealed class MonitoringMediaCoordinatorTests
     }
 
     [Fact]
+    public async Task Child_не_recoverable_ошибка_ReadAsync_даёт_terminal_Failed()
+    {
+        var harness = new Harness();
+        harness.Listener.TransportFactory = () => new FakeRealtimeTransportSession();
+        await using var coordinator = harness.Create(DeviceRole.Child);
+        var (_, capture) = await StartFlowingChildAsync(harness, coordinator);
+
+        capture.ReadException = new ArgumentException("Нарушен контракт захвата.");
+        capture.PushPcm(new byte[AudioFormat.Default.Frame20MsBytes]);
+
+        var failed = await WaitForStateAsync(coordinator, MediaSessionState.Failed);
+
+        Assert.Equal(AudioErrorCodes.InvalidState, failed.Error!.Code);
+        Assert.Equal(MediaSessionState.Failed, coordinator.Snapshot!.State);
+    }
+
+    [Fact]
+    public async Task Parent_не_recoverable_ошибка_WriteAsync_даёт_terminal_Failed()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        await using var coordinator = harness.Create(DeviceRole.Parent);
+        await StartFlowingParentAsync(harness, coordinator, transport);
+
+        harness.Playback.LastSession!.WriteException = new ObjectDisposedException("AudioTrack");
+        transport.PushEncodedFrame(new byte[] { 1 });
+
+        var failed = await WaitForStateAsync(coordinator, MediaSessionState.Failed);
+
+        Assert.Equal(AudioErrorCodes.InvalidState, failed.Error!.Code);
+        Assert.Equal(MediaSessionState.Failed, coordinator.Snapshot!.State);
+    }
+
+    [Fact]
     public async Task Parent_уровень_публикуется_чаще_чем_раз_в_секунду()
     {
         var harness = new Harness();
