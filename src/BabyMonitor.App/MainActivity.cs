@@ -32,6 +32,7 @@ public sealed class MainActivity : PermissionActivity
     {
         base.OnCreate(savedInstanceState);
         SetContentView(Resource.Layout.activity_main);
+        EdgeToEdgeInsets.Apply(this);
 
         FindViewById<View>(Resource.Id.role_child)!.Click += (_, _) => OpenPairing(DeviceRole.Child);
         FindViewById<View>(Resource.Id.role_parent)!.Click += (_, _) => OpenPairing(DeviceRole.Parent);

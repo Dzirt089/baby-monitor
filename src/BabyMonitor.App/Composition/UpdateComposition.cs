@@ -25,6 +25,7 @@ internal sealed class UpdateComposition : IAsyncDisposable
     private readonly IUpdateSettingsStore _settings;
     private readonly IAppVersionProvider _versionProvider;
     private readonly UpdateInstallStatusSource _installStatusSource;
+    private readonly string _installNotCompletedMessage;
     private int _disposed;
 
     /// <summary>Создаёт composition root обновлений.</summary>
@@ -40,6 +41,7 @@ internal sealed class UpdateComposition : IAsyncDisposable
         _versionProvider = new AndroidAppVersionProvider(applicationContext);
         _settings = new AndroidUpdateSettingsStore(applicationContext);
         _installStatusSource = new UpdateInstallStatusSource(applicationContext);
+        _installNotCompletedMessage = applicationContext.GetString(Resource.String.update_install_not_completed);
         _connectivity = new AndroidConnectivityMonitor(applicationContext);
         _httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(HttpTimeoutSeconds) };
         _httpClient.DefaultRequestHeaders.UserAgent.ParseAdd(
@@ -66,7 +68,7 @@ internal sealed class UpdateComposition : IAsyncDisposable
 
     /// <summary>Создаёт ViewModel экрана обновлений (per-Activity).</summary>
     public UpdateViewModel CreateViewModel() =>
-        new(Coordinator, _settings, _versionProvider, _installStatusSource);
+        new(Coordinator, _settings, _versionProvider, _installStatusSource, _installNotCompletedMessage);
 
     /// <summary>Фоновая автопроверка при запуске (throttle/Wi-Fi gate — внутри координатора).</summary>
     /// <param name="cancellationToken">Отмена при завершении Activity.</param>

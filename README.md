@@ -3,7 +3,13 @@
 Android-приложение, которое соединяет два телефона в одной локальной Wi-Fi сети и передаёт звук
 от детского устройства к родительскому без обязательного облачного backend.
 
-> **Статус: v0.6.0 (звонки и ducking — код готов, device-проверка в 007), передача звука подтверждена владельцем на двух реальных устройствах (v0.3.1).**
+> **Статус: v0.6.0 + «Семейный продукт» (2026-12-16), звонки/ducking и семейные UX-изменения — код готов, device-проверка в 007; передача звука подтверждена владельцем на двух реальных устройствах (v0.3.1).**
+> «Семейный продукт» (2026-12-16): кнопка «Понял» на экране Parent, подтверждение Stop,
+> ночной KeepScreenOn, статус оптимизации батареи, пошаговые подсказки сопряжения, доступность
+> live-region/TalkBack, edge-to-edge и светлая/тёмная навигационная панель, человекочитаемые
+> ошибки диагностики, прогресс обновления в процентах; см. `docs/superpowers/specs/2026-12-16-family-product-design.md`.
+> Store-этап (раздел 3 аудита: флейвор без auto-update, legal/URL/контакты, ассеты, Play-декларации)
+> отложен владельцем на следующий этап.
 > Huawei nova Y90 (Child) + Huawei nova 13 Pro (Parent), Android 12: сопряжение по QR, передача
 > звука Child→Parent, MediaFlowing, **слышимость подтверждена владельцем**, screen-off, чистый Stop.
 > v0.6.0: телефонный звонок на Parent или Child больше не рвёт media-сессию (playback/capture
@@ -69,6 +75,8 @@ ML/детектор плача, несколько одновременных с
 - [docs/store/assets-checklist.md](docs/store/assets-checklist.md) — чек-лист графических ассетов.
 - [docs/operations/store-release-runbook.md](docs/operations/store-release-runbook.md) — пошаговая
   подготовка AAB (dry-run/signed artifacts) и ручная загрузка в магазин владельцем.
+- `docs/superpowers/specs/2026-12-16-family-product-design.md` и
+  `docs/superpowers/plans/2026-12-16-family-product.md` — «Семейный продукт» (2026-12-16).
 
 ## Требования к окружению
 
@@ -180,11 +188,14 @@ approval на GitHub Free для private-репозитория недоступ
    «поверх»: подпись постоянным release keystore не меняется.
 4. Чек-лист проверок для текущей сборки — в [docs/operations/](docs/operations/).
 
-Тестовая сборка **не является рабочей радионяней** и не медицинское изделие: передача звука
-подтверждена владельцем на v0.3.1 (Huawei pair, Android 12); актуальные device-результаты и
-открытые ограничения (media-only alarm, sound/vibration/DND, calls/BT/TalkBack, soak/100 cycles/OEM) —
+Тестовая сборка — прототип радионяни и не медицинское изделие: передача звука подтверждена
+владельцем на v0.3.1 (Huawei pair, Android 12); семейные UX/инженерные изменения 2026-12-16
+требуют отдельной device-проверки по чеклисту §G (см.
+[docs/operations/device-test-checklist-v0.3.0.md](docs/operations/device-test-checklist-v0.3.0.md)).
+Актуальные device-результаты и открытые ограничения (media-only alarm, sound/vibration/DND,
+calls/BT/TalkBack, soak/100 cycles/OEM) —
 [docs/operations/device-test-results-2026-11-08.md](docs/operations/device-test-results-2026-11-08.md).
-Полная release readiness matrix (AGENTS §16) не пройдена.
+Полная release readiness matrix (AGENTS §16) не пройдена; Store-этап отложен до следующего решения.
 
 ## Подпись и секреты
 

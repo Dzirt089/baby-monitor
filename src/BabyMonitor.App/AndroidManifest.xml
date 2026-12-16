@@ -33,6 +33,7 @@
     android:name=".BabyMonitorApplication"
     android:allowBackup="false"
     android:icon="@mipmap/appicon"
+    android:roundIcon="@mipmap/appicon"
     android:label="@string/app_name"
     android:supportsRtl="true"
     android:theme="@style/Theme.BabyMonitor" />

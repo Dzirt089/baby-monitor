@@ -75,6 +75,7 @@ public sealed class DiagnosticsActivity : PermissionActivity
         }
 
         SetContentView(Resource.Layout.activity_diagnostics);
+        EdgeToEdgeInsets.Apply(this);
         Title = GetString(Resource.String.diagnostics_title);
         ActionBar?.SetDisplayHomeAsUpEnabled(true);
         ActionBar?.SetHomeActionContentDescription(Resource.String.diagnostics_back);
@@ -292,7 +293,12 @@ public sealed class DiagnosticsActivity : PermissionActivity
         _lastErrorText!.Text = string.Format(
             CultureInfo.CurrentCulture,
             GetString(Resource.String.diagnostics_last_error_format),
-            foreground?.Error?.Code ?? GetString(Resource.String.diagnostics_last_error_none));
+            foreground?.Error is { } lastError
+                ? UserErrorFormatter.ForUser(
+                    lastError.Code,
+                    lastError.Message,
+                    GetString(Resource.String.diagnostics_unexpected_error))
+                : GetString(Resource.String.diagnostics_last_error_none));
 
         _progress!.Visibility = _model.IsBusy ? ViewStates.Visible : ViewStates.Gone;
         _refresh!.Enabled = !_model.IsBusy;
@@ -308,13 +314,13 @@ public sealed class DiagnosticsActivity : PermissionActivity
     }
 
     /// <summary>
-    /// Экран диагностики — единственное место, где пользователь (и поддержка) видит код ошибки
-    /// рядом с текстом; форматирование вынесено в Application, чтобы правило было однозначным.
+    /// В UI и TalkBack выводится только человекочитаемое сообщение: сырой код остаётся в
+    /// копируемом отчёте DiagnosticsReportBuilder, где он нужен поддержке.
     /// </summary>
     private void ShowDiagnosticsError(string? code, string? message)
     {
         _errorText!.Visibility = ViewStates.Visible;
-        _errorText.Text = UserErrorFormatter.ForDiagnostics(
+        _errorText.Text = UserErrorFormatter.ForUser(
             code,
             message,
             GetString(Resource.String.diagnostics_unexpected_error));

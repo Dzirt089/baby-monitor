@@ -1,6 +1,6 @@
 Сценарий: 02 — задача с нуля
 
-# Задача с нуля: исправление находок ревью (fix/call-ducking + feature/gold-standard)
+# Задача с нуля: «Семейный продукт» — доведение радионяни для семьи перед Store
 
 **Сценарий:** 02 — задача с нуля
 
@@ -8,47 +8,80 @@
 
 ## Ядро v1
 
-**Цель:** устранить находки независимого ревью `review-findings-call-ducking-gold-standard.md` в ветке `feature/gold-standard` по спеке `docs/superpowers/specs/2026-12-16-review-fixes-design.md` и плану `docs/superpowers/plans/2026-12-16-review-fixes.md`, с падающими тестами до кода, обновлением документов/guard-тестов и пушем после каждого шага.
+**Цель:** реализовать семейные инженерные и UI/UX улучшения из аудита
+`D:\Harness\Work-1\store-readiness-audit-2026-12-16.md` (разделы 1–2) по спеке
+`docs/superpowers/specs/2026-12-16-family-product-design.md` и плану
+`docs/superpowers/plans/2026-12-16-family-product.md`; Store-этап (раздел 3 аудита) выполнить
+отдельно следующим.
 
 **Что нельзя:**
-- не менять: media transport/протокол signaling, pairing-криптографию, роли Child/Parent, ApplicationId/versionCode/подпись, `global.json`, signing secrets, owner-gated статусы store;
-- не добавлять NuGet-пакеты; не менять пороги attention по умолчанию без отдельного решения;
-- не логировать/сохранять PCM/Opus, токены, ключи, полные fingerprints, IP; не переносить Android-типы в Domain/Application;
-- не подгонять тесты под код; изменения ошибочных контрактов (`−Infinity`, `QuietThresholdDb`, `VIBRATE`) фиксировать в `DECISIONS.md`;
-- не объявлять device-сценарии проверенными без реального прогона.
+- не менять: media transport/протокол signaling, pairing-криптографию, роли Child/Parent,
+  ApplicationId/versionCode/подпись, `global.json`, signing secrets, owner-gated статусы Store;
+- не добавлять NuGet-пакеты; не переносить Android-типы в Domain/Application;
+- не логировать/сохранять PCM/Opus, токены, ключи, полные fingerprints, IP, персональные данные;
+- не ослаблять существующие тесты; Store-документы и Store-блокеры не закрывать фиктивно;
+- не объявлять device-сценарии выполненными без реального прогона;
+- отложенные решения (крупный рефакторинг координатора, ReconnectPolicy MaxAttempts, аудио-источник,
+  адаптивный Opus, выбор нескольких peer, Child-индикатор, ru-only) не менять молча — фиксировать
+  в `DECISIONS.md`.
 
 **Прогресс:**
-- 2026-12-16 — созданы ТЗ, спека и план; одобрение владельца получено («Создай новую Task.md и приступай»).
-- 2026-12-16 — шаги 1–4 выполнены: Application (детектор/гистерезис, координатор, cleanup observer), Android playback (focus/duck/call, lock), Foreground service (alarm ack, старт/стоп, main Looper, VIBRATE), UI/диагностика/guard-тесты.
-- 2026-12-16 — шаг 5: полный build Release 0/0, все тесты 810/810, CHANGELOG/DECISIONS/device-checklist обновлены; format не запущен из-за global.json 10.0.400 в окружении SDK 11; ожидает коммит/push и независимое ревью.
-- 2026-12-16 — финализация по находкам повторного ревью: non-blocking запись AudioTrack, защита поколений старта/остановки сервиса и ack `None`, terminal Failed для non-recoverable ReadAsync/WriteAsync, 4 новых теста; независимое финальное ревью субагентом — блокеров/значимых замечаний нет; build Release 0/0, тесты 814/814 (Domain 48, Architecture 110, Infrastructure 232, Application 424), format на копии без global.json exit 0, vulnerable-скан чист; коммит и push выполнены.
+- 2026-12-16 — созданы спека, план и активная задача; старт реализации «Семейного продукта».
+- 2026-12-16 — инженерные правки §2.1 и UI/UX §2.2 реализованы (NSD, QR throttle, audio
+  capture/playback, connectivity, disposed guard, cleanup observer, APK cleanup, ack на экране,
+  Stop-диалог, accessibility, тексты, pairing, KeepScreenOn/ночь, батарея, WindowInsets,
+  `windowLightNavigationBar`, прогресс %, `roundIcon`).
+- 2026-12-16 — независимое ревью пройдено; замечания закрыты: ack через привязку/binder вместо
+  `StartService`, локальный ack-снимок с guard, bounded NSD Stop без возврата без Stopped,
+  `NsdServiceInfo` dispose, `LastError`, Connectivity под `_gate`, один IME-отступ на API 30+,
+  Stop-диалог без `async void`, статус батареи при пустом `PackageName`, обязательный
+  `installNotCompletedMessage`, частичное освобождение ресурсов в `MediaSessionFactory`.
+- 2026-12-16 — обновлены CHANGELOG/DECISIONS/README/roadmap/vision/device-checklist §G и внешний
+  файл аудита (§7); Store-этап явно отложен.
+- 2026-12-16 — финальное независимое ревью diff: blocker/high закрыты (binder-ack больше не
+  вызывает `StopSelf` на привязанном сервисе без foreground-сессии; освобождение оставшихся
+  `NsdServiceInfo` при остановке/ранних выходах); прогон после правок: build 0/0, тесты 836/836,
+  format exit 0, vuln чисто, `git diff --check` чист.
 
-**Открытые вопросы:** строки Platform.Android — вынести в ресурсы App через провайдер или зафиксировать платформенное ограничение в DECISIONS; устройство-зависимые проверки — на другой машине владельца.
+**Открытые вопросы:** Store-этап отложен по решению владельца; device-проверки новых функций —
+на другой машине владельца и фиксируются в чеклисте без статуса PASS.
 
 ---
 
 ## Одобрение
 
-`Одобрение плана: 2026-12-16, владелец: «Создай новую Task.md и приступай» — спека и план 2026-12-16-review-fixes одобрены.`
+`Одобрение плана: 2026-12-16, владелец: «давай разделим, сейчас реализуем и фиксируем везде реализацию "Семейный продукт", а затем уже стор» — спека и план 2026-12-16-family-product одобрены.`
 
 ## Спека
 
-`docs/superpowers/specs/2026-12-16-review-fixes-design.md`
+`docs/superpowers/specs/2026-12-16-family-product-design.md`
 
 ## План
 
-`docs/superpowers/plans/2026-12-16-review-fixes.md`
+`docs/superpowers/plans/2026-12-16-family-product.md`
 
 ## Критерии готовности
 
-- [x] Все находки отчёта закрыты или явно переведены в owner-gated/device-only с записью в `DECISIONS.md` (строки Platform.Android — платформенное ограничение; device-проверки — на другой машине).
-- [x] Новые regression-тесты: гистерезис, восстановление playback при потоке кадров, терминальные ошибки, cleanup observer, throttled-уровень, ack-снимок; существующие поведенческие тесты сохранены.
-- [x] Build Release 0 warnings/0 errors; все тесты 814/814 (Domain 48, Architecture 110, Infrastructure 232, Application 424); `dotnet format --verify-no-changes` на временной копии без `global.json` — exit 0; `dotnet list package --vulnerable --include-transitive` — уязвимых нет.
-- [x] Обновлены CHANGELOG/DECISIONS/device-checklist/TASK с фактическим выводом команд.
-- [x] Изменения закоммичены и запушены в `feature/gold-standard` (`069e00a`, `b82a352`, финальные правки по повторному ревью; тесты 814/814, build 0/0).
+- [x] Инженерные пункты §2.1 спеки реализованы (NSD, QR throttle, audio capture/playback, connectivity,
+  host disposed guard, cleanup observer, APK cleanup, строки App) с тестами или platform-only фиксацией.
+- [x] UI/UX пункты §2.2 спеки реализованы (ack на экране, подтверждение Stop, accessibility, тексты,
+  pairing подсказки, KeepScreenOn/ночь, статус батареи, WindowInsets/windowLightNavigationBar,
+  прогресс %, roundIcon) с тестами/guard-тестами.
+- [x] Build Release 0 warnings/0 errors; все тесты зелёные; format на копии без `global.json` exit 0;
+  vuln scan чист; `git diff --check` чист.
+- [x] Обновлены CHANGELOG/DECISIONS/TASK/README/roadmap/vision/device-checklist и внешний файл аудита;
+  Store-этап явно отложен.
+- [x] Независимое ревью субагентом пройдено; коммит и push в `feature/gold-standard` выполнены.
 
 ## Итог
 
-- **Сделано:** Application/Android/Service/UI исправления по всем пунктам отчёта и повторного ревью (non-blocking запись AudioTrack, поколения старта/стопа сервиса и ack, terminal Failed для non-recoverable ReadAsync/WriteAsync); спецификация/план/CHANGELOG/DECISIONS/device-checklist.
-- **Чем проверено:** `dotnet build BabyMonitor.slnx -c Release --no-restore -p:NuGetAudit=false` — 0 warnings/0 errors; `dotnet test BabyMonitor.slnx --no-build -c Release` — 814/814 (Domain 48, Architecture 110, Infrastructure 232, Application 424); новые регрессионные тесты падали до правок (2 теста recovery/throttle и 2 теста non-recoverable Read/Write); `dotnet format --verify-no-changes` на копии без `global.json` — exit 0; `dotnet list package --vulnerable --include-transitive` — чисто; финальное ревью субагентом — значимых замечаний нет.
-- **Проверить руками сверх критериев:** device-чеклист из спеки (звонки, focus/ducking, alarm, Doze/DND/OEM, edge-to-edge/TalkBack).
+- **Сделано:** семейные инженерные и UI/UX изменения реализованы в рабочем дереве
+  `feature/gold-standard`; Store-этап (раздел 3 аудита) отложен владельцем; ревью-замечания
+  закрыты.
+- **Чем проверено:** build Release 0 warnings/0 errors; `dotnet test` — Domain 48, Architecture 119,
+  Infrastructure 232, Application 437, всего **836/836**; `dotnet format --verify-no-changes` на
+  временной копии без `global.json` — exit 0; `dotnet list package --vulnerable --include-transitive`
+  — уязвимых пакетов нет (exit 0); `git diff --check` — exit 0. Device-прогон новых функций не
+  выполнялся.
+- **Проверить руками сверх критериев:** device-чеклист из спеки (§G
+  `docs/operations/device-test-checklist-v0.3.0.md`).

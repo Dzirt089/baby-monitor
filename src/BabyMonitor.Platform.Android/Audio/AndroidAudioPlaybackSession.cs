@@ -40,6 +40,7 @@ internal sealed class AndroidAudioPlaybackSession : IAudioPlaybackSession
 
     private static readonly TimeSpan StopTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan OutputPollInterval = TimeSpan.FromMilliseconds(5);
+    private static readonly TimeSpan MaxOutputBackoffInterval = TimeSpan.FromMilliseconds(40);
 
     private readonly AudioManager _audioManager;
     private readonly AudioAttributes _audioAttributes;
@@ -416,6 +417,7 @@ internal sealed class AndroidAudioPlaybackSession : IAudioPlaybackSession
         // ожидания аудиоустройства: Stop/Pause/Flush и focus-callback не ждут блокирующую запись.
         // Вызовы Write/Pause/Flush/Release по-прежнему сериализуются коротким _trackGate.
         var offset = 0;
+        var backoff = OutputPollInterval;
         while (offset < lease.Length)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -454,12 +456,17 @@ internal sealed class AndroidAudioPlaybackSession : IAudioPlaybackSession
 
             if (written == 0)
             {
-                // Буфер AudioTrack заполнен (или вывод приостановлен): ждём коротко без lock,
-                // чтобы отмена/Stop/звонок прерывали ожидание и не зависали.
-                await Task.Delay(OutputPollInterval, cancellationToken).ConfigureAwait(false);
+                // Буфер AudioTrack заполнен (или вывод приостановлен): ждём с адаптивным
+                // backoff без lock, чтобы отмена/Stop/звонок прерывали ожидание и не зависали,
+                // а занятое устройство не опрашивалось на фиксированной частоте.
+                await Task.Delay(backoff, cancellationToken).ConfigureAwait(false);
+                var nextTicks = Math.Min(backoff.Ticks * 2, MaxOutputBackoffInterval.Ticks);
+                backoff = TimeSpan.FromTicks(nextTicks);
                 continue;
             }
 
+            // Положительная запись сбрасывает backoff к минимальному интервалу.
+            backoff = OutputPollInterval;
             offset += written;
         }
     }

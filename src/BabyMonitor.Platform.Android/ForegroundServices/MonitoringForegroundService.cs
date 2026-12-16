@@ -839,12 +839,29 @@ public sealed class MonitoringForegroundService : Service
     }
 
     /// <summary>
+    /// Подтверждение тревоги Parent через binder (host вызывает привязанный сервис, не
+    /// <c>StartService</c>, чтобы не запускать сервис из фона на Android 8+). Идемпотентно;
+    /// привязанный сервис не останавливаем через <c>StopSelf()</c> — его жизненным циклом
+    /// управляет привязка host, а вызов StopSelf на сервисе, созданном только bind'ом
+    /// (AutoCreate) без foreground-сессии, недопустим на Android 8+.
+    /// </summary>
+    public void AcknowledgeParentAlarm()
+    {
+        AcknowledgeParentAlarmCore(stopSelf: null);
+    }
+
+    /// <summary>
     /// Пользователь подтвердил тревогу «Понял»: останавливает звук, снимает alarm-уведомление
     /// и фиксирует подтверждение в политике, чтобы та же тревога не переподнималась до false→true/Reset.
     /// Идемпотентно для standalone alarm после перезапуска сервиса (политика пуста — снимаем
     /// stale-уведомление и останавливаем сервис, поднятый только этим action).
     /// </summary>
     private void AcknowledgeParentAlarm(int startId)
+    {
+        AcknowledgeParentAlarmCore(stopSelf: () => StopSelf(startId));
+    }
+
+    private void AcknowledgeParentAlarmCore(Action? stopSelf)
     {
         ParentAlarmNotificationAction action;
         ForegroundSessionSnapshot? acknowledgedSnapshot = null;
@@ -884,7 +901,7 @@ public sealed class MonitoringForegroundService : Service
 
         if (!foregroundRunning)
         {
-            StopSelf(startId);
+            stopSelf?.Invoke();
         }
     }
 

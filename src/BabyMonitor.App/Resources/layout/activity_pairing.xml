@@ -2,7 +2,6 @@
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:fitsSystemWindows="true"
     android:fillViewport="true">
 
     <LinearLayout
@@ -15,8 +14,18 @@
             android:id="@+id/pairing_status"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:accessibilityLiveRegion="polite"
             android:text="@string/pairing_state_idle"
             android:textAppearance="@style/TextAppearance.BabyMonitor.Headline" />
+
+        <!-- Пошаговая подсказка для сценария двух телефонов; скрывается на Completed/Failed. -->
+        <TextView
+            android:id="@+id/pairing_step"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:accessibilityLiveRegion="polite"
+            android:textAppearance="@style/TextAppearance.BabyMonitor.Caption" />
 
         <TextView
             android:id="@+id/pairing_note"
@@ -40,6 +49,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
+            android:accessibilityLiveRegion="assertive"
             android:textAppearance="@style/TextAppearance.BabyMonitor.Body"
             android:textColor="@color/monitoring_error_color"
             android:visibility="gone" />
@@ -63,8 +73,9 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_gravity="top"
+                android:background="@drawable/bg_camera_hint_scrim"
                 android:gravity="center"
-                android:padding="8dp"
+                android:padding="12dp"
                 android:text="@string/pairing_camera_hint"
                 android:textColor="@android:color/white"
                 android:textSize="14sp" />
@@ -175,7 +186,7 @@
                 android:layout_marginTop="4dp"
                 android:autofillHints=""
                 android:background="@drawable/bg_input"
-                android:hint="@string/pairing_paste_apply"
+                android:hint="@string/pairing_paste_hint"
                 android:importantForAutofill="no"
                 android:inputType="textPassword"
                 android:maxLines="2"

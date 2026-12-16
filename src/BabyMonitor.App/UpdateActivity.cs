@@ -29,6 +29,7 @@ public sealed class UpdateActivity : PermissionActivity
     private TextView? _status;
     private TextView? _error;
     private ProgressBar? _progress;
+    private TextView? _progressText;
     private CheckBox? _autoCheck;
     private Button? _check;
     private Button? _install;
@@ -47,6 +48,7 @@ public sealed class UpdateActivity : PermissionActivity
         base.OnCreate(savedInstanceState);
 
         SetContentView(Resource.Layout.activity_update);
+        EdgeToEdgeInsets.Apply(this);
         Title = GetString(Resource.String.update_title);
         ActionBar?.SetDisplayHomeAsUpEnabled(true);
         ActionBar?.SetHomeActionContentDescription(Resource.String.cd_update_back);
@@ -56,6 +58,7 @@ public sealed class UpdateActivity : PermissionActivity
         _status = FindViewById<TextView>(Resource.Id.update_status);
         _error = FindViewById<TextView>(Resource.Id.update_error);
         _progress = FindViewById<ProgressBar>(Resource.Id.update_progress);
+        _progressText = FindViewById<TextView>(Resource.Id.update_progress_text);
         _autoCheck = FindViewById<CheckBox>(Resource.Id.update_auto_check);
         _check = FindViewById<Button>(Resource.Id.update_check);
         _install = FindViewById<Button>(Resource.Id.update_install);
@@ -192,13 +195,26 @@ public sealed class UpdateActivity : PermissionActivity
             }
         }
 
+        var downloading = _model.Status is UpdateScreenStatus.Downloading;
+        var downloadPercent = (int)Math.Round(
+            _model.DownloadProgress * 100d,
+            MidpointRounding.AwayFromZero);
         if (_progress is not null)
         {
-            var downloading = _model.Status is UpdateScreenStatus.Downloading;
             _progress.Visibility = downloading ? ViewStates.Visible : ViewStates.Gone;
-            _progress.Progress = (int)Math.Round(
-                _model.DownloadProgress * 100d,
-                MidpointRounding.AwayFromZero);
+            _progress.Progress = downloadPercent;
+            _progress.ContentDescription = downloading
+                ? GetString(Resource.String.update_progress_percent_format, downloadPercent)
+                : GetString(Resource.String.update_progress_cd);
+        }
+
+        if (_progressText is not null)
+        {
+            _progressText.Visibility = downloading ? ViewStates.Visible : ViewStates.Gone;
+            if (downloading)
+            {
+                _progressText.Text = GetString(Resource.String.update_progress_percent_format, downloadPercent);
+            }
         }
 
         if (_autoCheck is not null)

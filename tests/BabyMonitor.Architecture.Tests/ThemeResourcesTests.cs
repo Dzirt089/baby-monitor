@@ -52,6 +52,11 @@ public sealed class ThemeResourcesTests
         @"\{\d+\}\s*:\s*\{\d+\}",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
+    // Допускает форматирование вызова (пробелы, перенос строки) и не привязан к точной строке.
+    private static readonly Regex EdgeToEdgeApplyPattern = new(
+        @"EdgeToEdgeInsets\s*\.\s*Apply\s*\(\s*this\s*\)\s*;",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
     [Fact]
     public void Manifest_использует_тему_Theme_BabyMonitor()
     {
@@ -168,34 +173,180 @@ public sealed class ThemeResourcesTests
     [Fact]
     public void Корни_экранов_учитывают_системные_отступы()
     {
-        var layoutDirectory = ArchitectureTestSupport.GetPathFromRoot("src/BabyMonitor.App/Resources/layout");
-        var files = Directory.EnumerateFiles(layoutDirectory, "activity_*.xml").OrderBy(path => path, StringComparer.Ordinal).ToList();
-        Assert.NotEmpty(files);
+        // Явный список экранов: проверка не выводит имя Activity из имени layout-файла
+        // (чтобы переименование файла не давало ложный провал/пропуск).
+        var screens = new (string ActivityFile, string LayoutFile)[]
+        {
+            ("MainActivity.cs", "activity_main.xml"),
+            ("MonitoringActivity.cs", "activity_monitoring.xml"),
+            ("PairingActivity.cs", "activity_pairing.xml"),
+            ("UpdateActivity.cs", "activity_update.xml"),
+            ("DiagnosticsActivity.cs", "activity_diagnostics.xml"),
+        };
 
         var violations = new List<string>();
-        foreach (var path in files)
+        foreach (var (activityFile, layoutFile) in screens)
         {
-            var document = XDocument.Load(path);
-            var root = document.Root;
-            var fileName = Path.GetFileName(path);
+            var layoutPath = ArchitectureTestSupport.GetPathFromRoot("src/BabyMonitor.App/Resources/layout/" + layoutFile);
+            if (!File.Exists(layoutPath))
+            {
+                violations.Add($"{layoutFile}: не найден layout экрана");
+                continue;
+            }
 
+            var document = XDocument.Load(layoutPath);
+            var root = document.Root;
             if (root is null || root.Name.LocalName != "ScrollView")
             {
-                violations.Add($"{fileName}: корневой элемент должен быть ScrollView, фактически {root?.Name.LocalName ?? "<пусто>"}");
+                violations.Add($"{layoutFile}: корневой элемент должен быть ScrollView, фактически {root?.Name.LocalName ?? "<пусто>"}");
                 continue;
             }
 
             var fitsSystemWindows = (string?)root.Attribute(AndroidNamespace + "fitsSystemWindows");
-            if (!string.Equals(fitsSystemWindows, "true", StringComparison.Ordinal))
+            if (string.Equals(fitsSystemWindows, "true", StringComparison.Ordinal))
             {
-                violations.Add($"{fileName}: у корневого ScrollView android:fitsSystemWindows=\"{fitsSystemWindows ?? "<не задано>"}\"");
+                violations.Add($"{layoutFile}: fitsSystemWindows=true дублирует общий edge-to-edge helper");
+            }
+
+            var activityPath = ArchitectureTestSupport.GetPathFromRoot("src/BabyMonitor.App/" + activityFile);
+            if (!File.Exists(activityPath))
+            {
+                violations.Add($"{activityFile}: не найдена Activity");
+                continue;
+            }
+
+            var source = File.ReadAllText(activityPath);
+            if (!HasEdgeToEdgeApply(source))
+            {
+                violations.Add($"{activityFile}: нет вызова EdgeToEdgeInsets.Apply(this)");
             }
         }
 
         Assert.True(
             violations.Count == 0,
-            "Корни экранов должны учитывать системные отступы: " + ArchitectureTestSupport.FormatList(violations));
+            "Корни экранов должны обрабатывать WindowInsets через EdgeToEdgeInsets.Apply(this) без fitsSystemWindows: " +
+            ArchitectureTestSupport.FormatList(violations));
+
+        // Все layout-экраны должны быть перечислены в guards: новый экран без проверки не пройдёт.
+        var layoutDirectory = ArchitectureTestSupport.GetPathFromRoot("src/BabyMonitor.App/Resources/layout");
+        var knownLayouts = screens.Select(screen => screen.LayoutFile).ToHashSet(StringComparer.Ordinal);
+        var unexpected = Directory.EnumerateFiles(layoutDirectory, "activity_*.xml")
+            .Select(path => Path.GetFileName(path))
+            .OfType<string>()
+            .Where(name => !knownLayouts.Contains(name))
+            .OrderBy(name => name, StringComparer.Ordinal)
+            .ToList();
+        Assert.True(
+            unexpected.Count == 0,
+            "Проверка корней экранов должна покрывать все layout-экраны: " +
+            ArchitectureTestSupport.FormatList(unexpected));
     }
+
+    // Допускает форматирование вызова и не привязан к точной строке; см. EdgeToEdgeApplyPattern выше.
+    private static bool HasEdgeToEdgeApply(string source) =>
+        EdgeToEdgeApplyPattern.IsMatch(source);
+
+    [Fact]
+    public void Тема_задаёт_windowLightNavigationBar_для_API27()
+    {
+        foreach (var (relativePath, expected) in new[]
+        {
+            ("src/BabyMonitor.App/Resources/values-v27/themes.xml", "true"),
+            ("src/BabyMonitor.App/Resources/values-night-v27/themes.xml", "false"),
+        })
+        {
+            var path = ArchitectureTestSupport.GetPathFromRoot(relativePath);
+            Assert.True(File.Exists(path), $"Файл темы не найден: {relativePath}.");
+            var style = LoadStyle(path, "Theme.BabyMonitor");
+            Assert.NotNull(style);
+            var item = style!.Elements().SingleOrDefault(element =>
+                element.Name.LocalName == "item"
+                && string.Equals((string?)element.Attribute("name"), "android:windowLightNavigationBar", StringComparison.Ordinal));
+            Assert.True(item is not null, $"{relativePath}: нет android:windowLightNavigationBar.");
+            Assert.Equal(expected, item!.Value.Trim());
+        }
+
+        // API 24–26 не знают атрибута: в базовых values/values-night его быть не должно.
+        foreach (var relativePath in new[]
+        {
+            "src/BabyMonitor.App/Resources/values/themes.xml",
+            "src/BabyMonitor.App/Resources/values-night/themes.xml",
+        })
+        {
+            var text = File.ReadAllText(ArchitectureTestSupport.GetPathFromRoot(relativePath));
+            Assert.DoesNotContain("windowLightNavigationBar", text, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void Карточка_батареи_и_ночной_режим_имеют_элементы_и_строки()
+    {
+        var monitoring = LoadLayout("activity_monitoring.xml");
+        var batteryStatus = FindById(monitoring, "@+id/monitoring_battery_status");
+        Assert.NotNull(batteryStatus);
+        Assert.Equal("@string/monitoring_battery_status_restricted", (string?)batteryStatus!.Attribute(AndroidNamespace + "text"));
+        Assert.Equal("polite", (string?)batteryStatus.Attribute(AndroidNamespace + "accessibilityLiveRegion"));
+        Assert.Equal("@color/on_primary_container", (string?)batteryStatus.Attribute(AndroidNamespace + "textColor"));
+
+        var keepScreenOn = FindById(monitoring, "@+id/monitoring_keep_screen_on");
+        Assert.NotNull(keepScreenOn);
+        Assert.Equal("CheckBox", keepScreenOn!.Name.LocalName);
+        Assert.Equal("48dp", (string?)keepScreenOn.Attribute(AndroidNamespace + "minHeight"));
+        Assert.Equal("@string/monitoring_keep_screen_on", (string?)keepScreenOn.Attribute(AndroidNamespace + "text"));
+
+        var strings = LoadStrings();
+        foreach (var name in new[]
+        {
+            "monitoring_battery_status_ignoring",
+            "monitoring_battery_status_restricted",
+            "monitoring_keep_screen_on",
+            "update_progress_percent_format",
+        })
+        {
+            Assert.True(strings.TryGetValue(name, out var value) && !string.IsNullOrWhiteSpace(value), $"strings.xml: нет строки {name}.");
+        }
+    }
+
+    [Fact]
+    public void Экран_обновления_показывает_числовой_процент()
+    {
+        var text = FindById(LoadLayout("activity_update.xml"), "@+id/update_progress_text");
+        Assert.NotNull(text);
+        Assert.Equal("TextView", text!.Name.LocalName);
+        Assert.Equal("polite", (string?)text.Attribute(AndroidNamespace + "accessibilityLiveRegion"));
+        Assert.Equal("gone", (string?)text.Attribute(AndroidNamespace + "visibility"));
+
+        var source = File.ReadAllText(ArchitectureTestSupport.GetPathFromRoot("src/BabyMonitor.App/UpdateActivity.cs"));
+        Assert.Contains("update_progress_text", source, StringComparison.Ordinal);
+        Assert.Contains("update_progress_percent_format", source, StringComparison.Ordinal);
+        Assert.Contains(".ContentDescription", source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Поле_вставки_не_перекрывается_клавиатурой_на_pairing()
+    {
+        var source = File.ReadAllText(ArchitectureTestSupport.GetPathFromRoot("src/BabyMonitor.App/PairingActivity.cs"));
+        Assert.Contains("SoftInput.AdjustResize", source, StringComparison.Ordinal);
+        var helper = File.ReadAllText(ArchitectureTestSupport.GetPathFromRoot("src/BabyMonitor.App/EdgeToEdgeInsets.cs"));
+        Assert.Contains("WindowInsets.Type.Ime()", helper, StringComparison.Ordinal);
+        Assert.Contains("SystemWindowInsetBottom", helper, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Мониторинг_перепроверяет_статус_батареи_и_сохраняет_KeepScreenOn()
+    {
+        var source = File.ReadAllText(ArchitectureTestSupport.GetPathFromRoot("src/BabyMonitor.App/MonitoringActivity.cs"));
+        Assert.Contains("IsIgnoringBatteryOptimizations", source, StringComparison.Ordinal);
+        Assert.Contains("protected override void OnResume()", source, StringComparison.Ordinal);
+        Assert.Contains("RenderBatteryStatus();", source, StringComparison.Ordinal);
+        Assert.Contains("WindowManagerFlags.KeepScreenOn", source, StringComparison.Ordinal);
+        Assert.Contains("SharedPreferences", source, StringComparison.Ordinal);
+        Assert.Contains("ApplyKeepScreenOn();", source, StringComparison.Ordinal);
+    }
+
+    private static XElement? FindById(XDocument document, string id) =>
+        document.Descendants().SingleOrDefault(element =>
+            string.Equals((string?)element.Attribute(AndroidNamespace + "id"), id, StringComparison.Ordinal));
 
     [Fact]
     public void Строки_ошибок_не_содержат_технический_код()
@@ -212,6 +363,72 @@ public sealed class ThemeResourcesTests
             violations.Count == 0,
             "Строки ошибок не должны содержать технические форматы вида «{0}: {1}»: " +
             ArchitectureTestSupport.FormatList(violations));
+    }
+
+    [Fact]
+    public void Live_regions_настроены_для_status_и_error_экранов()
+    {
+        var violations = new List<string>();
+
+        foreach (var (fileName, id, expectedRegion) in new[]
+        {
+            ("activity_monitoring.xml", "@+id/monitoring_status", "polite"),
+            ("activity_monitoring.xml", "@+id/monitoring_error", "polite"),
+            ("activity_pairing.xml", "@+id/pairing_status", "polite"),
+            ("activity_pairing.xml", "@+id/pairing_error", "assertive"),
+            ("activity_update.xml", "@+id/update_status", "polite"),
+            ("activity_update.xml", "@+id/update_error", "assertive"),
+            ("activity_diagnostics.xml", "@+id/diagnostics_error", "polite"),
+        })
+        {
+            var element = LoadLayout(fileName).Descendants().SingleOrDefault(candidate =>
+                string.Equals((string?)candidate.Attribute(AndroidNamespace + "id"), id, StringComparison.Ordinal));
+            if (element is null)
+            {
+                violations.Add($"{fileName}: не найден элемент {id}");
+                continue;
+            }
+
+            var region = (string?)element.Attribute(AndroidNamespace + "accessibilityLiveRegion");
+            if (!string.Equals(region, expectedRegion, StringComparison.Ordinal))
+            {
+                violations.Add($"{fileName}:{id} android:accessibilityLiveRegion=\"{region ?? "<не задано>"}\" — ожидался {expectedRegion}");
+            }
+        }
+
+        Assert.True(
+            violations.Count == 0,
+            "Live-region статусов/ошибок не соответствуют требованиям доступности: " +
+            ArchitectureTestSupport.FormatList(violations));
+    }
+
+    [Fact]
+    public void Поле_вставки_QR_использует_подсказку_и_маскирование()
+    {
+        var paste = LoadLayout("activity_pairing.xml").Descendants().SingleOrDefault(element =>
+            element.Name.LocalName == "EditText"
+            && string.Equals((string?)element.Attribute(AndroidNamespace + "id"), "@+id/pairing_paste", StringComparison.Ordinal));
+        Assert.NotNull(paste);
+        Assert.Equal("@string/pairing_paste_hint", (string?)paste!.Attribute(AndroidNamespace + "hint"));
+        Assert.Equal("textPassword", (string?)paste.Attribute(AndroidNamespace + "inputType"));
+        Assert.Equal("@drawable/bg_input", (string?)paste.Attribute(AndroidNamespace + "background"));
+        Assert.False(string.IsNullOrWhiteSpace((string?)paste.Attribute(AndroidNamespace + "padding")));
+    }
+
+    [Fact]
+    public void Подсказка_камеры_имеет_читаемую_подложку()
+    {
+        var hint = LoadLayout("activity_pairing.xml").Descendants().SingleOrDefault(element =>
+            element.Name.LocalName == "TextView"
+            && string.Equals((string?)element.Attribute(AndroidNamespace + "id"), "@+id/pairing_camera_hint", StringComparison.Ordinal));
+        Assert.NotNull(hint);
+        Assert.Equal("@drawable/bg_camera_hint_scrim", (string?)hint!.Attribute(AndroidNamespace + "background"));
+        Assert.False(string.IsNullOrWhiteSpace((string?)hint.Attribute(AndroidNamespace + "padding")));
+
+        var drawablePath = ArchitectureTestSupport.GetPathFromRoot("src/BabyMonitor.App/Resources/drawable/bg_camera_hint_scrim.xml");
+        Assert.True(File.Exists(drawablePath), $"Не найден drawable подложки: {drawablePath}.");
+        var drawable = XDocument.Load(drawablePath);
+        Assert.Equal("shape", drawable.Root?.Name.LocalName);
     }
 
     [Fact]
@@ -330,6 +547,9 @@ public sealed class ThemeResourcesTests
             "Ripple кнопок должен использовать полупрозрачные токены рипл-эффекта: " +
             ArchitectureTestSupport.FormatList(violations));
     }
+
+    private static XDocument LoadLayout(string fileName) =>
+        XDocument.Load(ArchitectureTestSupport.GetPathFromRoot("src/BabyMonitor.App/Resources/layout/" + fileName));
 
     private static XElement? LoadStyle(string xmlPath, string styleName) =>
         XDocument.Load(xmlPath)

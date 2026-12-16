@@ -61,22 +61,22 @@ public sealed record ForegroundSessionSnapshot
     }
 
     /// <summary>Роль устройства (Child или Parent).</summary>
-    public DeviceRole Role { get; }
+    public DeviceRole Role { get; init; }
 
     /// <summary>Состояние foreground-сессии.</summary>
-    public MonitoringForegroundState State { get; }
+    public MonitoringForegroundState State { get; init; }
 
     /// <summary>Типизированная ошибка для состояния Failed.</summary>
-    public Error? Error { get; }
+    public Error? Error { get; init; }
 
     /// <summary>
     /// Снимок media-сеанса (005 phase 2): состояние signaling/media/audio без аудиоданных и
     /// секретов. null, если media ещё не запускалась (например, до v0.3.0-интеграции).
     /// </summary>
-    public MediaSessionSnapshot? Media { get; }
+    public MediaSessionSnapshot? Media { get; init; }
 
     /// <summary>Пользователь подтвердил тревогу Parent («Понял»); для Child всегда false.</summary>
-    public bool ParentAlarmAcknowledged { get; }
+    public bool ParentAlarmAcknowledged { get; init; }
 
     /// <summary>Терминальное ли состояние (Stopped или Failed).</summary>
     public bool IsTerminal => State is MonitoringForegroundState.Stopped or MonitoringForegroundState.Failed;

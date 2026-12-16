@@ -29,6 +29,9 @@ public sealed class MonitoringActivity : PermissionActivity
     /// <summary>Intent extra с ролью (Child/Parent).</summary>
     public const string ExtraRole = "babymonitor.role";
 
+    private const string UiPreferencesName = "babymonitor_ui";
+    private const string KeepScreenOnKey = "keep_screen_on";
+
     private readonly EventHandler _modelChangedHandler;
     private readonly CancellationTokenSource _lifetime = new();
     private AndroidForegroundSessionHost? _host;
@@ -44,6 +47,10 @@ public sealed class MonitoringActivity : PermissionActivity
     private ProgressBar? _audioLevel;
     private Button? _start;
     private Button? _stop;
+    private Button? _acknowledgeAlarm;
+    private AlertDialog? _stopDialog;
+    private TextView? _batteryStatus;
+    private CheckBox? _keepScreenOn;
     private DeviceRole _role;
     private string? _lastStatusText;
     private string? _lastDiagnosticsText;
@@ -76,6 +83,7 @@ public sealed class MonitoringActivity : PermissionActivity
         }
 
         SetContentView(Resource.Layout.activity_monitoring);
+        EdgeToEdgeInsets.Apply(this);
         Title = GetString(_role is DeviceRole.Child
             ? Resource.String.monitoring_title_child
             : Resource.String.monitoring_title_parent);
@@ -92,6 +100,9 @@ public sealed class MonitoringActivity : PermissionActivity
         _audioLevel = FindViewById<ProgressBar>(Resource.Id.monitoring_audio_level);
         _start = FindViewById<Button>(Resource.Id.monitoring_start);
         _stop = FindViewById<Button>(Resource.Id.monitoring_stop);
+        _acknowledgeAlarm = FindViewById<Button>(Resource.Id.monitoring_acknowledge_alarm);
+        _batteryStatus = FindViewById<TextView>(Resource.Id.monitoring_battery_status);
+        _keepScreenOn = FindViewById<CheckBox>(Resource.Id.monitoring_keep_screen_on);
 
         var composition = MonitoringComposition.Create(this, _role);
         _host = composition.Host;
@@ -99,16 +110,49 @@ public sealed class MonitoringActivity : PermissionActivity
         _model.Changed += _modelChangedHandler;
 
         _start!.Click += async (_, _) => await ExecuteAsync(model => model.StartAsync(_lifetime.Token));
-        _stop!.Click += async (_, _) => await ExecuteAsync(model => model.StopAsync(_lifetime.Token));
+        _stop!.Click += (_, _) => ShowStopConfirmation();
+        _start.Enabled = false;
+        _stop.Enabled = false;
+        if (_acknowledgeAlarm is not null)
+        {
+            _acknowledgeAlarm.Click += async (_, _) => await ExecuteAsync(model => model.AcknowledgeParentAlarmAsync(_lifetime.Token));
+        }
         FindViewById<Button>(Resource.Id.monitoring_diagnostics)!.Click += (_, _) => OpenDiagnostics();
         FindViewById<Button>(Resource.Id.monitoring_battery_settings)!.Click += (_, _) => OpenBatterySettings();
+        var keepScreenOn = _keepScreenOn;
+        if (keepScreenOn is not null)
+        {
+            keepScreenOn.Checked = ReadKeepScreenOnPreference();
+            keepScreenOn.CheckedChange += OnKeepScreenOnCheckedChanged;
+        }
+
         if (_permissionSettings is not null)
         {
             _permissionSettings.Click += (_, _) => OpenApplicationSettings();
         }
 
+        ApplyKeepScreenOn();
+        RenderBatteryStatus();
         Render();
         _initialization = InitializeAsync();
+    }
+
+    /// <inheritdoc />
+    protected override void OnResume()
+    {
+        base.OnResume();
+        var keepScreenOn = _keepScreenOn;
+        if (keepScreenOn is not null)
+        {
+            var enabled = ReadKeepScreenOnPreference();
+            if (keepScreenOn.Checked != enabled)
+            {
+                keepScreenOn.Checked = enabled;
+            }
+        }
+
+        ApplyKeepScreenOn();
+        RenderBatteryStatus();
     }
 
     /// <inheritdoc />
@@ -127,6 +171,8 @@ public sealed class MonitoringActivity : PermissionActivity
     protected override void OnDestroy()
     {
         _lifetime.Cancel();
+        _stopDialog?.Dismiss();
+        _stopDialog = null;
         if (_model is not null)
         {
             _model.Changed -= _modelChangedHandler;
@@ -137,6 +183,68 @@ public sealed class MonitoringActivity : PermissionActivity
         _host = null;
         _lifetime.Dispose();
         base.OnDestroy();
+    }
+
+    private void OnKeepScreenOnCheckedChanged(object? sender, CompoundButton.CheckedChangeEventArgs args)
+    {
+        WriteKeepScreenOnPreference(args.IsChecked);
+        ApplyKeepScreenOn();
+    }
+
+    private bool ReadKeepScreenOnPreference()
+    {
+        var preferences = GetSharedPreferences(UiPreferencesName, FileCreationMode.Private);
+        return preferences?.GetBoolean(KeepScreenOnKey, false) ?? false;
+    }
+
+    private void WriteKeepScreenOnPreference(bool enabled)
+    {
+        var editor = GetSharedPreferences(UiPreferencesName, FileCreationMode.Private)?.Edit();
+        if (editor is null)
+        {
+            return;
+        }
+
+        editor.PutBoolean(KeepScreenOnKey, enabled);
+        editor.Apply();
+    }
+
+    /// <summary>
+    /// Флаг окна привязан к Activity, а не к View: при пересоздании (поворот/тема) его нужно
+    /// выставить заново из сохранённой настройки в OnCreate и OnResume.
+    /// </summary>
+    private void ApplyKeepScreenOn()
+    {
+        Window?.SetFlags(
+            WindowManagerFlags.KeepScreenOn,
+            ReadKeepScreenOnPreference() ? WindowManagerFlags.KeepScreenOn : 0);
+    }
+
+    /// <summary>
+    /// Фактический статус исключения оптимизации батареи, а не только текст-инструкция:
+    /// перепроверяется в OnResume после возврата из системных настроек.
+    /// </summary>
+    private void RenderBatteryStatus()
+    {
+        if (_batteryStatus is null)
+        {
+            return;
+        }
+
+        var powerManager = (PowerManager?)GetSystemService(PowerService);
+        var packageName = PackageName;
+        if (powerManager is null || string.IsNullOrWhiteSpace(packageName))
+        {
+            // PackageName пуст или PowerManager недоступен: запрос вернул бы тихий false,
+            // поэтому показываем нейтральный текст вместо ложного «разрешите работу в фоне».
+            _batteryStatus.Text = GetString(Resource.String.monitoring_battery_status_unknown);
+            return;
+        }
+
+        var ignoring = powerManager.IsIgnoringBatteryOptimizations(packageName);
+        _batteryStatus.Text = GetString(ignoring
+            ? Resource.String.monitoring_battery_status_ignoring
+            : Resource.String.monitoring_battery_status_restricted);
     }
 
     private async Task InitializeAsync()
@@ -162,6 +270,37 @@ public sealed class MonitoringActivity : PermissionActivity
         {
             RunOnUiThread(Render);
         }
+    }
+
+    /// <summary>
+    /// Случайный тап ночью не должен обрывать мониторинг: Stop спрашивает подтверждение.
+    /// Повторное нажатие при уже открытом диалоге новый диалог не создаёт.
+    /// </summary>
+    private void ShowStopConfirmation()
+    {
+        if (_model is null
+            || !_model.IsInitialized
+            || _model.IsBusy
+            || _initialization is { IsCompleted: false }
+            || _stopDialog is { IsShowing: true })
+        {
+            return;
+        }
+
+        var builder = new AlertDialog.Builder(this);
+        builder.SetTitle(Resource.String.monitoring_stop_confirm_title);
+        builder.SetMessage(Resource.String.monitoring_stop_confirm_message);
+        builder.SetPositiveButton(Resource.String.monitoring_stop_confirm_positive, (_, _) =>
+        {
+            _stopDialog = null;
+            // ExecuteAsync наблюдает и логирует исключения (OperationCanceledException и прочие),
+            // поэтому вызов диалога остаётся fire-and-forget без unobserved исключений.
+            _ = ExecuteAsync(model => model.StopAsync(_lifetime.Token));
+        });
+        builder.SetNegativeButton(Resource.String.monitoring_stop_confirm_negative, (_, _) => { });
+        var dialog = builder.Create();
+        _stopDialog = dialog;
+        dialog?.Show();
     }
 
     private async Task ExecuteAsync(Func<MonitoringScreenModel, Task> action)
@@ -285,9 +424,15 @@ public sealed class MonitoringActivity : PermissionActivity
         var snapshot = _model.Snapshot;
         var state = snapshot?.State;
         var media = snapshot?.Media;
+        var showUnacknowledgedAlarm = _model.Role is DeviceRole.Parent
+            && media is { ParentAlarmActive: true }
+            && snapshot?.ParentAlarmAcknowledged != true;
         if (_status is not null)
         {
-            var statusText = media is { ParentAlarmActive: true } && snapshot?.ParentAlarmAcknowledged != true
+            _status.AccessibilityLiveRegion = showUnacknowledgedAlarm
+                ? AccessibilityLiveRegion.Assertive
+                : AccessibilityLiveRegion.Polite;
+            var statusText = showUnacknowledgedAlarm
                 ? GetString(Resource.String.monitoring_state_parent_alarm)
                 : media is null
                 ? GetString(MapForegroundState(state))
@@ -383,6 +528,12 @@ public sealed class MonitoringActivity : PermissionActivity
         if (_stop is not null)
         {
             _stop.Enabled = _model.IsInitialized && !_model.IsBusy && snapshot is not null && !snapshot.IsTerminal;
+        }
+
+        if (_acknowledgeAlarm is not null)
+        {
+            _acknowledgeAlarm.Visibility = showUnacknowledgedAlarm ? ViewStates.Visible : ViewStates.Gone;
+            _acknowledgeAlarm.Enabled = showUnacknowledgedAlarm && !_model.IsBusy && _model.IsInitialized;
         }
     }
 

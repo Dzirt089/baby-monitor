@@ -240,3 +240,45 @@ stale/повторный ack политики (2). Актуальный прог
 (Domain 48, Architecture 110, Infrastructure 232, Application 424); `dotnet format
 --verify-no-changes` на копии без `global.json` — exit 0; `dotnet list package --vulnerable
 --include-transitive` — уязвимых пакетов нет.
+
+## 2026-12-16 — «Семейный продукт» и разделение с Store-этапом
+
+**Что решили:** по решению владельца («давай разделим, сейчас реализуем и фиксируем везде
+реализацию "Семейный продукт", а затем уже стор») сначала закрываем семейные инженерные и
+UI/UX-находки аудита `store-readiness-audit-2026-12-16.md` (разделы 1–2), а Store-находки
+(раздел 3) выносим в отдельный следующий этап. Реализовано: ack тревоги Parent на экране
+через `IForegroundSessionHost.AcknowledgeParentAlarmAsync` → action сервиса; диалог
+подтверждения Stop; assertive live-region тревоги; статус `IsIgnoringBatteryOptimizations`
+без новых permissions; KeepScreenOn в `SharedPreferences` `babymonitor_ui/keep_screen_on`;
+WindowInsets helper для API 30+ (на 35+ edge-to-edge принудительный, вызов
+`SetDecorFitsSystemWindows` не нужен) и `windowLightNavigationBar` через values-v27/night-v27;
+пошаговые подсказки Pairing; человекочитаемые ошибки диагностики; русские строки;
+NSD bounded Stop/Dispose и общий executor; QR throttle 10 Гц; AudioRecord zero-read pause/fault;
+AudioTrack adaptive backoff; откат частичной регистрации connectivity; host disposed guard;
+cleanup observer для `MonitoringMediaSession`; удаление APK обновления на всех путях; строки
+App-сообщений в `strings.xml`.
+
+**Почему:** семейный продукт должен быть предсказуемым в ночном использовании и не оставлять
+пользователя один на один с тревогой/остановом/настройками батареи; инженерные правки снижают
+риск зависаний, busy-spin, утечек ресурсов и лишнего расхода батареи до выхода в Store.
+
+**Как реализовали:** `docs/superpowers/specs/2026-12-16-family-product-design.md`,
+`docs/superpowers/plans/2026-12-16-family-product.md`; тесты Application/Architecture
+(836/836 на 2026-12-16), platform-only изменения проверены сборкой и вынесены в device-checklist §G.
+Ревью-доработки 2026-12-16: ack через binder/`EnsureBoundAsync` (не `StartService` из фона),
+локальный ack-снимок в `MonitoringScreenModel` (`ForegroundSessionSnapshot` получил `init`-свойства
+для `with`), bounded NSD Stop с повторным ожиданием lock, освобождение `NsdServiceInfo`,
+Connectivity-флаги под `_gate`, один IME-отступ (`AdjustNothing` на API 30+ при `AdjustResize` для
+API < 30), `installNotCompletedMessage` обязателен, частичное освобождение ресурсов в
+`MediaSessionFactory`.
+
+**Что теперь нельзя:** смешивать Store-документы/флейвор/листинг с семейным этапом и объявлять
+Store-готовность; менять пороги attention, роли, transport/pairing или добавлять permissions
+без отдельного решения; заявлять device-прогон новых функций без реального прогона.
+
+**Отложено осознанно:** крупный рефакторинг `MonitoringMediaCoordinator`; изменение
+`ReconnectPolicy.MaxAttempts`; смена audio source/адаптивный Opus без device-замеров; выбор
+нескольких trusted peer и локальный индикатор Child; английская локализация; все Store-пункты
+раздела 3 аудита (выбор магазина, store-флейвор без `REQUEST_INSTALL_PACKAGES`/updater,
+юридические документы/URL/контакты, ассеты, Play-декларации, closed testing, 16 KB/bundletool,
+лицензия SIPSorcery, полная device-матрица).

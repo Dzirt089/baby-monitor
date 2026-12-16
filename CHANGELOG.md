@@ -8,6 +8,36 @@
 
 ### Added
 
+- **Семейный продукт (2026-12-16)**: доведение радионяни для семьи перед Store-этапом.
+  - Monitoring (Parent): кнопка «Понял» на экране для активной неподтверждённой тревоги
+    (команда идёт через `IForegroundSessionHost` в сервис и работает без шторки уведомлений);
+    диалог подтверждения «Остановить»; assertive live-region для тревоги; статус фактической
+    оптимизации батареи (`PowerManager.IsIgnoringBatteryOptimizations`) с перепроверкой в OnResume;
+    опция «Не гасить экран» (KeepScreenOn) с сохранением в `SharedPreferences`.
+  - Pairing: пошаговые подсказки по `PairingFlowState` и индикатор «Шаг N из 3»; live-region
+    статуса/ошибки; корректный hint поля вставки QR (маскирование сохранено); scrim подсказки камеры.
+  - Diagnostics/Updates: человекочитаемая ошибка в UI вместо сырого кода (код остаётся в копируемом
+    отчёте); русские подписи вместо `Foreground/Media/reconnect/uptime/Peer`; live-region статусов
+    и ошибок; числовой процент загрузки обновления.
+  - UI/темы: явная обработка WindowInsets (systemBars/displayCutout/IME) на API 30+ и
+    forced edge-to-edge Android 15+; `windowLightNavigationBar` для светлой/тёмной темы API 27+;
+    `roundIcon` в манифесте.
+  - Надёжность: NSD Stop/Dispose — bounded-ожидание и корректный отказ от параллельного
+    освобождения ресурсов, переиспользуемый executor resolve на API 34+; QR-сканер декодирует
+    не чаще ~10 Гц; при `AudioRecord.Read==0` пауза и bounded typed fault; адаптивный backoff
+    `AudioTrack` при `written==0`; откат частичной регистрации NetworkCallback; guard `_disposed`
+    в foreground host; cleanup observer для `MonitoringMediaSession`; удаление скачанного APK
+    обновления на всех путях ошибки/отмены; строки `MediaSessionFactory`/`UpdateViewModel` в
+    `strings.xml`; русские строки media-ошибок в ресурсах.
+  - Ревью-доработки (2026-12-16): ack тревоги через привязанный сервис (`EnsureBoundAsync` +
+    binder) вместо `StartService`, binder-ack не вызывает `StopSelf` на привязанном сервисе без
+    foreground-сессии; локальный ack-снимок в `MonitoringScreenModel` с guard от перезаписи
+    нового/терминального снимка; освобождение `NsdServiceInfo`, включая остатки очереди при
+    остановке; `LastError` сохраняется после Stopped; флаги Connectivity под `_gate`;
+    `EdgeToEdgeInsets` отключает системный `AdjustResize` на API 30+ (один IME-отступ);
+    Stop-диалог без необработанных `async void`; нейтральный статус батареи при пустом
+    `PackageName`; обязательный `installNotCompletedMessage`; освобождение частично созданных
+    ресурсов в `MediaSessionFactory`.
 - **Point-and-safety Phase 0**: понятный первый запуск, человеческие сообщения об ошибках,
   экспорт диагностики для поддержки и энергосбережение.
   - Карточка онбординга на главном экране: объяснение сценария «два телефона / одна Wi‑Fi»,
@@ -109,15 +139,19 @@
 
 ### Verification
 
-- Build Release: 0 warnings, 0 errors. Тесты (повторный прогон после финализации ревью):
-  Domain 48, Architecture 110, Application 424, Infrastructure 232 — всего **814/814**;
+- Build Release: 0 warnings, 0 errors. Тесты (прогон после «Семейного продукта» и ревью-доработок):
+  Domain 48, Architecture 119, Application 437, Infrastructure 232 — всего **836/836**;
   `dotnet format --verify-no-changes --no-restore` на временной копии без `global.json` —
   exit 0; `dotnet list package --vulnerable --include-transitive` — уязвимых пакетов нет.
-- Device-проверки Phase 1/2/3 (не заявлены как выполненные): светлая/тёмная тема и контраст,
-  Android 15 edge-to-edge, TalkBack, индикатор уровня звука на реальном плаче/шуме, OEM-шрифты;
+- Device-проверки Phase 1/2/3 и новых семейных функций (не заявлены как выполненные):
+  светлая/тёмная тема и контраст, Android 15/16 edge-to-edge и WindowInsets, TalkBack/live-region,
+  индикатор уровня звука на реальном плаче/шуме, OEM-шрифты, кнопка «Понял» на экране, диалог
+  Stop, KeepScreenOn, статус батареи, шаги сопряжения, прогресс обновления, roundIcon;
   локальный `dotnet format` требует SDK 10.0.400 из `global.json`, штатный gate — в CI.
   Android/AAB publish, YAML/release workflow, GitHub Actions, реальные скриншоты/устройства,
   стор-ревью и юридическая проверка privacy/terms — на другой машине/владельцем.
+  Store-этап (раздел 3 аудита: флейвор без auto-update, legal/URL/контакты, ассеты, Play-декларации,
+  closed testing, 16 KB/bundletool) отложен по решению владельца.
 
 _Следующая версия._
 

@@ -1,7 +1,7 @@
 # Roadmap: Радионяня (Baby Monitor)
 
 **Обновлено**: 2026-12-16
-**Текущая фаза**: v0.6.0; Phase 0–3 выполнены (v0.6.0, звонки и ducking); 007 device hardening — In Progress; 008 release readiness — owner-gated остатки; 009 auto-update — In Progress
+**Текущая фаза**: v0.6.0; Phase 0–3 выполнены (v0.6.0, звонки и ducking); «Семейный продукт» (2026-12-16) — реализован (docs/superpowers/specs/2026-12-16-family-product-design.md), 007 device hardening — In Progress (новые семейные функции добавлены в чеклист §G); 008 release readiness / Store-этап — owner-gated и отложен по решению владельца; 009 auto-update — In Progress
 **Ранее**: v0.3.1 подтверждена на двух реальных Huawei (слышимость подтверждена владельцем, 2026-11-08); v0.4.7 — 10 s Wi-Fi flap → auto-recovery 26 s (T053 retest PASS); видимость репозитория — по решению владельца
 
 Допустимые статусы milestone: Proposed, Ready, In Progress, Blocked, Done.
@@ -36,6 +36,11 @@ GitHub Issues/PR и CI. Отдельные PROGRESS/STATUS файлы не ве�
 сопряжение, передача звука (**владелец подтвердил слышимость**), MediaFlowing, reconnect Wi-Fi,
 выключенный экран, чистый Stop — PASS; результаты:
 docs/operations/device-test-results-2026-11-08.md.
+
+**Семейный продукт (2026-12-16)** реализован: ack тревоги на экране, подтверждение Stop,
+KeepScreenOn/статус батареи, пошаговое сопряжение, доступность live-region, edge-to-edge и
+навигационная панель, человекочитаемая диагностика, прогресс обновления и инженерные фиксы
+надёжности; Store-этап по аудиту `store-readiness-audit-2026-12-16.md` отложен владельцем.
 
 **Дальше — 007** ([spec](../../.specify/specs/007-device-hardening/spec.md)): control heartbeat +
 ParentLossAlarm + telemetry counters + LAN hardening (H1/H2/H5), звонки/audio focus, Bluetooth/

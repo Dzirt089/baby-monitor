@@ -20,7 +20,7 @@ namespace BabyMonitor.App;
 /// verification code; доверие сохраняется только после подтверждения. Activity только связывает
 /// View и команды screen model: камера/QR bitmap/строки — здесь, протокол — в Application.
 /// </summary>
-[Activity(Label = "@string/pairing_label", Exported = false)]
+[Activity(Label = "@string/pairing_label", Exported = false, WindowSoftInputMode = SoftInput.AdjustResize)]
 public sealed class PairingActivity : PermissionActivity
 {
     /// <summary>Intent extra с ролью (Child/Parent).</summary>
@@ -49,6 +49,7 @@ public sealed class PairingActivity : PermissionActivity
     private Android.Graphics.Bitmap? _responseQrBitmap;
 
     private TextView? _status;
+    private TextView? _step;
     private TextView? _note;
     private TextView? _error;
     private ProgressBar? _progress;
@@ -95,6 +96,7 @@ public sealed class PairingActivity : PermissionActivity
         }
 
         SetContentView(Resource.Layout.activity_pairing);
+        EdgeToEdgeInsets.Apply(this);
         Title = GetString(_role is DeviceRole.Child
             ? Resource.String.pairing_title_child
             : Resource.String.pairing_title_parent);
@@ -189,6 +191,7 @@ public sealed class PairingActivity : PermissionActivity
     private void BindViews()
     {
         _status = FindViewById<TextView>(Resource.Id.pairing_status);
+        _step = FindViewById<TextView>(Resource.Id.pairing_step);
         _note = FindViewById<TextView>(Resource.Id.pairing_note);
         _error = FindViewById<TextView>(Resource.Id.pairing_error);
         _progress = FindViewById<ProgressBar>(Resource.Id.pairing_progress);
@@ -622,9 +625,22 @@ public sealed class PairingActivity : PermissionActivity
         var trusted = _composition.TrustedModel;
 
         _status!.Text = GetString(MapStatusString(state));
-        _note!.Text = GetString(_role is DeviceRole.Child
-            ? Resource.String.pairing_child_note
-            : Resource.String.pairing_parent_note);
+        var step = MapStep(state);
+        if (_step is not null)
+        {
+            var showStep = step is not null && state is not PairingFlowState.Completed and not PairingFlowState.Failed;
+            _step.Visibility = showStep ? ViewStates.Visible : ViewStates.Gone;
+            if (showStep)
+            {
+                _step.Text = string.Format(
+                    CultureInfo.CurrentCulture,
+                    GetString(Resource.String.pairing_step_format),
+                    step!.Value.Number,
+                    step.Value.Total);
+            }
+        }
+
+        _note!.Text = GetString(MapHintString(state));
         _note.Visibility = state is PairingFlowState.Completed ? ViewStates.Gone : ViewStates.Visible;
         _progress!.Visibility = busy ? ViewStates.Visible : ViewStates.Gone;
 
@@ -825,6 +841,44 @@ public sealed class PairingActivity : PermissionActivity
         string.Equals(errorCode, QrScannerErrorCodes.CameraPermissionDenied, StringComparison.Ordinal)
             ? GetString(Resource.String.pairing_no_camera_permission)
             : fallbackMessage;
+
+    /// <summary>
+    /// Шаг сценария для индикатора «Шаг N из 3»: Completed и Failed терминальны и индикатор
+    /// не показывают; Idle — нулевой/подготовительный шаг.
+    /// </summary>
+    private static (int Number, int Total)? MapStep(PairingFlowState state) => state switch
+    {
+        PairingFlowState.Idle => (1, 3),
+        PairingFlowState.WaitingForPeerResponse => (1, 3),
+        PairingFlowState.AwaitingUserConfirmation => (2, 3),
+        PairingFlowState.Completed => (3, 3),
+        _ => null
+    };
+
+    private int MapHintString(PairingFlowState state)
+    {
+        if (state is PairingFlowState.Completed)
+        {
+            return _role is DeviceRole.Child
+                ? Resource.String.pairing_child_note
+                : Resource.String.pairing_parent_note;
+        }
+
+        if (state is PairingFlowState.Failed)
+        {
+            return Resource.String.pairing_hint_failed;
+        }
+
+        return state switch
+        {
+            PairingFlowState.WaitingForPeerResponse when _role is DeviceRole.Child => Resource.String.pairing_hint_child_waiting,
+            PairingFlowState.AwaitingUserConfirmation when _role is DeviceRole.Child => Resource.String.pairing_hint_child_confirm,
+            PairingFlowState.AwaitingUserConfirmation => Resource.String.pairing_hint_parent_confirm,
+            PairingFlowState.Idle when _role is DeviceRole.Child => Resource.String.pairing_child_note,
+            PairingFlowState.Idle => Resource.String.pairing_hint_parent_idle,
+            _ => Resource.String.pairing_hint_idle
+        };
+    }
 
     private static int MapStatusString(PairingFlowState state) => state switch
     {

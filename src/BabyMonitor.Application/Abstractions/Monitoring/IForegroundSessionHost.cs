@@ -50,4 +50,14 @@ public interface IForegroundSessionHost
     /// <param name="cancellationToken">Отмена запроса.</param>
     /// <returns>Снимок либо ошибка.</returns>
     Task<Result<ForegroundSessionSnapshot>> GetSnapshotAsync(CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Подтверждает тревогу Parent («Понял»): adapter передаёт команду foreground service,
+    /// который останавливает звук/уведомление и публикует снимок с
+    /// <see cref="ForegroundSessionSnapshot.ParentAlarmAcknowledged"/>=true. Если сервис
+    /// недоступен, возвращается <see cref="ForegroundSessionErrorCodes.ServiceUnavailable"/>.
+    /// </summary>
+    /// <param name="cancellationToken">Отмена запроса.</param>
+    /// <returns>Успех либо типизированная ошибка.</returns>
+    Task<Result> AcknowledgeParentAlarmAsync(CancellationToken cancellationToken);
 }

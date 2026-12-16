@@ -2,7 +2,6 @@
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:fitsSystemWindows="true"
     android:fillViewport="true">
 
     <LinearLayout
@@ -37,6 +36,17 @@
             android:accessibilityLiveRegion="polite"
             android:textAppearance="@style/TextAppearance.BabyMonitor.Body"
             android:textColor="@color/monitoring_error_color"
+            android:visibility="gone" />
+
+        <!-- Parent подтверждает тревогу без шторки уведомлений: кнопка видна только при активной тревоге. -->
+        <Button
+            android:id="@+id/monitoring_acknowledge_alarm"
+            style="@style/Widget.BabyMonitor.Button.Primary"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:contentDescription="@string/cd_monitoring_acknowledge_alarm"
+            android:text="@string/monitoring_acknowledge_alarm"
             android:visibility="gone" />
 
         <!-- Путь из тупика при запрещённом разрешении: показывается только при permission denied. -->
@@ -146,6 +156,17 @@
                 android:textAppearance="@style/TextAppearance.BabyMonitor.Body"
                 android:textColor="@color/on_primary_container" />
 
+            <TextView
+                android:id="@+id/monitoring_battery_status"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:accessibilityLiveRegion="polite"
+                android:text="@string/monitoring_battery_status_restricted"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Body"
+                android:textColor="@color/on_primary_container"
+                android:textStyle="bold" />
+
             <Button
                 android:id="@+id/monitoring_battery_settings"
                 style="@style/Widget.BabyMonitor.Button.Secondary"
@@ -155,6 +176,16 @@
                 android:contentDescription="@string/cd_monitoring_battery_settings"
                 android:text="@string/monitoring_battery_open" />
         </LinearLayout>
+
+        <!-- Ночной режим: экран мониторинга не гаснет по выбору пользователя (сохраняется в SharedPreferences). -->
+        <CheckBox
+            android:id="@+id/monitoring_keep_screen_on"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:minHeight="48dp"
+            android:text="@string/monitoring_keep_screen_on"
+            android:textSize="15sp" />
 
         <TextView
             android:id="@+id/monitoring_media_note"

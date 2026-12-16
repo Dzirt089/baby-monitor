@@ -37,6 +37,7 @@ public sealed class AndroidConnectivityMonitor : IConnectivityMonitor
     private Error? _registrationError;
     private bool _wifiRegistered;
     private bool _ethernetRegistered;
+    private int _callbacksReleased;
     private int _disposed;
 
     /// <summary>Создаёт монитор и подписывается на изменения Wi-Fi/Ethernet-сетей.</summary>
@@ -90,25 +91,13 @@ public sealed class AndroidConnectivityMonitor : IConnectivityMonitor
             return ValueTask.CompletedTask;
         }
 
-        if (_wifiRegistered)
-        {
-            _wifiRegistered = false;
-            UnregisterCallback(_wifiCallback);
-        }
-
-        if (_ethernetRegistered)
-        {
-            _ethernetRegistered = false;
-            UnregisterCallback(_ethernetCallback);
-        }
+        ReleaseCallbacks();
 
         lock (_gate)
         {
             _lanNetworkHandles.Clear();
         }
 
-        _wifiCallback.Dispose();
-        _ethernetCallback.Dispose();
         return ValueTask.CompletedTask;
     }
 
@@ -137,16 +126,73 @@ public sealed class AndroidConnectivityMonitor : IConnectivityMonitor
             }
 
             _connectivityManager.RegisterNetworkCallback(wifiRequest, _wifiCallback);
-            _wifiRegistered = true;
+            lock (_gate)
+            {
+                _wifiRegistered = true;
+            }
+
             _connectivityManager.RegisterNetworkCallback(ethernetRequest, _ethernetCallback);
-            _ethernetRegistered = true;
+            lock (_gate)
+            {
+                _ethernetRegistered = true;
+            }
         }
         catch (Exception exception)
         {
             Log.Warn(LogTag, "Network callback registration failed: " + exception.GetType().Name);
+            // Откатываем возможную частичную регистрацию (например, Wi-Fi callback уже был
+            // зарегистрирован, а Ethernet — нет): не оставляем монитор в полусобранном виде.
+            ReleaseCallbacks();
             _registrationError = new Error(
                 RealtimeTransportErrorCodes.NetworkUnavailable,
                 "Не удалось подписаться на изменения сети.");
+        }
+    }
+
+    private void ReleaseCallbacks()
+    {
+        if (Interlocked.Exchange(ref _callbacksReleased, 1) == 1)
+        {
+            return;
+        }
+
+        // Флаги регистрации читаем и сбрасываем под _gate согласованно с RegisterCallbacks,
+        // а вызовы Android API (UnregisterNetworkCallback/Dispose) делаем вне lock: они могут
+        // синхронно дёрнуть callback-поток, который тоже берёт _gate.
+        bool wifiRegistered;
+        bool ethernetRegistered;
+        lock (_gate)
+        {
+            wifiRegistered = _wifiRegistered;
+            ethernetRegistered = _ethernetRegistered;
+            _wifiRegistered = false;
+            _ethernetRegistered = false;
+        }
+
+        if (wifiRegistered)
+        {
+            UnregisterCallback(_wifiCallback);
+        }
+
+        if (ethernetRegistered)
+        {
+            UnregisterCallback(_ethernetCallback);
+        }
+
+        DisposeCallback(_wifiCallback);
+        DisposeCallback(_ethernetCallback);
+    }
+
+    private void DisposeCallback(LanTransportNetworkCallback callback)
+    {
+        try
+        {
+            callback.Dispose();
+        }
+        catch (Exception exception)
+        {
+            // Повторное/позднее освобождение callback-а не должно ломать Dispose/откат регистрации.
+            Log.Warn(LogTag, "Network callback dispose failed: " + exception.GetType().Name);
         }
     }
 

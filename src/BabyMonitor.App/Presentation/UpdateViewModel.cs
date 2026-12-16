@@ -51,6 +51,7 @@ public sealed class UpdateViewModel : IDisposable
     private readonly EventHandler<UpdateInstallOutcomeEventArgs> _installOutcomeHandler;
     private readonly object _sync = new();
     private readonly string _currentVersionName;
+    private readonly string _installNotCompletedMessage;
     private int _busy;
     private bool _disposed;
     private UpdateScreenStatus _status;
@@ -66,22 +67,30 @@ public sealed class UpdateViewModel : IDisposable
     /// <param name="settings">Сохранённые настройки автообновления.</param>
     /// <param name="versionProvider">Провайдер установленной версии.</param>
     /// <param name="installStatusSource">Источник итога установки APK (live + persisted).</param>
-    /// <exception cref="ArgumentNullException">Любой аргумент равен <see langword="null"/>.</exception>
+    /// <param name="installNotCompletedMessage">
+    /// Локализованный текст ошибки незавершённой установки (из строковых ресурсов App);
+    /// composition root передаёт значение через <c>Context.GetString</c>. Не должен быть пустым,
+    /// чтобы неуспешная установка никогда не показывала пустую строку ошибки.
+    /// </param>
+    /// <exception cref="ArgumentNullException">Любой обязательный аргумент равен <see langword="null"/>.</exception>
     public UpdateViewModel(
         AppUpdateCoordinator coordinator,
         IUpdateSettingsStore settings,
         IAppVersionProvider versionProvider,
-        IUpdateInstallStatusSource installStatusSource)
+        IUpdateInstallStatusSource installStatusSource,
+        string installNotCompletedMessage)
     {
         ArgumentNullException.ThrowIfNull(coordinator);
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(versionProvider);
         ArgumentNullException.ThrowIfNull(installStatusSource);
+        ArgumentException.ThrowIfNullOrWhiteSpace(installNotCompletedMessage);
 
         _coordinator = coordinator;
         _settings = settings;
         _versionProvider = versionProvider;
         _installStatusSource = installStatusSource;
+        _installNotCompletedMessage = installNotCompletedMessage;
         _installOutcomeHandler = OnInstallOutcomeChanged;
         _installStatusSource.OutcomeChanged += _installOutcomeHandler;
         _currentVersionName = versionProvider.GetCurrentVersion().VersionName;
@@ -441,7 +450,7 @@ public sealed class UpdateViewModel : IDisposable
                 default:
                     _status = UpdateScreenStatus.Failed;
                     _errorCode = AppUpdateErrorCodes.InstallFailed;
-                    _errorMessage = "Установка обновления не завершена.";
+                    _errorMessage = _installNotCompletedMessage;
                     break;
             }
         }

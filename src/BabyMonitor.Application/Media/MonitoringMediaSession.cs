@@ -9,6 +9,7 @@ public sealed class MonitoringMediaSession : IAsyncDisposable
 {
     private readonly IDisposable? _ownedCodec;
     private readonly IAsyncDisposable? _ownedDependency;
+    private readonly Action<Exception>? _cleanupFailureObserver;
     private int _disposed;
 
     /// <summary>Создаёт обёртку сеанса.</summary>
@@ -21,16 +22,23 @@ public sealed class MonitoringMediaSession : IAsyncDisposable
     /// Дополнительная зависимость, которой владеет composition root (например, IConnectivityMonitor);
     /// освобождается этим объектом. Может быть null.
     /// </param>
+    /// <param name="cleanupFailureObserver">
+    /// Необязательный наблюдатель ошибок best-effort освобождения кодека/внешней зависимости.
+    /// Вызывается с исключением без изменения исхода DisposeAsync; composition root передаёт
+    /// безопасный лог типа исключения. null — ошибки очистки не наблюдаются (поведение best-effort).
+    /// </param>
     /// <exception cref="ArgumentNullException"><paramref name="coordinator"/> равен null.</exception>
     public MonitoringMediaSession(
         MonitoringMediaCoordinator coordinator,
         IDisposable? ownedCodec,
-        IAsyncDisposable? ownedDependency)
+        IAsyncDisposable? ownedDependency,
+        Action<Exception>? cleanupFailureObserver = null)
     {
         ArgumentNullException.ThrowIfNull(coordinator);
         Coordinator = coordinator;
         _ownedCodec = ownedCodec;
         _ownedDependency = ownedDependency;
+        _cleanupFailureObserver = cleanupFailureObserver;
     }
 
     /// <summary>Координатор media-сеанса.</summary>
@@ -56,9 +64,11 @@ public sealed class MonitoringMediaSession : IAsyncDisposable
             {
                 _ownedCodec?.Dispose();
             }
-            catch (Exception)
+            catch (Exception exception)
             {
-                // Best effort: см. XML-doc.
+                // Best effort: освобождение остальных шагов важнее ошибки одного Dispose;
+                // наблюдатель получает исключение для безопасного лога типа.
+                NotifyCleanupFailure(exception);
             }
 
             if (_ownedDependency is not null)
@@ -67,11 +77,30 @@ public sealed class MonitoringMediaSession : IAsyncDisposable
                 {
                     await _ownedDependency.DisposeAsync().ConfigureAwait(false);
                 }
-                catch (Exception)
+                catch (Exception exception)
                 {
                     // Освобождение зависимости не должно подменять исход сеанса (Application без logging).
+                    NotifyCleanupFailure(exception);
                 }
             }
+        }
+    }
+
+    private void NotifyCleanupFailure(Exception exception)
+    {
+        var observer = _cleanupFailureObserver;
+        if (observer is null)
+        {
+            return;
+        }
+
+        try
+        {
+            observer(exception);
+        }
+        catch (Exception)
+        {
+            // Наблюдатель диагностики не должен ломать очистку сеанса.
         }
     }
 }

@@ -24,6 +24,8 @@ namespace BabyMonitor.App.Composition;
 /// </summary>
 internal sealed class MediaSessionFactory : IMonitoringMediaSessionFactory
 {
+    private const string MediaLogTag = "BabyMonitor.Media";
+
     private readonly Context _context;
     private readonly IPairingKeyStore _keyStore = new AndroidKeystorePairingKeyStore();
     private readonly AndroidTrustedDeviceStore _trustedStore;
@@ -48,7 +50,7 @@ internal sealed class MediaSessionFactory : IMonitoringMediaSessionFactory
         {
             return Result<MonitoringMediaSession>.Failure(new Error(
                 MediaSessionErrorCodes.InvalidState,
-                "Media-сеанс требует роль Child или Parent."));
+                _context.GetString(Resource.String.media_session_invalid_role)));
         }
 
         var devices = await _trustedStore.GetAllAsync(cancellationToken).ConfigureAwait(false);
@@ -56,7 +58,7 @@ internal sealed class MediaSessionFactory : IMonitoringMediaSessionFactory
         {
             return Result<MonitoringMediaSession>.Failure(new Error(
                 MediaSessionErrorCodes.TrustedStoreFailed,
-                "Не удалось прочитать список доверенных устройств."));
+                _context.GetString(Resource.String.media_session_trusted_store_failed)));
         }
 
         var peer = devices.Value
@@ -67,43 +69,83 @@ internal sealed class MediaSessionFactory : IMonitoringMediaSessionFactory
         {
             return Result<MonitoringMediaSession>.Failure(new Error(
                 MediaSessionErrorCodes.NoTrustedPeer,
-                "Сначала сопрягите два устройства через QR-код."));
+                _context.GetString(Resource.String.media_session_no_trusted_peer)));
         }
 
         var peerFingerprint = peer.PeerIdentity.FingerprintSha256;
-        var localNetworkPermission = new ContextLocalNetworkPermission(_context);
-        var discovery = new NsdPeerDiscovery(_context, localNetworkPermission);
-        var advertiser = new NsdPeerAdvertiser(_context, localNetworkPermission);
-        var signalingIdentity = new SignalingIdentity(_keyStore, _trustedStore, peerFingerprint);
-        var transportOptions = new SipsorceryTransportOptions(
-            signalingOptions: new SignalingOptions(timeProvider: _timeProvider));
-        var transport = new SipsorceryRealtimeTransport(signalingIdentity, transportOptions);
-        var listener = new SipsorceryRealtimeTransportListener(signalingIdentity, transportOptions);
-        var capture = new AndroidAudioCapture(_context);
-        var playback = new AndroidAudioPlayback(_context);
-        var codec = new ConcentusAudioCodec();
-        var connectivity = new AndroidConnectivityMonitor(_context);
-        var coordinator = new MonitoringMediaCoordinator(
-            role,
-            discovery,
-            advertiser,
-            transport,
-            listener,
-            capture,
-            playback,
-            codec,
-            connectivity,
-            new ReconnectPolicy(),
-            _timeProvider,
-            peerFingerprint,
-            // Единый источник heartbeat-порога: coordinator health/watchdog должен использовать
-            // то же значение, что и transport (иначе алерты/детект срабатывают раньше времени).
-            heartbeatTimeout: transportOptions.HeartbeatTimeout,
-            cleanupFailureObserver: exception =>
-                global::Android.Util.Log.Warn(
-                    "BabyMonitor.Media",
-                    "Media cleanup failed: " + exception.GetType().Name));
+        Action<Exception> cleanupFailureObserver = exception =>
+            global::Android.Util.Log.Warn(
+                MediaLogTag,
+                "Media cleanup failed: " + exception.GetType().Name);
 
-        return Result<MonitoringMediaSession>.Success(new MonitoringMediaSession(coordinator, codec, connectivity));
+        ConcentusAudioCodec? codec = null;
+        AndroidConnectivityMonitor? connectivity = null;
+        try
+        {
+            var localNetworkPermission = new ContextLocalNetworkPermission(_context);
+            var discovery = new NsdPeerDiscovery(_context, localNetworkPermission);
+            var advertiser = new NsdPeerAdvertiser(_context, localNetworkPermission);
+            var signalingIdentity = new SignalingIdentity(_keyStore, _trustedStore, peerFingerprint);
+            var transportOptions = new SipsorceryTransportOptions(
+                signalingOptions: new SignalingOptions(timeProvider: _timeProvider));
+            var transport = new SipsorceryRealtimeTransport(signalingIdentity, transportOptions);
+            var listener = new SipsorceryRealtimeTransportListener(signalingIdentity, transportOptions);
+            var capture = new AndroidAudioCapture(_context);
+            var playback = new AndroidAudioPlayback(_context);
+            codec = new ConcentusAudioCodec();
+            connectivity = new AndroidConnectivityMonitor(_context);
+            var coordinator = new MonitoringMediaCoordinator(
+                role,
+                discovery,
+                advertiser,
+                transport,
+                listener,
+                capture,
+                playback,
+                codec,
+                connectivity,
+                new ReconnectPolicy(),
+                _timeProvider,
+                peerFingerprint,
+                // Единый источник heartbeat-порога: coordinator health/watchdog должен использовать
+                // то же значение, что и transport (иначе алерты/детект срабатывают раньше времени).
+                heartbeatTimeout: transportOptions.HeartbeatTimeout,
+                cleanupFailureObserver: cleanupFailureObserver);
+
+            // Успешный путь: владение codec и connectivity переходит к сессии; ниже их не освобождаем.
+            return Result<MonitoringMediaSession>.Success(
+                new MonitoringMediaSession(coordinator, codec, connectivity, cleanupFailureObserver));
+        }
+        catch (Exception)
+        {
+            // Создание зависимостей упало на середине: освобождаем то, что успели создать до сбоя
+            // и ещё не передано в успешный результат, чтобы Android-ресурсы (codec, network callbacks)
+            // не остались висеть. Ошибки очистки только логируем — исходное исключение важнее.
+            if (codec is not null)
+            {
+                try
+                {
+                    codec.Dispose();
+                }
+                catch (Exception cleanupException)
+                {
+                    cleanupFailureObserver(cleanupException);
+                }
+            }
+
+            if (connectivity is not null)
+            {
+                try
+                {
+                    await connectivity.DisposeAsync().ConfigureAwait(false);
+                }
+                catch (Exception cleanupException)
+                {
+                    cleanupFailureObserver(cleanupException);
+                }
+            }
+
+            throw;
+        }
     }
 }

@@ -37,6 +37,9 @@ public sealed class DiagnosticsScreenModelTests
         public Task<Result<ForegroundSessionSnapshot>> GetSnapshotAsync(CancellationToken cancellationToken) =>
             Task.FromResult(SnapshotResult);
 
+        public Task<Result> AcknowledgeParentAlarmAsync(CancellationToken cancellationToken) =>
+            Task.FromResult(Result.Success());
+
         public void Raise(ForegroundSessionSnapshot snapshot)
         {
             Current = snapshot;

@@ -161,6 +161,16 @@ public sealed class AndroidManifestTests
     }
 
     [Fact]
+    public void Manifest_объявляет_icon_и_roundIcon()
+    {
+        var manifest = LoadManifest();
+        var application = manifest.Root?.Elements().SingleOrDefault(element => element.Name.LocalName == "application");
+        Assert.NotNull(application);
+        Assert.Equal("@mipmap/appicon", (string?)application!.Attribute(AndroidNamespace + "icon"));
+        Assert.Equal("@mipmap/appicon", (string?)application.Attribute(AndroidNamespace + "roundIcon"));
+    }
+
+    [Fact]
     public void Manifest_запрещает_backup_пользовательских_данных()
     {
         var manifest = LoadManifest();

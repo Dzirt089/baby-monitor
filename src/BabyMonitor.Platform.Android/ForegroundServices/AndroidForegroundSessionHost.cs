@@ -82,6 +82,11 @@ public sealed class AndroidForegroundSessionHost : IForegroundSessionHost, IDisp
     {
         cancellationToken.ThrowIfCancellationRequested();
 
+        if (TryGetDisposedError(out var disposedError))
+        {
+            return Result<ForegroundSessionSnapshot>.Failure(disposedError);
+        }
+
         if (role is not (DeviceRole.Child or DeviceRole.Parent))
         {
             return Result<ForegroundSessionSnapshot>.Failure(
@@ -212,6 +217,11 @@ public sealed class AndroidForegroundSessionHost : IForegroundSessionHost, IDisp
     {
         cancellationToken.ThrowIfCancellationRequested();
 
+        if (TryGetDisposedError(out var disposedError))
+        {
+            return Result<ForegroundSessionSnapshot>.Failure(disposedError);
+        }
+
         var bound = await EnsureBoundAsync(cancellationToken);
         if (!bound.IsSuccess)
         {
@@ -269,6 +279,11 @@ public sealed class AndroidForegroundSessionHost : IForegroundSessionHost, IDisp
     {
         cancellationToken.ThrowIfCancellationRequested();
 
+        if (TryGetDisposedError(out var disposedError))
+        {
+            return Result<ForegroundSessionSnapshot>.Failure(disposedError);
+        }
+
         var bound = await EnsureBoundAsync(cancellationToken);
         if (!bound.IsSuccess)
         {
@@ -281,6 +296,40 @@ public sealed class AndroidForegroundSessionHost : IForegroundSessionHost, IDisp
                 ForegroundSessionErrorCodes.NotRunning,
                 "Нет активной foreground-сессии."))
             : Result<ForegroundSessionSnapshot>.Success(snapshot);
+    }
+
+    /// <inheritdoc />
+    public async Task<Application.Results.Result> AcknowledgeParentAlarmAsync(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (TryGetDisposedError(out var disposedError))
+        {
+            return Application.Results.Result.Failure(disposedError);
+        }
+
+        // Команду подтверждения передаём через привязанный сервис (тот же маршрут, что
+        // GetSnapshotAsync/StopAsync), а не StartService: на Android 8+ запуск сервиса из фона
+        // может быть запрещён (BackgroundStartNotAllowed), а привязка уже атомарна с получением
+        // экземпляра сервиса. Снимок и публикация подтверждения остаются у сервиса.
+        var bound = await EnsureBoundAsync(cancellationToken);
+        if (!bound.IsSuccess)
+        {
+            return Application.Results.Result.Failure(bound.Error!);
+        }
+
+        try
+        {
+            bound.Value.AcknowledgeParentAlarm();
+            return Application.Results.Result.Success();
+        }
+        catch (Exception exception) when (exception is not System.OperationCanceledException)
+        {
+            Log.Warn(LogTag, "Foreground service acknowledge failed: " + exception.GetType().Name);
+            return Application.Results.Result.Failure(new Error(
+                ForegroundSessionErrorCodes.ServiceUnavailable,
+                "Не удалось подтвердить тревогу: foreground service недоступен."));
+        }
     }
 
     /// <summary>Отвязывается от service; дальнейшие Start/Stop недоступны.</summary>
@@ -314,11 +363,29 @@ public sealed class AndroidForegroundSessionHost : IForegroundSessionHost, IDisp
         }
     }
 
+    private bool TryGetDisposedError([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out Error? error)
+    {
+        error = Volatile.Read(ref _disposed) == 1 ? CreateDisposedError() : null;
+        return error is not null;
+    }
+
+    private static Error CreateDisposedError() =>
+        new(
+            ForegroundSessionErrorCodes.ServiceUnavailable,
+            "Foreground-сессия остановлена.");
+
     private async Task<Result<MonitoringForegroundService>> EnsureBoundAsync(CancellationToken cancellationToken)
     {
         TaskCompletionSource<MonitoringForegroundService> completion;
         lock (_sync)
         {
+            // После Dispose host не должен снова привязываться к service (иначе появляется
+            // bind без владельца, который уже некому отвязать).
+            if (Volatile.Read(ref _disposed) == 1)
+            {
+                return Result<MonitoringForegroundService>.Failure(CreateDisposedError());
+            }
+
             if (_service is not null)
             {
                 return Result<MonitoringForegroundService>.Success(_service);

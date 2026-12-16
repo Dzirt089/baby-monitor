@@ -17,6 +17,12 @@
     <string name="monitoring_status_initial">Не запущено</string>
     <string name="monitoring_start">Запустить мониторинг</string>
     <string name="monitoring_stop">Остановить</string>
+    <string name="monitoring_acknowledge_alarm">Понял</string>
+    <string name="cd_monitoring_acknowledge_alarm">Подтвердить тревогу: звук и уведомление отключатся</string>
+    <string name="monitoring_stop_confirm_title">Остановить мониторинг?</string>
+    <string name="monitoring_stop_confirm_message">Звук больше не будет передаваться. Чтобы продолжить наблюдение, запустите мониторинг снова.</string>
+    <string name="monitoring_stop_confirm_positive">Остановить</string>
+    <string name="monitoring_stop_confirm_negative">Отмена</string>
     <string name="monitoring_media_note">Звук идёт с телефона у ребёнка на ваш телефон по одной Wi-Fi-сети. Перед использованием проверьте слышимость в вашей квартире.</string>
     <string name="monitoring_unexpected_error">Не удалось выполнить операцию. Повторите позже.</string>
     <string name="monitoring_state_initial">Не запущено</string>
@@ -57,6 +63,10 @@
     <string name="monitoring_battery_title">Чтобы радионяня не уснула</string>
     <string name="monitoring_battery_body">Ночь без подзарядки: разрешите приложению работать в фоне и отключите для него оптимизацию батареи. Иначе телефон может уснуть и звук пропадёт.</string>
     <string name="monitoring_battery_open">Настройки батареи</string>
+    <string name="monitoring_battery_status_ignoring">Оптимизация батареи отключена</string>
+    <string name="monitoring_battery_status_restricted">Разрешите работу в фоне</string>
+    <string name="monitoring_battery_status_unknown">Состояние батареи неизвестно</string>
+    <string name="monitoring_keep_screen_on">Не гасить экран</string>
     <string name="cd_monitoring_battery_settings">Открыть системные настройки батареи</string>
     <string name="cd_monitoring_open_settings">Открыть настройки приложения</string>
     <string name="monitoring_open_settings">Открыть настройки</string>
@@ -92,7 +102,14 @@
     <string name="pairing_new_invitation">Создать новое приглашение</string>
     <string name="pairing_scan_again">Сканировать снова</string>
     <string name="pairing_trusted_title">Устройство сопряжено</string>
-    <string name="pairing_trusted_info_format">Peer: {0} · Отпечаток: {1} · Сопряжено: {2}</string>
+    <string name="pairing_trusted_info_format">Устройство: {0} · отпечаток: {1} · сопряжено: {2}</string>
+    <string name="pairing_step_format">Шаг {0} из {1}</string>
+    <string name="pairing_hint_child_waiting">Покажите этот QR-код на втором телефоне (родитель). Родитель отсканирует его и покажет свой QR-ответ.</string>
+    <string name="pairing_hint_child_confirm">Сравните код на обоих телефонах.</string>
+    <string name="pairing_hint_parent_idle">Нажмите «Сканировать QR ребёнка» и наведите камеру на QR-код с детского телефона.</string>
+    <string name="pairing_hint_parent_confirm">Покажите QR-ответ детскому телефону и сравните код на обоих устройствах.</string>
+    <string name="pairing_hint_idle">Выберите действие, чтобы начать сопряжение.</string>
+    <string name="pairing_hint_failed">Сопряжение не завершено. Попробуйте начать его заново.</string>
     <string name="pairing_trusted_peer_child">ребёнок</string>
     <string name="pairing_trusted_peer_parent">родитель</string>
     <string name="pairing_continue_monitoring">Перейти к мониторингу</string>
@@ -111,12 +128,12 @@
     <string name="diagnostics_label">Диагностика</string>
     <string name="diagnostics_title">Диагностика</string>
     <string name="diagnostics_role_format">Роль: {0}</string>
-    <string name="diagnostics_foreground_format">Foreground-сессия: {0}</string>
+    <string name="diagnostics_foreground_format">Служба мониторинга: {0}</string>
     <string name="diagnostics_foreground_none">нет запущенной сессии</string>
     <string name="diagnostics_last_error_format">Последняя ошибка: {0}</string>
     <string name="diagnostics_last_error_none">нет</string>
-    <string name="diagnostics_media_format">Media: {0}</string>
-    <string name="diagnostics_telemetry_format">Метрики: кадры ↑{0} ↓{1} · reconnect {2} · uptime {3}</string>
+    <string name="diagnostics_media_format">Звук: {0}</string>
+    <string name="diagnostics_telemetry_format">Метрики: кадры ↑{0} ↓{1} · переподключений {2} · время работы {3}</string>
     <string name="diagnostics_telemetry_none">Метрики: н/д</string>
     <string name="diagnostics_app_version_format">Версия приложения: {0}</string>
     <string name="diagnostics_trusted_title">Доверенные устройства</string>
@@ -154,6 +171,7 @@
     <string name="update_auto_check">Проверять автоматически раз в сутки (только Wi-Fi)</string>
     <string name="update_network_note">Обновления скачиваются только по Wi-Fi; установку подтверждает пользователь.</string>
     <string name="update_progress_cd">Загрузка обновления</string>
+    <string name="update_progress_percent_format">Загрузка обновления: {0}%</string>
     <string name="cd_update_check">Проверить обновления</string>
     <string name="cd_update_install">Скачать и установить обновление</string>
     <string name="cd_update_back">Вернуться к выбору роли</string>
@@ -161,4 +179,9 @@
     <string name="update_available_message">Доступна версия {0}. Обновить сейчас?</string>
     <string name="update_available_now">Обновить</string>
     <string name="update_available_later">Позже</string>
+    <string name="update_install_not_completed">Установка обновления не завершена.</string>
+    <!-- media session factory errors -->
+    <string name="media_session_invalid_role">Звук можно запустить только для роли «Ребёнок» или «Родитель».</string>
+    <string name="media_session_trusted_store_failed">Не удалось прочитать список доверенных устройств.</string>
+    <string name="media_session_no_trusted_peer">Сначала сопрягите два устройства через QR-код.</string>
 </resources>

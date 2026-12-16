@@ -1,4 +1,5 @@
 using BabyMonitor.Application.Abstractions.Monitoring;
+using BabyMonitor.Application.Media;
 using BabyMonitor.Application.Monitoring;
 using BabyMonitor.Application.Results;
 using BabyMonitor.Domain.Devices;
@@ -25,9 +26,15 @@ public sealed class MonitoringScreenModelTests
         public Result<ForegroundSessionSnapshot> SnapshotResult { get; set; } = Result<ForegroundSessionSnapshot>.Failure(
             new Error(ForegroundSessionErrorCodes.NotRunning, "Не запущено."));
 
+        public Result AcknowledgeResult { get; set; } = Result.Success();
+
+        public Func<Task<Result>>? AcknowledgeHandler { get; set; }
+
         public int StartCalls { get; private set; }
 
         public int StopCalls { get; private set; }
+
+        public int AcknowledgeCalls { get; private set; }
 
         public Task<Result<ForegroundSessionSnapshot>> StartAsync(DeviceRole role, CancellationToken cancellationToken)
         {
@@ -43,6 +50,17 @@ public sealed class MonitoringScreenModelTests
 
         public Task<Result<ForegroundSessionSnapshot>> GetSnapshotAsync(CancellationToken cancellationToken) =>
             Task.FromResult(SnapshotResult);
+
+        public Task<Result> AcknowledgeParentAlarmAsync(CancellationToken cancellationToken)
+        {
+            AcknowledgeCalls++;
+            if (AcknowledgeHandler is not null)
+            {
+                return AcknowledgeHandler();
+            }
+
+            return Task.FromResult(AcknowledgeResult);
+        }
 
         public void Raise(ForegroundSessionSnapshot snapshot)
         {
@@ -179,6 +197,134 @@ public sealed class MonitoringScreenModelTests
         Assert.Equal(1, host.StartCalls);
     }
 
+    private static ForegroundSessionSnapshot ParentAlarmSnapshot(bool acknowledged = false) =>
+        new(
+            DeviceRole.Parent,
+            MonitoringForegroundState.Running,
+            media: new MediaSessionSnapshot(
+                DeviceRole.Parent,
+                MediaSessionState.Degraded,
+                parentAlarmActive: true),
+            parentAlarmAcknowledged: acknowledged);
+
+    [Fact]
+    public async Task Acknowledge_успех_вызывает_host_для_активной_тревоги_Parent()
+    {
+        var host = new FakeHost
+        {
+            SnapshotResult = Result<ForegroundSessionSnapshot>.Success(ParentAlarmSnapshot())
+        };
+        using var model = new MonitoringScreenModel(host, DeviceRole.Parent);
+        await model.InitializeAsync(CancellationToken.None);
+        Assert.Equal(ParentAlarmSnapshot(), model.Snapshot);
+
+        await model.AcknowledgeParentAlarmAsync(CancellationToken.None);
+
+        Assert.Equal(1, host.AcknowledgeCalls);
+        Assert.Null(model.ErrorCode);
+        Assert.False(model.IsBusy);
+    }
+
+    [Fact]
+    public async Task Acknowledge_ошибка_хост_устанавливает_код_и_сообщение()
+    {
+        var host = new FakeHost
+        {
+            SnapshotResult = Result<ForegroundSessionSnapshot>.Success(ParentAlarmSnapshot()),
+            AcknowledgeResult = Result.Failure(new Error(
+                ForegroundSessionErrorCodes.ServiceUnavailable,
+                "Сервис недоступен."))
+        };
+        using var model = new MonitoringScreenModel(host, DeviceRole.Parent);
+        await model.InitializeAsync(CancellationToken.None);
+
+        await model.AcknowledgeParentAlarmAsync(CancellationToken.None);
+
+        Assert.Equal(1, host.AcknowledgeCalls);
+        Assert.Equal(ForegroundSessionErrorCodes.ServiceUnavailable, model.ErrorCode);
+        Assert.Equal("Сервис недоступен.", model.ErrorMessage);
+    }
+
+    [Fact]
+    public async Task Acknowledge_для_Child_запрещён()
+    {
+        var host = new FakeHost
+        {
+            SnapshotResult = Result<ForegroundSessionSnapshot>.Success(Snapshot(DeviceRole.Child, MonitoringForegroundState.Running))
+        };
+        using var model = new MonitoringScreenModel(host, DeviceRole.Child);
+        await model.InitializeAsync(CancellationToken.None);
+
+        await model.AcknowledgeParentAlarmAsync(CancellationToken.None);
+
+        Assert.Equal(0, host.AcknowledgeCalls);
+    }
+
+    [Fact]
+    public async Task Acknowledge_до_инициализации_не_вызывается()
+    {
+        var host = new FakeHost();
+        using var model = new MonitoringScreenModel(host, DeviceRole.Parent);
+
+        await model.AcknowledgeParentAlarmAsync(CancellationToken.None);
+
+        Assert.Equal(0, host.AcknowledgeCalls);
+    }
+
+    [Fact]
+    public async Task Acknowledge_без_активной_тревоги_не_вызывается()
+    {
+        var host = new FakeHost
+        {
+            SnapshotResult = Result<ForegroundSessionSnapshot>.Success(Snapshot(DeviceRole.Parent, MonitoringForegroundState.Running))
+        };
+        using var model = new MonitoringScreenModel(host, DeviceRole.Parent);
+        await model.InitializeAsync(CancellationToken.None);
+
+        await model.AcknowledgeParentAlarmAsync(CancellationToken.None);
+
+        Assert.Equal(0, host.AcknowledgeCalls);
+    }
+
+    [Fact]
+    public async Task Acknowledge_повторный_вызов_идемпотентен_и_блокируется_на_busy()
+    {
+        var gate = new TaskCompletionSource<Result>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var host = new FakeHost
+        {
+            SnapshotResult = Result<ForegroundSessionSnapshot>.Success(ParentAlarmSnapshot()),
+            AcknowledgeHandler = () => gate.Task
+        };
+        using var model = new MonitoringScreenModel(host, DeviceRole.Parent);
+        await model.InitializeAsync(CancellationToken.None);
+
+        var first = model.AcknowledgeParentAlarmAsync(CancellationToken.None);
+        Assert.True(model.IsBusy);
+        var second = model.AcknowledgeParentAlarmAsync(CancellationToken.None);
+        gate.SetResult(Result.Success());
+        await first;
+        await second;
+
+        Assert.Equal(1, host.AcknowledgeCalls);
+        Assert.False(model.IsBusy);
+    }
+
+    [Fact]
+    public async Task Acknowledge_после_Dispose_не_вызывается()
+    {
+        var host = new FakeHost
+        {
+            SnapshotResult = Result<ForegroundSessionSnapshot>.Success(ParentAlarmSnapshot())
+        };
+        using var model = new MonitoringScreenModel(host, DeviceRole.Parent);
+        await model.InitializeAsync(CancellationToken.None);
+        model.Dispose();
+
+        await model.AcknowledgeParentAlarmAsync(CancellationToken.None);
+
+        Assert.Equal(0, host.AcknowledgeCalls);
+    }
+
     [Fact]
     public void Dispose_отписывается_от_host()
     {
@@ -192,6 +338,79 @@ public sealed class MonitoringScreenModelTests
         host.Raise(Snapshot(DeviceRole.Child, MonitoringForegroundState.Running));
 
         Assert.Equal(before, raised);
+    }
+
+    [Fact]
+    public async Task Acknowledge_успех_локально_подтверждает_тревогу_и_событие_Changed_уведомляет()
+    {
+        var host = new FakeHost
+        {
+            SnapshotResult = Result<ForegroundSessionSnapshot>.Success(ParentAlarmSnapshot())
+        };
+        using var model = new MonitoringScreenModel(host, DeviceRole.Parent);
+        await model.InitializeAsync(CancellationToken.None);
+        var changed = 0;
+        model.Changed += (_, _) => changed++;
+
+        await model.AcknowledgeParentAlarmAsync(CancellationToken.None);
+
+        Assert.Equal(1, host.AcknowledgeCalls);
+        Assert.True(model.Snapshot!.ParentAlarmAcknowledged);
+        Assert.Null(model.ErrorCode);
+        Assert.False(model.IsBusy);
+        Assert.True(changed > 0);
+    }
+
+    [Fact]
+    public async Task Acknowledge_ошибка_не_меняет_снимок()
+    {
+        var host = new FakeHost
+        {
+            SnapshotResult = Result<ForegroundSessionSnapshot>.Success(ParentAlarmSnapshot()),
+            AcknowledgeResult = Result.Failure(new Error(
+                ForegroundSessionErrorCodes.ServiceUnavailable,
+                "Сервис недоступен."))
+        };
+        using var model = new MonitoringScreenModel(host, DeviceRole.Parent);
+        await model.InitializeAsync(CancellationToken.None);
+
+        await model.AcknowledgeParentAlarmAsync(CancellationToken.None);
+
+        Assert.Equal(1, host.AcknowledgeCalls);
+        Assert.Equal(ParentAlarmSnapshot(), model.Snapshot);
+        Assert.Equal(ForegroundSessionErrorCodes.ServiceUnavailable, model.ErrorCode);
+        Assert.Equal("Сервис недоступен.", model.ErrorMessage);
+    }
+
+    [Fact]
+    public async Task Acknowledge_успех_не_перетирает_более_новый_терминальный_снимок()
+    {
+        var gate = new TaskCompletionSource<Result>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var host = new FakeHost
+        {
+            SnapshotResult = Result<ForegroundSessionSnapshot>.Success(ParentAlarmSnapshot())
+        };
+        host.AcknowledgeHandler = () =>
+        {
+            // Пока ack ждёт, сервис публикует терминальный снимок Stopped.
+            host.Raise(new ForegroundSessionSnapshot(
+                DeviceRole.Parent,
+                MonitoringForegroundState.Stopped,
+                media: new MediaSessionSnapshot(
+                    DeviceRole.Parent,
+                    MediaSessionState.Stopped)));
+            return gate.Task;
+        };
+        using var model = new MonitoringScreenModel(host, DeviceRole.Parent);
+        await model.InitializeAsync(CancellationToken.None);
+
+        var ack = model.AcknowledgeParentAlarmAsync(CancellationToken.None);
+        gate.SetResult(Result.Success());
+        await ack;
+
+        Assert.Equal(1, host.AcknowledgeCalls);
+        Assert.Equal(MonitoringForegroundState.Stopped, model.Snapshot!.State);
+        Assert.False(model.Snapshot.ParentAlarmAcknowledged);
     }
 
     private sealed class GatedHost : IForegroundSessionHost
@@ -223,5 +442,8 @@ public sealed class MonitoringScreenModelTests
         public Task<Result<ForegroundSessionSnapshot>> GetSnapshotAsync(CancellationToken cancellationToken) =>
             Task.FromResult(Result<ForegroundSessionSnapshot>.Failure(
                 new Error(ForegroundSessionErrorCodes.NotRunning, "Не запущено.")));
+
+        public Task<Result> AcknowledgeParentAlarmAsync(CancellationToken cancellationToken) =>
+            Task.FromResult(Result.Success());
     }
 }
