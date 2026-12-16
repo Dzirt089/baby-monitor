@@ -126,7 +126,7 @@
             android:layout_marginTop="24dp"
             android:background="@drawable/bg_info_card"
             android:orientation="vertical"
-            android:padding="16dp">
+            android:padding="@dimen/card_padding">
 
             <TextView
                 android:id="@+id/monitoring_battery_title"

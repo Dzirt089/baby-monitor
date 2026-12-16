@@ -22,6 +22,10 @@
   guard-тесты `StoreReadinessTests` (6/6 зелёные), AAB dry-run + signed store artifact в
   release workflow, 008 tasks/exit report, README/runbook/notices обновлены честно; ревью MERGE.
 - 2026-12-15 — Phase 3.4 финализация: TASK/CHANGELOG, контрольные проверки, push.
+- 2026-12-16 — аудит соответствия проекта планам и исправление отклонений (owner:
+  «проверь проект на соответствие… устраняй… пуш и коммить»); спека
+  `docs/superpowers/specs/2026-12-16-compliance-audit-fixes-design.md`, план
+  `docs/superpowers/plans/2026-12-16-compliance-audit-fixes.md`.
 
 **Открытые вопросы:** выбор магазина (Google Play / RuStore / только GitHub Releases), контактный email/сайт, публичность репозитория, `REQUEST_INSTALL_PACKAGES`/side-load автообновление vs Play-политика, Play App Signing и смена сертификата, SIPSorcery Additional Use Restriction, device-матрица 007 — всё owner-gated.
 
@@ -85,6 +89,29 @@
 - **Чем проверено:** `StoreReadinessTests` 6/6; `dotnet build BabyMonitor.slnx -c Release` — 0/0;
   `dotnet test --no-build -c Release` — 795/795 (Domain 48, Architecture 110, Infrastructure 232,
   Application 405); `rg` по битой кодировке пуст; `git diff --check` чист. Ниже вставлен вывод команд.
+
+```text
+$ dotnet test tests\BabyMonitor.Architecture.Tests\BabyMonitor.Architecture.Tests.csproj --filter "FullyQualifiedName~StoreReadinessTests" -v:q
+Пройден!   : не пройдено     0, пройдено     6, пропущено     0, всего     6 - BabyMonitor.Architecture.Tests.dll (net10.0)
+
+$ dotnet build BabyMonitor.slnx -c Release -v:q
+Сборка успешно завершена.
+    Предупреждений: 0
+    Ошибок: 0
+
+$ dotnet test BabyMonitor.slnx --no-build -c Release -v:q
+Пройден!   : не пройдено     0, пройдено    48, пропущено     0, всего    48 - BabyMonitor.Domain.Tests.dll (net10.0)
+Пройден!   : не пройдено     0, пройдено   110, пропущено     0, всего   110 - BabyMonitor.Architecture.Tests.dll (net10.0)
+Пройден!   : не пройдено     0, пройдено   232, пропущено     0, всего   232 - BabyMonitor.Infrastructure.Tests.dll (net10.0)
+Пройден!   : не пройдено     0, пройдено   405, пропущено     0, всего   405 - BabyMonitor.Application.Tests.dll (net10.0)
+TEST_EXIT=0  (итого 795/795)
+
+$ dotnet format BabyMonitor.slnx --verify-no-changes --no-restore -v:q   # свежая копия без bin/obj/.git/global.json
+FORMAT_EXIT=0
+
+$ dotnet list BabyMonitor.slnx package --vulnerable --include-transitive
+Все 9 проектов: «не содержит уязвимых пакетов для текущих источников». VULN_EXIT=0
+```
 - **Проверить на другой машине:** см. раздел «Что осталось на другой машине» ниже —
   Android/AAB publish (dry-run и signed), YAML/release workflow, GitHub Actions, реальные
   скриншоты/устройства, стор-ревью, юридическая проверка privacy/terms владельцем/юристом.

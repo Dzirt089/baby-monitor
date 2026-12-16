@@ -1,5 +1,7 @@
 ﻿# План 0.4 + P2 — усиление guard-тестов и P2-фиксы src
 
+**Статус:** выполнено (Phase 0.4/P2 реализованы и запушены; ожидаемые числа тестов 699 — историческая веха, актуальный gate — 795/795, см. CHANGELOG/TASK).
+
 ## Шаги
 1. `tests/BabyMonitor.Application.Tests/Results/UserErrorFormatterTests.cs` — добавить тесты:
    - null/пустой код в `ForUser` → только message без `:`;

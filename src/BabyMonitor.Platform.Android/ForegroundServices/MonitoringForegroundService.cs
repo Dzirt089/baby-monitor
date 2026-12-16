@@ -296,7 +296,8 @@ public sealed class MonitoringForegroundService : Service
         }
         catch (OperationCanceledException)
         {
-            // Штатная остановка сервиса/сеанса.
+            // Штатная остановка сервиса/сеанса: отмена во время старта media-сеанса не ошибка.
+            Log.Info(LogTag, "Media session start cancelled.");
         }
         catch (Exception exception)
         {
@@ -416,9 +417,10 @@ public sealed class MonitoringForegroundService : Service
         {
             cts?.Cancel();
         }
-        catch (ObjectDisposedException)
+        catch (ObjectDisposedException exception)
         {
-            // Уже отменён/освобождён — штатно.
+            // CTS уже отменён/освобождён параллельной остановкой — штатно, повторная отмена не нужна.
+            Log.Warn(LogTag, "Media cancellation source already disposed: " + exception.GetType().Name);
         }
         finally
         {
@@ -436,9 +438,10 @@ public sealed class MonitoringForegroundService : Service
         {
             await session.DisposeAsync().ConfigureAwait(false);
         }
-        catch (Exception)
+        catch (Exception exception)
         {
-            // Best effort: см. XML-doc.
+            // Best effort: см. XML-doc. Логируем только тип, без секретов/PII/аудио.
+            Log.Warn(LogTag, "Media session dispose failed: " + exception.GetType().Name);
         }
     }
 

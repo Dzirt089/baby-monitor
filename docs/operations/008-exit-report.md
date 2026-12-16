@@ -11,7 +11,8 @@
 - **Release gates**: build Release (warnings as errors), тесты, format, vuln scan, architecture
   tests, CI.
 - **Документы Phase 3**: legal (privacy, terms/disclaimer), store-досье (README, listing,
-  data-safety, assets checklist), store-release-runbook.
+  data-safety, assets checklist), store-release-runbook; в store README добавлены технические поля
+  T012 (`minSdk 24`, `targetSdk 36`, `Content rating`), в privacy/data-safety — временный кэш APK.
 - **AAB-сборка**: dry-run и подписанный store AAB в release workflow (артефакты
   `release-dry-run-aab`, `store-aab`; AAB не публикуется в GitHub Release). Сами шаги workflow
   проверяются на другой машине/CI (signing secrets и Android SDK здесь недоступны).
@@ -37,8 +38,11 @@
   использования; **проверить перед публикацией** (владелец/юрист).
 - **`REQUEST_INSTALL_PACKAGES`** и side-load автообновление могут конфликтовать с политикой
   магазина (Google Play).
-- **Play App Signing** / смена подписи: меняет сертификат и может сломать side-load
-  автообновление.
+- **Play App Signing** / смена подписи: приложение из Play подписано сертификатом магазина,
+  side-load APK из GitHub Releases — постоянным release keystore проекта; из-за разных подписей
+  side-load APK не сможет обновляться поверх установленного из Play (нужен выбор канала или
+  переустановка). На side-load APK Play App Signing не влияет; см.
+  `docs/operations/store-release-runbook.md` §5.
 - **Device-матрица 007**: OEM/soak/a11y/calls/BT/TalkBack и т. п. не пройдены — не заявлять
   выполненными.
 - **Юридическая проверка** privacy/terms владельцем/юристом до публикации.

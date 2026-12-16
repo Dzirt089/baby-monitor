@@ -1,5 +1,6 @@
 # 2026-12-14 — Phase 0.2: безопасность и поддержка (подспека)
 
+**Статус:** выполнено (Phase 0.2 реализована и запушена).
 **Родительская спека:** `docs/superpowers/specs/2026-12-14-phase0-truth-and-safety-design.md` (пункты 4, 6, 7).
 **План:** `docs/superpowers/plans/2026-12-14-phase0-0-2-safety-and-support.md`.
 

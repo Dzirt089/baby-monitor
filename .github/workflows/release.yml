@@ -195,13 +195,26 @@ jobs:
       - name: Publish unsigned dry-run AAB
         if: github.event_name == 'workflow_dispatch'
         run: |
-          # Диагностический unsigned/dry-run AAB: без production-подписи, не для публикации и не в GitHub Release.
+          set -euo pipefail
+          # Диагностический dry-run AAB: без production-подписи (может быть debug-подписан), не для публикации и не в GitHub Release.
           dotnet publish src/BabyMonitor.App/BabyMonitor.App.csproj \
             -c Release -f net10.0-android --no-restore \
             -p:AndroidPackageFormat=aab \
             -p:AndroidKeyStore=false \
             -o artifacts/dry-run-aab
-          echo "Unsigned dry-run AAB (diagnostic only; no production signing, do not publish)."
+          # Обязательно должен появиться хотя бы один *.aab — иначе не подменяем пустой artifact.
+          if ! compgen -G "artifacts/dry-run-aab/*.aab" > /dev/null; then
+            echo "::error::Dry-run AAB was not produced (expected artifacts/dry-run-aab/*.aab)"
+            exit 1
+          fi
+          # В dry-run предпочитаем unsigned *.aab: если он есть, удаляем *-Signed.aab;
+          # если остался только Signed-файл — оставляем его с предупреждением (диагностика, не релиз).
+          if compgen -G "artifacts/dry-run-aab/*.aab" | grep -qv -- '-Signed\.aab$'; then
+            rm -f artifacts/dry-run-aab/*-Signed.aab
+            echo "Dry-run AAB is unsigned diagnostic build without production signing (do not publish)."
+          else
+            echo "::warning::Dry-run AAB is debug-signed; uploading as diagnostic only (no production signing)."
+          fi
 
       - name: Upload dry-run AAB
         if: github.event_name == 'workflow_dispatch'
@@ -216,7 +229,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         run: |
           echo "Dry-run only: no production signing was used and no GitHub Release was created." >> "$GITHUB_STEP_SUMMARY"
-          echo "AAB dry-run artifact (release-dry-run-aab) is a diagnostic unsigned build without production signing and is not attached to any GitHub Release." >> "$GITHUB_STEP_SUMMARY"
+          echo "AAB dry-run artifact (release-dry-run-aab) is a diagnostic build without production signing (may be debug-signed) and is not attached to any GitHub Release." >> "$GITHUB_STEP_SUMMARY"
 
   release:
     name: Publish signed release
@@ -488,12 +501,32 @@ jobs:
             -o artifacts/store-aab
           AAB="$(ls artifacts/store-aab/*.aab)"
           test -s "$AAB"
-          jarsigner -verify "$AAB"
+          set +e
+          VERIFY_OUTPUT="$(jarsigner -verify -strict "$AAB" 2>&1)"
+          VERIFY_STATUS=$?
+          set -e
+          echo "$VERIFY_OUTPUT"
+          if [ "$VERIFY_STATUS" -ne 0 ]; then
+            echo "::error::Store AAB signature verification failed (jarsigner -verify -strict exit $VERIFY_STATUS)"
+            exit 1
+          fi
+          if ! printf '%s\n' "$VERIFY_OUTPUT" | grep -Eq '^jar verified\.$'; then
+            echo "::error::Store AAB signature verification failed (expected exact 'jar verified.')"
+            exit 1
+          fi
           if ! unzip -l "$AAB" | grep -q 'base/manifest/AndroidManifest.xml'; then
             echo "::error::Store AAB is missing base/manifest/AndroidManifest.xml"
             exit 1
           fi
-          if jarsigner -verify -verbose -certs "$AAB" | grep -F "CN=Android Debug"; then
+          set +e
+          CERT_VERIFY_OUTPUT="$(jarsigner -verify -verbose -certs "$AAB" 2>&1)"
+          CERT_VERIFY_STATUS=$?
+          set -e
+          if [ "$CERT_VERIFY_STATUS" -ne 0 ]; then
+            echo "::error::Store AAB certificate verification failed (jarsigner -verify -verbose -certs exit $CERT_VERIFY_STATUS)"
+            exit 1
+          fi
+          if printf '%s\n' "$CERT_VERIFY_OUTPUT" | grep -F "CN=Android Debug"; then
             echo "::error::Store AAB is signed with the Android debug certificate; refusing to publish"
             exit 1
           fi

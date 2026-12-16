@@ -1,8 +1,8 @@
 # Roadmap: Радионяня (Baby Monitor)
 
-**Обновлено**: 2026-11-08
-**Текущая фаза**: v0.4.7 (007 In Progress); репозиторий public по решению владельца; 009 auto-update — In Progress
-**Ранее**: v0.3.1 подтверждена на двух реальных Huawei (слышимость подтверждена владельцем, 2026-11-08); 007 device hardening — In Progress, 008 release readiness — owner-gated остатки
+**Обновлено**: 2026-12-16
+**Текущая фаза**: v0.6.0; Phase 0–3 выполнены (v0.6.0, звонки и ducking); 007 device hardening — In Progress; 008 release readiness — owner-gated остатки; 009 auto-update — In Progress
+**Ранее**: v0.3.1 подтверждена на двух реальных Huawei (слышимость подтверждена владельцем, 2026-11-08); v0.4.7 — 10 s Wi-Fi flap → auto-recovery 26 s (T053 retest PASS); видимость репозитория — по решению владельца
 
 Допустимые статусы milestone: Proposed, Ready, In Progress, Blocked, Done.
 Источники истины: этот файл (milestone status), спецификации в .specify/specs, задачи в tasks.md,
@@ -19,7 +19,7 @@ GitHub Issues/PR и CI. Отдельные PROGRESS/STATUS файлы не ве�
 | 006-parent-child-ui | Done | Экраны выбора роли, сопряжения, состояния, диагностики; MVVM | Phase 1 (merged): ADR-0006 Accepted, role selection, MonitoringActivity start/stop/status, permission bridge; Phase 2: pairing UI/QR (офлайн-обмен QR Child↔Parent), verification code, trusted devices (forget/re-pair), camera scan (ADR-0011 ZXing.Net), diagnostics screen, ViewModels, a11y/l10n; media/audio реализованы в 005; pairing UI на двух реальных Huawei (paste fallback) подтверждён, camera scan — emulator + 007 | [spec](../../.specify/specs/006-parent-child-ui/spec.md) | PR #13/#14 merged; v0.3.1 |
 | 007-device-hardening | In Progress | Устойчивость к OEM-ограничениям, audio focus/route, выключенному экрану | Huawei nova Y90+nova 13 Pro (Android 12): pairing/звук(owner)/reconnect/screen-off/Stop — PASS; v0.4.0: heartbeat + ParentLossAlarm + telemetry counters реализованы (502/502 tests), device-проверка v0.4.0 — BLOCKED (adb nova 13 Pro после reboot); осталось: calls/BT/route, 8h soak, 100 циклов, battery без зарядки, TalkBack, camera, LAN hardening, OEM-матрица | [spec](../../.specify/specs/007-device-hardening/spec.md) | planned PR; device results 2026-11-08 |
 | 009-app-auto-update | In Progress | Проверка/скачивание/установка обновлений из публичных GitHub Releases | Manifest+APK в Releases, in-app update check (кнопка/при запуске), SHA-256+signature verify, PackageInstaller, Wi-Fi-only, 24h, отключаемо; device-test | [spec](../../.specify/specs/009-app-auto-update/spec.md) | planned PR; ADR-0012 |
-| 008-release-readiness | In Progress | Release readiness и distribution | Side-load цепочка работает (v0.2.0/0.3.0/0.3.1: signed APK+SHA-256, gates); осталось: signing-chain runbook/rotation (owner), license/privacy/disclaimer, distribution decision (owner-gated), incident/rollback docs | [spec](../../.specify/specs/008-release-readiness/spec.md) | v0.2.0/v0.3.0/v0.3.1 releases |
+| 008-release-readiness | In Progress | Release readiness и distribution | Phase 3 доки/store/AAB готовы (privacy, terms/disclaimer, store-досье, store-release-runbook, AAB dry-run/signed artifacts, 008 exit report); остались owner-gated пункты: signing-chain runbook/rotation (owner), license decision (owner), distribution decision/Play/major (owner-gated), incident/rollback docs; см. docs/operations/008-exit-report.md | [spec](../../.specify/specs/008-release-readiness/spec.md) | v0.2.0/v0.3.0/v0.3.1 releases; Phase 3 (b323b78, 9fd3cf3, 9dc141f) |
 
 ## Правила статусов
 

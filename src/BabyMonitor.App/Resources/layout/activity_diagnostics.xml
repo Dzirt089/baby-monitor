@@ -19,7 +19,7 @@
             android:layout_marginTop="0dp"
             android:background="@drawable/bg_card"
             android:orientation="vertical"
-            android:padding="16dp">
+            android:padding="@dimen/card_padding">
 
             <TextView
                 android:id="@+id/diagnostics_role"
@@ -91,7 +91,7 @@
             android:layout_marginTop="16dp"
             android:background="@drawable/bg_card"
             android:orientation="vertical"
-            android:padding="16dp">
+            android:padding="@dimen/card_padding">
 
             <TextView
                 android:id="@+id/diagnostics_trusted_title"

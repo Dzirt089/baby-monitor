@@ -1,5 +1,7 @@
 # План: подпункт 1.2 «Индикатор уровня звука», Phase 1
 
+**Статус:** выполнено (подпункт 1.2 реализован; ожидаемые 720 тестов — историческая веха, актуальный gate — 795/795, см. CHANGELOG/TASK).
+
 1. `AudioLevelDetector`: `LevelPercent`, нормализация dBFS [-60..0] → [0..100], EMA attack 0.35 / release 0.06, clamp, Math.Round.
 2. `MediaSessionSnapshot`: опциональный параметр `int audioLevelPercent = 0`, валидация 0..100, свойство.
 3. `MonitoringMediaCoordinator`: поле `_audioLevelPercent` под `_sync`; запись через `UpdateAudioLevelPercent` (проверка `_disposed`/`_stopRequested`/отмены/терминального снимка, clamp 0..100), обновление после `levelDetector.Process` в Parent loop, передача в снимок, сброс в Start и финализации.

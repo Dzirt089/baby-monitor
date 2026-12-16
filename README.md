@@ -61,7 +61,12 @@ ML/детектор плача, несколько одновременных с
 - [CHANGELOG.md](CHANGELOG.md) — выпущенные пользовательские изменения.
 - [docs/legal/privacy-policy-ru.md](docs/legal/privacy-policy-ru.md) — черновик политики
   конфиденциальности (аудио не записывается/не отправляется; нет аккаунтов/аналитики/рекламы).
+- [docs/legal/terms-and-disclaimer-ru.md](docs/legal/terms-and-disclaimer-ru.md) — условия
+  использования и дисклеймер (черновик для проверки владельцем).
 - [docs/store/README.md](docs/store/README.md) — store-досье и owner-gated решения для публикации.
+- [docs/store/listing-ru.md](docs/store/listing-ru.md) — черновик листинга.
+- [docs/store/data-safety-ru.md](docs/store/data-safety-ru.md) — описание для Data Safety и FGS.
+- [docs/store/assets-checklist.md](docs/store/assets-checklist.md) — чек-лист графических ассетов.
 - [docs/operations/store-release-runbook.md](docs/operations/store-release-runbook.md) — пошаговая
   подготовка AAB (dry-run/signed artifacts) и ручная загрузка в магазин владельцем.
 

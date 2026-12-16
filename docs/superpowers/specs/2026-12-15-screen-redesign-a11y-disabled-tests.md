@@ -1,5 +1,6 @@
 # Спека: ужесточение guard-тестов Phase 1.3 (доступность и disabled-состояние кнопок)
 
+**Статус:** выполнено (guard-тесты Phase 1.3 реализованы; ожидаемые числа тестов в плане — исторические вехи, актуальный gate — 795/795, см. CHANGELOG/TASK).
 **Ветка:** `feature/gold-standard`
 **Файл тестов:** `tests/BabyMonitor.Architecture.Tests/ScreenRedesignTests.cs` (только тесты, production не менять, не коммитить).
 

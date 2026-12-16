@@ -177,3 +177,22 @@ CA1068 на приватные методы с несколькими Cancellati
 **Что теперь нельзя:** выдавать Phase 2 за разрешение менять media transport, pairing,
 пороги attention или делать крупный рефакторинг ядра без отдельной спеки/плана и
 device-прогона.
+
+---
+
+## 2026-12-16 — Актуальное число тестов (795/795) после Phase 3
+
+**Что решили:** актуальное число тестов — **795/795**: +6 `StoreReadinessTests` (Phase 3),
+Architecture — 110; Domain 48, Application 405, Infrastructure 232. Запись о 789 тестах
+(2026-12-15, Phase 2) — историческая на момент Phase 2; она не переписывается.
+
+**Почему:** добавление guard-тестов `StoreReadinessTests` увеличило общее число тестов с 789 до
+795; актуальный gate — `dotnet build BabyMonitor.slnx -c Release` 0/0 и
+`dotnet test --no-build -c Release` 795/795.
+
+**Как реализовали:** guard-тесты `StoreReadinessTests` (6) и правки аудита соответствия
+(`docs/superpowers/specs/2026-12-16-compliance-audit-fixes-design.md`,
+`docs/superpowers/plans/2026-12-16-compliance-audit-fixes.md`).
+
+**Что теперь нельзя:** ссылаться на 789 как на актуальное число тестов; переписывать историческую
+запись Phase 2.

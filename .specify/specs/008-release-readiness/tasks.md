@@ -31,7 +31,9 @@
   (FGS/microphone policy, Data Safety, privacy policy, скриншоты, подпись) по запросу**.
 - [x] T012 Чек-лист store readiness (справочно): политики microphone/FGS, target API, Data Safety,
   privacy, content rating, медицинский disclaimer; не выполнять без «да» (store/README +
-  store/listing/data-safety/assets-checklist + store-release-runbook).
+  store/listing/data-safety/assets-checklist + store-release-runbook). Подготовлен только
+  справочный чек-лист (документы store/README + listing/data-safety/assets + runbook); действия
+  в магазине и публикация не выполнялись и остаются owner-gated.
 
 ## Phase 4 — Version/incident/docs
 

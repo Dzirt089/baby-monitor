@@ -1,5 +1,6 @@
 # План Phase 0.2: безопасность и поддержка
 
+**Статус:** выполнено (Phase 0.2 реализована и запушена; ожидаемые числа тестов — исторические вехи, актуальный gate — 795/795, см. CHANGELOG/TASK).
 **Спека:** `docs/superpowers/specs/2026-12-14-phase0-0-2-safety-and-support-design.md`
 **Родительский план:** `docs/superpowers/plans/2026-12-14-phase0-truth-and-safety.md`, раздел 0.2.
 **Тест-контракт:** `tests/BabyMonitor.Application.Tests/Diagnostics/DiagnosticsReportBuilderTests.cs` (красный, не редактируется).

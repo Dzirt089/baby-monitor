@@ -60,3 +60,8 @@
 - [ ] Проверить лицензионные ограничения (включая SIPSorcery Additional Use Restriction).
 - [ ] Проверить на устройстве: сопряжение, передача звука, обновления, Stop.
 - [ ] Зафиксировать owner-gated решения (магазин, публикация, контакты, Play App Signing).
+- [ ] Сверить технические поля листинга (по merged-манифесту сборки): `minSdk 24`
+  (`SupportedOSPlatformVersion` 24), `targetSdk 36` (platform `android-36`; Android 16+ opt-in
+  `ACCESS_LOCAL_NETWORK`, Android 17 targetSdk 37+ enforced).
+- [ ] Заполнить **Content rating** (возрастной рейтинг) в магазине: заполняется владельцем;
+  приложение не направлено на детей, не является медицинским изделием.

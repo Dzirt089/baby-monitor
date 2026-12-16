@@ -20,7 +20,8 @@
 
 ## Ограничения плана GitHub (выявлены в bootstrap)
 
-На private-репозитории GitHub Free (пока репозиторий private) недоступны:
+На private-репозитории GitHub Free (на момент bootstrap; актуальная видимость репозитория —
+по решению владельца, см. [store-release-runbook](store-release-runbook.md)) недоступны:
 - branch protection / repository rulesets (ответ API: «Upgrade to GitHub Pro or make this
   repository public»);
 - required reviewers для environments («billing plan supports the required reviewers...»);

@@ -31,6 +31,7 @@ public sealed class StoreReadinessTests
         "GitHub Issues",
         "не является медицинским изделием",
         "allowBackup",
+        "кэш",
     ];
 
     private static readonly string[] DataSafetyMarkers =
@@ -44,6 +45,7 @@ public sealed class StoreReadinessTests
         "FOREGROUND_SERVICE_MEDIA_PLAYBACK",
         "REQUEST_INSTALL_PACKAGES",
         "GitHub Releases",
+        "кэш",
     ];
 
     private static readonly string[] ListingMarkers =
@@ -160,6 +162,16 @@ public sealed class StoreReadinessTests
             violations.Add($"{assetsPath}: «1024×500» / «1024x500»");
         }
 
+        const string storeReadmePath = "docs/store/README.md";
+        var storeReadme = ReadRequiredDocument(storeReadmePath);
+        foreach (var marker in new[] { "minSdk", "targetSdk", "Content rating" })
+        {
+            if (!storeReadme.Contains(marker, StringComparison.OrdinalIgnoreCase))
+            {
+                violations.Add($"{storeReadmePath}: «{marker}»");
+            }
+        }
+
         Assert.True(
             violations.Count == 0,
             "Store listing и assets checklist должны содержать обязательные поля: " +
@@ -226,6 +238,21 @@ public sealed class StoreReadinessTests
             }
         }
 
+        const string taskPath = "02-с-нуля/TASK.md";
+        var task = ReadRequiredDocument(taskPath);
+        foreach (var marker in new[]
+        {
+            "Что осталось на другой машине",
+            "docs/operations/008-exit-report.md",
+            ".specify/specs/008-release-readiness/tasks.md",
+        })
+        {
+            if (!task.Contains(marker, StringComparison.Ordinal))
+            {
+                violations.Add($"{taskPath}: «{marker}»");
+            }
+        }
+
         Assert.True(
             violations.Count == 0,
             "README и 008 не должны скрывать owner-gated статус: " +
@@ -252,6 +279,7 @@ public sealed class StoreReadinessTests
                 "AndroidPackageFormat=aab",
                 "AndroidKeyStore=false",
                 "artifacts/dry-run-aab",
+                "*-Signed.aab",
             })
             {
                 if (!dryRunBlock.Contains(marker, StringComparison.Ordinal))
@@ -280,6 +308,8 @@ public sealed class StoreReadinessTests
                 "artifacts/store-aab",
                 "jarsigner",
                 "app-release.aab.sha256",
+                "-strict",
+                "jar verified",
             })
             {
                 if (!signedBlock.Contains(marker, StringComparison.Ordinal))

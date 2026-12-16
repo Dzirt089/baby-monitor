@@ -1,5 +1,6 @@
 # План: guard-тесты Phase 1.3 — TalkBack ProgressBar и disabled-состояние кнопок
 
+**Статус:** выполнено (guard-тесты Phase 1.3 реализованы; ожидаемые числа тестов — исторические вехи, актуальный gate — 795/795, см. CHANGELOG/TASK).
 **Спека:** `docs/superpowers/specs/2026-12-15-screen-redesign-a11y-disabled-tests.md`
 **Ветка:** `feature/gold-standard`
 **Ограничение:** только тесты; production не менять; не коммитить. Правка подгоняет тесты под требуемые FAIL-условия.
