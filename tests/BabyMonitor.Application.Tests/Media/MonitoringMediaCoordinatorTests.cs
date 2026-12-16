@@ -487,6 +487,123 @@ public sealed class MonitoringMediaCoordinatorTests
     }
 
     [Fact]
+    public async Task Child_во_время_звонка_пересоздаёт_capture_не_чаще_backoff()
+    {
+        var harness = new Harness();
+        harness.Listener.TransportFactory = () => new FakeRealtimeTransportSession();
+        await using var coordinator = harness.Create(DeviceRole.Child);
+        var (_, capture) = await StartFlowingChildAsync(harness, coordinator);
+        var startCallsBefore = harness.Capture.StartCalls;
+
+        // Звонок держит микрофон: текущая сессия падает, а каждая попытка переоткрытия
+        // возвращает CaptureUnavailable (recoverable), пока звонок не закончится.
+        for (var index = 0; index < 6; index++)
+        {
+            harness.Capture.StartErrorSequence.Enqueue(
+                new Error(AudioErrorCodes.CaptureUnavailable, "Микрофон занят звонком."));
+        }
+
+        capture.ReadException = new IOException("Микрофон занят звонком.");
+        capture.PushPcm(new byte[AudioFormat.Default.Frame20MsBytes]);
+
+        await WaitForStateAsync(coordinator, MediaSessionState.Degraded);
+        await AdvanceTimeAsync(harness.Time, TimeSpan.FromSeconds(3));
+
+        // C фиксированным 500 мс было бы 7+ попыток; backoff (500/1000/2000/4000/5000)
+        // ограничивает переоткрытия в 3-секундном окне.
+        var extraCalls = harness.Capture.StartCalls - startCallsBefore;
+        Assert.True(
+            harness.Capture.StartCalls <= 4,
+            $"Ожидалось не более 4 StartCalls за 3 с, фактически {harness.Capture.StartCalls}.");
+        Assert.True(extraCalls > 0, "Переоткрытие capture должно было выполняться.");
+
+        coordinator.SnapshotChanged += (_, _) => { };
+    }
+
+    [Fact]
+    public async Task Child_после_успешного_переоткрытия_capture_следующий_отказ_ретраится_через_500_мс()
+    {
+        var harness = new Harness();
+        harness.Listener.TransportFactory = () => new FakeRealtimeTransportSession();
+        await using var coordinator = harness.Create(DeviceRole.Child);
+        var (_, capture) = await StartFlowingChildAsync(harness, coordinator);
+
+        // Первый recoverable-отказ: backoff стартует с 500 мс, retry успешен → Reset.
+        capture.ReadException = new IOException("Микрофон занят звонком.");
+        capture.PushPcm(new byte[AudioFormat.Default.Frame20MsBytes]);
+
+        await WaitForStateAsync(coordinator, MediaSessionState.Degraded);
+        await AdvanceUntilAsync(
+            harness.Time,
+            () => harness.Capture.LastSession is { } recovered && recovered != capture,
+            "capture пересоздан после первого отказа");
+        Assert.True(harness.Capture.StartCalls >= 2);
+
+        // Второе падение: так как backoff сброшен после успеха, повторный retry приходит
+        // вновь через 500 мс, а не через выросшее до 1000 мс+ значение.
+        var recovered = harness.Capture.LastSession!;
+        recovered.ReadException = new IOException("Ещё один звонок.");
+        var startCallsAfter = harness.Capture.StartCalls;
+        var failureAt = harness.Time.GetUtcNow();
+        recovered.PushPcm(new byte[AudioFormat.Default.Frame20MsBytes]);
+
+        await AdvanceUntilAsync(
+            harness.Time,
+            () => harness.Capture.StartCalls >= startCallsAfter + 1,
+            "повторный retry после восстановления");
+
+        var elapsed = harness.Time.GetUtcNow() - failureAt;
+        Assert.True(
+            elapsed >= TimeSpan.FromMilliseconds(500) && elapsed < TimeSpan.FromSeconds(1),
+            $"После успешного переоткрытия retry ожидался через ~500 мс, фактически {elapsed}.");
+    }
+
+    [Fact]
+    public async Task Parent_во_время_звонка_пересоздаёт_playback_не_чаще_backoff()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        await using var coordinator = harness.Create(DeviceRole.Parent);
+        await coordinator.StartAsync(CancellationToken.None);
+        harness.Discovery.LastSession!.AddPeer(CreatePeer());
+        await WaitForStateAsync(coordinator, MediaSessionState.Connected);
+        await WaitUntilAsync(() => harness.Playback.LastSession is not null, "playback стартовал");
+
+        // Устанавливаем media flow до звонка, чтобы транс порт считался живым.
+        transport.PushEncodedFrame(new byte[] { 1 });
+        await WaitForStateAsync(coordinator, MediaSessionState.MediaFlowing);
+        var startCallsBefore = harness.Playback.StartCalls;
+
+        for (var index = 0; index < 6; index++)
+        {
+            harness.Playback.StartErrorSequence.Enqueue(
+                new Error(AudioErrorCodes.PlaybackUnavailable, "Идёт телефонный звонок."));
+        }
+
+        harness.Playback.LastSession!.WriteException = new IOException("AudioTrack занят звонком.");
+        transport.PushEncodedFrame(new byte[] { 2 });
+        await WaitForStateAsync(coordinator, MediaSessionState.Degraded);
+
+        // Три секунды fake-времени при непрерывном потоке кадров и heartbeat (иначе watchdog
+        // сочтёт media path/control потерянным и уведёт сессию в Reconnecting).
+        for (var index = 0; index < 150; index++)
+        {
+            transport.RaiseHeartbeat();
+            transport.PushEncodedFrame(new byte[] { 3 });
+            harness.Time.Advance(TimeSpan.FromMilliseconds(20));
+            await Task.Delay(5);
+        }
+
+        var extraCalls = harness.Playback.StartCalls - startCallsBefore;
+        Assert.True(
+            harness.Playback.StartCalls <= 4,
+            $"Ожидалось не более 4 StartCalls за 3 с, фактически {harness.Playback.StartCalls}.");
+        Assert.True(extraCalls > 0, "Переоткрытие playback должно было выполняться.");
+    }
+
+    [Fact]
     public async Task Child_окончание_потока_захвата_переводит_сеанс_в_Degraded()
     {
         var harness = new Harness();
@@ -2419,6 +2536,19 @@ public sealed class MonitoringMediaCoordinatorTests
             }
 
             time.Advance(TimeSpan.FromMilliseconds(50));
+            await Task.Delay(5);
+        }
+    }
+
+    /// <summary>Продвигает fake-время на заданную длительность небольшими шагами, чтобы media-цикл успевал обрабатывать кадры/ретраи.</summary>
+    private static async Task AdvanceTimeAsync(ManualTimeProvider time, TimeSpan total)
+    {
+        var remaining = total;
+        while (remaining > TimeSpan.Zero)
+        {
+            var step = remaining < TimeSpan.FromMilliseconds(50) ? remaining : TimeSpan.FromMilliseconds(50);
+            time.Advance(step);
+            remaining -= step;
             await Task.Delay(5);
         }
     }

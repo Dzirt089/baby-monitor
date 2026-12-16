@@ -63,12 +63,6 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
     private static readonly TimeSpan PeerRetryPause = TimeSpan.FromMilliseconds(250);
     private static readonly TimeSpan PeerCandidateWaitTimeout = TimeSpan.FromMilliseconds(250);
 
-    /// <summary>
-    /// Период повторного открытия локального аудиоустройства, пока оно недоступно (телефонный
-    /// звонок занимает микрофон/динамик). Сеть и control/media transport при этом не пересоздаются.
-    /// </summary>
-    private static readonly TimeSpan AudioRecoveryRetryPeriod = TimeSpan.FromMilliseconds(500);
-
     /// <summary>Верхняя граница ожидания публикации Starting в Stop (защита от блокирующего подписчика).</summary>
     private static readonly TimeSpan StartupPublicationTimeout = TimeSpan.FromSeconds(5);
 
@@ -1168,7 +1162,13 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
         var mediaFlowing = false;
         var audioDegraded = false;
         var currentCapture = capture;
-        var nextCaptureRetryAt = _timeProvider.GetUtcNow() + AudioRecoveryRetryPeriod;
+        var captureBackoff = new AudioRecoveryBackoff();
+        var nextCaptureRetryAt = _timeProvider.GetUtcNow();
+        if (capture is null)
+        {
+            nextCaptureRetryAt += captureBackoff.NextDelay();
+        }
+
         var pendingReleases = new List<Task>();
 
         EventHandler<RealtimeTransportStateChangedEventArgs> transportHandler = (_, args) =>
@@ -1245,13 +1245,14 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
                         var now = _timeProvider.GetUtcNow();
                         if (now >= nextCaptureRetryAt)
                         {
-                            nextCaptureRetryAt = now + AudioRecoveryRetryPeriod;
+                            nextCaptureRetryAt = now + captureBackoff.NextDelay();
                             var captureRetry = await _capture.StartAsync(
                                 new AudioCaptureOptions(_codec.Format),
                                 mediaCts.Token);
                             if (captureRetry.IsSuccess)
                             {
                                 currentCapture = captureRetry.Value;
+                                captureBackoff.Reset();
                                 SetCaptureActive(true);
                                 PublishMediaFlowing();
                                 audioDegraded = false;
@@ -1286,7 +1287,7 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
                         var failedCapture = currentCapture;
                         currentCapture = null;
                         SetCaptureActive(false);
-                        nextCaptureRetryAt = _timeProvider.GetUtcNow() + AudioRecoveryRetryPeriod;
+                        nextCaptureRetryAt = _timeProvider.GetUtcNow() + captureBackoff.NextDelay();
                         pendingReleases.Add(ReleaseCaptureAsync(failedCapture));
                         continue;
                     }
@@ -1323,7 +1324,7 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
                         var failedCapture = currentCapture;
                         currentCapture = null;
                         SetCaptureActive(false);
-                        nextCaptureRetryAt = _timeProvider.GetUtcNow() + AudioRecoveryRetryPeriod;
+                        nextCaptureRetryAt = _timeProvider.GetUtcNow() + captureBackoff.NextDelay();
                         pendingReleases.Add(ReleaseCaptureAsync(failedCapture));
                         continue;
                     }
@@ -1467,6 +1468,7 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
         var audioDegraded = false;
         var attentionActive = false;
         var levelDetector = new AudioLevelDetector();
+        var playbackBackoff = new AudioRecoveryBackoff();
         var pendingReleases = new List<Task>();
 
         EventHandler<RealtimeTransportStateChangedEventArgs> transportHandler = (_, args) =>
@@ -1529,7 +1531,7 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
                         {
                             // Один переиспользуемый таймер на период восстановления: приходящие
                             // кадры не сбрасывают срок попытки и не создают новый таймер на кадр.
-                            playbackRetryDelay ??= Task.Delay(AudioRecoveryRetryPeriod, _timeProvider, mediaCts.Token);
+                            playbackRetryDelay ??= Task.Delay(playbackBackoff.NextDelay(), _timeProvider, mediaCts.Token);
                             completed = await Task.WhenAny(moveTask, failure.Task, playbackRetryDelay);
                         }
                         else
@@ -1563,6 +1565,7 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
                             if (retryResult.IsSuccess)
                             {
                                 playback = retryResult.Value;
+                                playbackBackoff.Reset();
                                 SetPlaybackActive(true);
                                 if (attentionActive)
                                 {
