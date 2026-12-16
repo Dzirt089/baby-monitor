@@ -314,3 +314,28 @@ Cry*Tests, OnnxCryClassifierTests, CryModelAssetTests.
 **Ограничение:** метрики на отложенном наборе (recall ≥ 0.85, ложные ≤ 5% окон) в окружении
 сборки не измерены — санити-проверки в модели-карте; включение по умолчанию и калибровка — за
 владельцем.
+
+---
+
+## 2026-12-16 — Конфигурируемый audio source захвата (F09)
+
+**Что решили:** ввести в Application enum `AudioCaptureProfile { VoiceCommunication = 0,
+Microphone = 1 }` и свойство `AudioCaptureOptions.Profile` (параметр конструктора `profile`,
+по умолчанию `VoiceCommunication`); невалидное значение enum отклоняется
+`ArgumentOutOfRangeException`. `Platform.Android.AndroidAudioCapture` при `StartAsync` выводит
+`AudioSource` из `options.Profile` (`VoiceCommunication` → `AudioSource.VoiceCommunication`,
+`Microphone` → `AudioSource.Mic` — имя члена в Android-биндах), сохраняя явный override
+`AudioSource? audioSourceOverride = null` в конструкторе для тестов и будущего.
+
+**Почему:** аудит F09 — VoiceCommunication включает AEC/NS/AGC на части устройств, но не был
+сравнен с Microphone/UNPROCESSED; по D12 смена audio source без device-замеров запрещена.
+Конфигурация делает профиль измеряемой настройкой без изменения поведения по умолчанию.
+
+**Как реализовали:** `src/BabyMonitor.Application/Abstractions/Audio/AudioCaptureProfile.cs`,
+`AudioCaptureOptions.cs`, `AndroidAudioCapture.cs`; тесты `AudioCaptureOptionsTests`
+(Application), запись F09 в `docs/operations/device-test-checklist-v0.3.0.md` §H.
+
+**Что теперь нельзя:** менять профиль по умолчанию (`VoiceCommunication`) без device-замеров и
+решения владельца; логировать или сохранять PCM; добавлять в Application Android-типы.
+
+**Ограничение:** device-сравнение профилей не выполнялось — замер в чеклисте, статус not run.
