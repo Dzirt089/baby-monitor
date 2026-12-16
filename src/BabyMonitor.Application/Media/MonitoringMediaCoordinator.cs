@@ -131,6 +131,7 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
     private DateTimeOffset _telemetryStartedAt;
     private int _audioLevelPercent;
     private long _lastAudioLevelPublishAtUnixMilliseconds = -1;
+    private bool _connectedThisRun;
 
     /// <summary>Создаёт координатор media-сеанса для одной роли.</summary>
     /// <param name="role">Роль локального устройства: Child или Parent.</param>
@@ -630,6 +631,8 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
     {
         var retryIndex = 0;
         var networkLossRetries = 0;
+        var established = false;
+        _connectedThisRun = false;
 
         while (true)
         {
@@ -637,10 +640,11 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
 
             // T053: пока LAN-сеть недоступна, attempt не запускаем (Child не поднимает
             // listener/advertise, Parent не тратит candidates) и НЕ расходуем MaxAttempts/backoff.
-            // Ждём восстановления сети bounded: короткий Wi-Fi flap переживается без terminal Failed.
+            // Ждём восстановления сети: для первичного запуска bounded (короткий Wi-Fi flap
+            // переживается без terminal Failed), для установленной сессии — бесконечно (D1).
             if (!await IsLanNetworkAvailableAsync(runToken))
             {
-                if (!await WaitForLanNetworkAsync(runToken, publishReconnecting: retryIndex > 0))
+                if (!await WaitForLanNetworkAsync(runToken, publishReconnecting: retryIndex > 0, waitUntilNetwork: established))
                 {
                     FailUnrecoveredNetwork(retryIndex);
                     return;
@@ -652,13 +656,24 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
 
             if (retryIndex > 0)
             {
-                await Task.Delay(_reconnectPolicy.GetDelay(retryIndex), _timeProvider, runToken);
+                var delay = established
+                    ? _reconnectPolicy.GetReconnectDelay(retryIndex)
+                    : _reconnectPolicy.GetDelay(retryIndex);
+                await Task.Delay(delay, _timeProvider, runToken);
                 Interlocked.Increment(ref _reconnectAttempts);
             }
 
             var outcome = _role is DeviceRole.Child
                 ? await RunChildAttemptAsync(runToken, retryIndex == 0)
                 : await RunParentAttemptAsync(runToken, retryIndex == 0);
+
+            // D1 (F11, F12): установленной считается сессия, в которой звук уже шёл (MediaFlowing)
+            // или попытка подключилась (PublishConnected) и потеряла сессию (SessionLost, включая
+            // first-frame watchdog). SetupFailure после Connected на первичном старте (например,
+            // capture_permission_denied) остаётся первичным fast-fail'ом по D1 и отмечен ниже.
+            established = established
+                || outcome.MediaFlowing
+                || (_connectedThisRun && outcome.Kind is AttemptKind.SessionLost);
 
             if (outcome.Kind is AttemptKind.Canceled)
             {
@@ -682,11 +697,12 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
                 if (IsNetworkLossError(outcome.Error!))
                 {
                     // Сеть пропала во время setup (wifi_unavailable/network_unavailable): это не
-                    // исчерпание политики, а сетевой флэп. Ждём восстановления сети bounded и
-                    // начинаем backoff заново, не расходуя MaxAttempts (T053).
+                    // исчерпание политики, а сетевой флэп. Ждём восстановления сети (для
+                    // установленной сессии — бесконечно, D1) и начинаем backoff заново, не
+                    // расходуя MaxAttempts (T053).
                     networkLossRetries++;
-                    if (networkLossRetries > MaxNetworkLossRetries
-                        || !await WaitForLanNetworkAsync(runToken, publishReconnecting: retryIndex > 0))
+                    if ((!established && networkLossRetries > MaxNetworkLossRetries)
+                        || !await WaitForLanNetworkAsync(runToken, publishReconnecting: retryIndex > 0, waitUntilNetwork: established))
                     {
                         FailUnrecoveredNetwork(retryIndex);
                         return;
@@ -696,14 +712,14 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
                     continue;
                 }
 
-                if (retryIndex == 0)
+                if (retryIndex == 0 && !established)
                 {
                     FailStartup(outcome.Error!);
                     return;
                 }
 
                 retryIndex++;
-                if (!_reconnectPolicy.CanAttempt(retryIndex))
+                if (!established && !_reconnectPolicy.CanAttempt(retryIndex))
                 {
                     FailReconnect(outcome.Error!);
                     return;
@@ -716,8 +732,10 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
 
             // Первичный отказ самого аудио-устройства (микрофон/динамик/буфер) — это не сетевой
             // разрыв: сообщаем typed error, не запуская reconnect-цикл. Сетевые потери (включая
-            // first-frame watchdog «звука нет») уходят в reconnect ниже.
+            // first-frame watchdog «звука нет») уходят в reconnect ниже. Для установленной сессии
+            // такой fast-fail не применяется (D1).
             if (retryIndex == 0
+                && !established
                 && !outcome.MediaFlowing
                 && outcome.Error is { } mediaError
                 && IsDeviceAudioFailure(mediaError))
@@ -732,7 +750,7 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
             PublishDegraded(outcome.Reason);
             PublishReconnecting();
             retryIndex = outcome.MediaFlowing ? 1 : retryIndex + 1;
-            if (!_reconnectPolicy.CanAttempt(retryIndex))
+            if (!established && !_reconnectPolicy.CanAttempt(retryIndex))
             {
                 FailReconnect(outcome.Error!);
                 return;
@@ -2389,7 +2407,10 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
     {
         // Момент PublishConnected — точка отсчёта ожидания первого кадра (D2): первичная
         // попытка ждёт MediaTimeout, reconnect-попытка — ReconnectFirstFrameTimeout.
+        // Флаг фиксирует, что в этом run-е сессия была установлена (D1): последующие ошибки
+        // сети/setup в reconnect не должны приводить к terminal Failed.
         var connectedAt = _timeProvider.GetUtcNow();
+        _connectedThisRun = true;
         PublishTransition(MediaSessionState.Connected, null, session =>
         {
             if (session.State is MonitoringState.Connecting)
@@ -2807,7 +2828,10 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
         return snapshot.IsSuccess && snapshot.Value.HasLanNetwork;
     }
 
-    private async Task<bool> WaitForLanNetworkAsync(CancellationToken runToken, bool publishReconnecting)
+    private async Task<bool> WaitForLanNetworkAsync(
+        CancellationToken runToken,
+        bool publishReconnecting,
+        bool waitUntilNetwork = false)
     {
         if (publishReconnecting)
         {
@@ -2817,8 +2841,10 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
             PublishReconnecting();
         }
 
+        // waitUntilNetwork (D1, F12): установленная сессия ждёт сеть бесконечно (поллинг
+        // NetworkWaitPollPeriod), не уходя в terminal Failed по NetworkWaitTimeout.
         var deadline = _timeProvider.GetUtcNow() + NetworkWaitTimeout;
-        while (_timeProvider.GetUtcNow() < deadline)
+        while (waitUntilNetwork || _timeProvider.GetUtcNow() < deadline)
         {
             await Task.Delay(NetworkWaitPollPeriod, _timeProvider, runToken);
             if (await IsLanNetworkAvailableAsync(runToken))

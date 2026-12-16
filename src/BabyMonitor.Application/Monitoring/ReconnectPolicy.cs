@@ -97,6 +97,27 @@ public sealed class ReconnectPolicy
         return TimeSpan.FromMilliseconds(Math.Max(1.0, milliseconds));
     }
 
+    /// <summary>
+    /// Вычисляет задержку переподключения без верхнего предела номера попытки: установленная
+    /// сессия ретраит бесконечно (D1), а задержка считается для <c>Math.Min(attempt, MaxAttempts)</c>
+    /// с тем же jitter и cap, что и <see cref="GetDelay"/>.
+    /// </summary>
+    /// <param name="attempt">Номер попытки, начиная с 1.</param>
+    /// <returns>Задержка с детерминированным jitter, не превышающая MaxDelay.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">attempt меньше 1.</exception>
+    public TimeSpan GetReconnectDelay(int attempt)
+    {
+        if (attempt < 1)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(attempt),
+                attempt,
+                "Номер попытки должен быть не меньше 1.");
+        }
+
+        return GetDelay(Math.Min(attempt, MaxAttempts));
+    }
+
     private static double DeterministicUnit(int attempt)
     {
         unchecked

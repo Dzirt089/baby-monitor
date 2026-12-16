@@ -52,6 +52,34 @@ public sealed class ReconnectPolicyTests
         Assert.Throws<ArgumentOutOfRangeException>(() => policy.GetDelay(4));
     }
 
+    [Fact]
+    public void GetReconnectDelay_не_падает_после_MaxAttempts_и_держит_кап()
+    {
+        // D1 (F11): установленная сессия ретраит бесконечно, поэтому номер попытки не ограничен
+        // MaxAttempts, но задержка считается с Math.Min(attempt, MaxAttempts) и не превышает MaxDelay.
+        var policy = new ReconnectPolicy(
+            maxAttempts: 3,
+            initialDelay: TimeSpan.FromMilliseconds(500),
+            maxDelay: TimeSpan.FromSeconds(30),
+            jitterRatio: 0.2);
+
+        var first = policy.GetReconnectDelay(1);
+        var afterMax = policy.GetReconnectDelay(100);
+
+        Assert.InRange(first.TotalMilliseconds, 400, 600);
+        Assert.Equal(policy.GetDelay(1), first);
+        Assert.True(afterMax <= policy.MaxDelay);
+        Assert.Equal(policy.GetDelay(policy.MaxAttempts), afterMax);
+    }
+
+    [Fact]
+    public void GetReconnectDelay_ноль_запрещён()
+    {
+        var policy = new ReconnectPolicy();
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => policy.GetReconnectDelay(0));
+    }
+
     [Theory]
     [InlineData(double.NaN)]
     [InlineData(double.PositiveInfinity)]

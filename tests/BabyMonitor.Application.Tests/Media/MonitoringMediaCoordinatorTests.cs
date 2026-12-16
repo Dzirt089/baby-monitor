@@ -206,26 +206,39 @@ public sealed class MonitoringMediaCoordinatorTests
     }
 
     [Fact]
-    public async Task Child_исчерпание_попыток_переподключения_даёт_Failed_по_policy()
+    public async Task Child_установленная_сессия_ретраит_бесконечно_до_Stop()
     {
+        // D1 (F11): устаревший тест «Child_исчерпание_попыток_переподключения_даёт_Failed_по_policy»
+        // закреплял отменённое спекой поведение. Установленная сессия не уходит в terminal Failed
+        // по MaxAttempts: она публикует Reconnecting/Degraded и ретраит до явного Stop.
         var harness = new Harness();
         harness.Listener.TransportFactory = () => new FakeRealtimeTransportSession();
         await using var coordinator = harness.Create(DeviceRole.Child, Harness.CreatePolicy(maxAttempts: 2));
         var (transport, _) = await StartFlowingChildAsync(harness, coordinator);
+        const int failures = 10;
 
         transport.Fail(new Error(RealtimeTransportErrorCodes.PeerUnavailable, "Peer недоступен."));
         await WaitForStateAsync(coordinator, MediaSessionState.Reconnecting);
 
-        harness.Listener.EnqueueStartFailure(new Error(RealtimeTransportErrorCodes.PeerUnavailable, "Повтор 1 не удался."));
-        await AdvanceUntilAsync(harness.Time, () => harness.Listener.StartCalls >= 2, "вторая попытка");
-        await harness.Listener.WaitForStartAsync(2);
+        for (var index = 0; index < failures; index++)
+        {
+            harness.Listener.EnqueueStartFailure(
+                new Error(RealtimeTransportErrorCodes.PeerUnavailable, "Повтор не удался #" + index));
+        }
 
-        harness.Listener.EnqueueStartFailure(new Error(RealtimeTransportErrorCodes.PeerUnavailable, "Повтор 2 не удался."));
-        await AdvanceUntilAsync(harness.Time, () => harness.Listener.StartCalls >= 3, "третья попытка");
-        var failed = await WaitForStateAsync(coordinator, MediaSessionState.Failed);
+        await AdvanceUntilAsync(
+            harness.Time,
+            () => harness.Listener.StartCalls >= failures + 1,
+            "десять последовательных отказов старта транспорта");
+        await harness.Listener.WaitForStartAsync(failures + 1);
 
-        Assert.Equal(RealtimeTransportErrorCodes.PeerUnavailable, failed.Error!.Code);
-        Assert.Equal(3, harness.Listener.StartCalls);
+        Assert.Contains(
+            coordinator.Snapshot!.State,
+            new[] { MediaSessionState.Reconnecting, MediaSessionState.Degraded });
+        Assert.NotEqual(MediaSessionState.Failed, coordinator.Snapshot.State);
+
+        var stop = await coordinator.StopAsync(CancellationToken.None);
+        Assert.Equal(MediaSessionState.Stopped, stop.Value.State);
     }
 
     [Fact]
@@ -959,8 +972,11 @@ public sealed class MonitoringMediaCoordinatorTests
     }
 
     [Fact]
-    public async Task Heartbeat_missed_транспорта_даёт_Failed_с_typed_кодом()
+    public async Task Heartbeat_missed_транспорта_установленной_сессии_ретраит_без_Failed()
     {
+        // D1 (F11): устаревший тест «Heartbeat_missed_транспорта_даёт_Failed_с_typed_кодом»
+        // закреплял отменённое спекой поведение. Потеря control heartbeat установленной сессией
+        // ведёт к Reconnecting и бесконечным ретраям до явного Stop, а не к terminal Failed.
         var harness = new Harness();
         harness.Listener.TransportFactory = () => new FakeRealtimeTransportSession();
         await using var coordinator = harness.Create(DeviceRole.Child, Harness.CreatePolicy(maxAttempts: 1));
@@ -972,10 +988,15 @@ public sealed class MonitoringMediaCoordinatorTests
         harness.Listener.EnqueueStartFailure(
             new Error(RealtimeTransportErrorCodes.HeartbeatMissed, "Повтор: pong не пришёл."));
         await AdvanceUntilAsync(harness.Time, () => harness.Listener.StartCalls >= 2, "повторная попытка");
-        var failed = await WaitForStateAsync(coordinator, MediaSessionState.Failed);
+        await harness.Listener.WaitForStartAsync(2);
+        harness.Time.Advance(TimeSpan.FromMilliseconds(200));
+        await Task.Delay(10);
 
-        Assert.Equal(RealtimeTransportErrorCodes.HeartbeatMissed, failed.Error!.Code);
-        Assert.False(failed.ParentAlarmActive);
+        Assert.NotEqual(MediaSessionState.Failed, coordinator.Snapshot!.State);
+        Assert.False(coordinator.Snapshot.ParentAlarmActive);
+
+        var stop = await coordinator.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(MediaSessionState.Stopped, stop.Value.State);
     }
 
     [Fact]
@@ -1054,8 +1075,12 @@ public sealed class MonitoringMediaCoordinatorTests
     }
 
     [Fact]
-    public async Task Terminal_Failed_Parent_поднимает_ParentAlarmActive()
+    public async Task Parent_потеря_peer_после_обрыва_держит_тревогу_без_terminal_Failed()
     {
+        // D1 (F11): устаревший тест «Terminal_Failed_Parent_поднимает_ParentAlarmActive»
+        // закреплял отменённое спекой поведение (установленная сессия уходила в Failed после
+        // исчерпания MaxAttempts). Теперь Parent остаётся в Reconnecting, а тревога активна,
+        // пока peer недоступен; terminal Failed не наступает.
         var harness = new Harness();
         var transport = new FakeRealtimeTransportSession();
         var connectCalls = 0;
@@ -1077,10 +1102,24 @@ public sealed class MonitoringMediaCoordinatorTests
             () => harness.Discovery.StartCalls >= 2 && harness.Discovery.LastSession is not null,
             "повторный discovery");
         harness.Discovery.LastSession!.AddPeer(CreatePeer());
-        var failed = await WaitForStateAsyncWithTimeAsync(harness.Time, coordinator, MediaSessionState.Failed);
 
-        Assert.Equal(RealtimeTransportErrorCodes.PeerUnavailable, failed.Error!.Code);
-        Assert.True(failed.ParentAlarmActive);
+        var deadline = DateTime.UtcNow + TestTimeout;
+        while (coordinator.Snapshot?.ParentAlarmActive != true)
+        {
+            if (DateTime.UtcNow > deadline)
+            {
+                throw new TimeoutException("Тревога Parent не поднялась при потере peer-а.");
+            }
+
+            harness.Time.Advance(TimeSpan.FromMilliseconds(500));
+            await Task.Delay(5);
+        }
+
+        Assert.True(coordinator.Snapshot!.ParentAlarmActive);
+        Assert.NotEqual(MediaSessionState.Failed, coordinator.Snapshot.State);
+
+        var stop = await coordinator.StopAsync(CancellationToken.None);
+        Assert.Equal(MediaSessionState.Stopped, stop.Value.State);
     }
 
     [Fact]
@@ -1579,8 +1618,12 @@ public sealed class MonitoringMediaCoordinatorTests
     }
 
     [Fact]
-    public async Task Повторное_подключение_ограничено_setup_timeout_и_уходит_в_Failed()
+    public async Task Повторное_подключение_после_setup_timeout_ретраит_без_terminal_Failed()
     {
+        // D1 (F11): устаревший тест «Повторное_подключение_ограничено_setup_timeout_и_уходит_в_Failed»
+        // закреплял отменённое спекой поведение. Setup timeout по-прежнему ограничивает каждую
+        // reconnect-попытку, но установленная сессия после него запускает следующий ретрай,
+        // а не terminal Failed.
         var harness = new Harness();
         var transport = new FakeRealtimeTransportSession();
         harness.Transport.ConnectHandler = _ =>
@@ -1604,23 +1647,20 @@ public sealed class MonitoringMediaCoordinatorTests
             () => harness.Discovery.StartCalls >= 2 && harness.Discovery.LastSession is not null,
             "повторный discovery");
 
-        // Повторная попытка висит в discovery без peer-а: setup timeout 3 s обязан завершить её
-        // typed signaling_timeout → исчерпание MaxAttempts → terminal Failed.
-        var deadline = DateTime.UtcNow + TestTimeout;
-        while (coordinator.Snapshot?.State != MediaSessionState.Failed)
-        {
-            if (DateTime.UtcNow > deadline)
-            {
-                throw new TimeoutException("Не дождались Failed по setup timeout переподключения.");
-            }
+        // Повторная попытка висит в discovery без peer-а: setup timeout 3 s обязан завершить её и
+        // запустить следующую попытку, не уводя установленную сессию в terminal Failed.
+        await AdvanceUntilAsync(
+            harness.Time,
+            () => harness.Discovery.StartCalls >= 3,
+            "следующая попытка после setup timeout 3 s");
 
-            harness.Time.Advance(TimeSpan.FromMilliseconds(100));
-            await Task.Delay(5);
-        }
+        Assert.NotEqual(MediaSessionState.Failed, coordinator.Snapshot!.State);
+        Assert.Contains(
+            coordinator.Snapshot.State,
+            new[] { MediaSessionState.Reconnecting, MediaSessionState.Connecting });
 
-        var failed = coordinator.Snapshot!;
-        Assert.Equal(RealtimeTransportErrorCodes.SignalingTimeout, failed.Error!.Code);
-        Assert.True(failed.ParentAlarmActive);
+        var stop = await coordinator.StopAsync(CancellationToken.None);
+        Assert.Equal(MediaSessionState.Stopped, stop.Value.State);
     }
 
     [Fact]
@@ -1726,12 +1766,20 @@ public sealed class MonitoringMediaCoordinatorTests
     }
 
     [Fact]
-    public async Task Parent_alarm_сохраняется_при_terminal_Failed_после_долгой_потери_WiFi()
+    public async Task Parent_долгая_потеря_WiFi_ждёт_сеть_и_восстанавливается()
     {
+        // D1/D2 (F11, F12): устаревший тест «Parent_alarm_сохраняется_при_terminal_Failed_после_долгой_потери_WiFi»
+        // закреплял отменённое спекой поведение. Установленная Parent-сессия при длительной потере
+        // Wi-Fi остаётся в Reconnecting (не terminal Failed), тревога активна, после возврата сети
+        // MediaFlowing восстанавливается, а тревога снимается.
         var harness = new Harness();
-        var transport = new FakeRealtimeTransportSession();
+        var transports = new List<FakeRealtimeTransportSession>();
         harness.Transport.ConnectHandler = _ =>
-            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        {
+            var session = new FakeRealtimeTransportSession();
+            transports.Add(session);
+            return Task.FromResult(Result<IRealtimeTransportSession>.Success(session));
+        };
         await using var coordinator = harness.Create(
             DeviceRole.Parent,
             policy: Harness.CreatePolicy(maxAttempts: 1));
@@ -1739,38 +1787,81 @@ public sealed class MonitoringMediaCoordinatorTests
         harness.Discovery.LastSession!.AddPeer(CreatePeer());
         await WaitForStateAsync(coordinator, MediaSessionState.Connected);
         await WaitUntilAsync(() => harness.Playback.LastSession is not null, "playback стартовал");
-        transport.RaiseHeartbeat();
-        transport.PushEncodedFrame(new byte[] { 1 });
+        transports[0].RaiseHeartbeat();
+        transports[0].PushEncodedFrame(new byte[] { 1 });
         await WaitForStateAsync(coordinator, MediaSessionState.MediaFlowing);
 
-        // T053: Wi-Fi пропал вместе с media-потоком; reconnect ждёт сеть до NetworkWaitTimeout,
-        // но дольше лимита честно уходит в terminal Failed с typed network_unavailable.
+        harness.Connectivity.GoOffline();
+        transports[0].Fail(new Error(RealtimeTransportErrorCodes.MediaFlowLost, "Media-поток потерян."));
+        await WaitForStateAsync(coordinator, MediaSessionState.Reconnecting);
+
+        // 5 минут без сети (шагами, чтобы loop успевал переоценивать сеть): ожидание сети
+        // бесконечно, terminal Failed не наступает.
+        for (var second = 0; second < 300; second++)
+        {
+            harness.Time.Advance(TimeSpan.FromSeconds(1));
+            await Task.Delay(5);
+        }
+
+        Assert.Equal(MediaSessionState.Reconnecting, coordinator.Snapshot!.State);
+
+        var alarmDeadline = DateTime.UtcNow + TestTimeout;
+        while (coordinator.Snapshot?.ParentAlarmActive != true)
+        {
+            if (DateTime.UtcNow > alarmDeadline)
+            {
+                throw new TimeoutException("Тревога Parent не поднялась после длительной потери Wi-Fi.");
+            }
+
+            harness.Time.Advance(TimeSpan.FromMilliseconds(500));
+            await Task.Delay(5);
+        }
+
+        Assert.Equal(MediaSessionState.Reconnecting, coordinator.Snapshot!.State);
+        Assert.NotEqual(MediaSessionState.Failed, coordinator.Snapshot.State);
+
+        // Сеть вернулась: новый attempt находит peer, MediaFlowing возвращается, тревога снимается.
+        harness.Connectivity.GoOnline();
+        await AdvanceUntilAsync(
+            harness.Time,
+            () => harness.Discovery.StartCalls >= 2 && harness.Discovery.LastSession is not null,
+            "attempt после восстановления Wi-Fi");
+        harness.Discovery.LastSession!.AddPeer(CreatePeer());
+        await WaitForStateAsync(coordinator, MediaSessionState.Connected);
+        await WaitUntilAsync(() => harness.Playback.Sessions.Count >= 2, "playback после reconnect");
+        var recovered = transports[^1];
+        recovered.RaiseHeartbeat();
+        recovered.PushEncodedFrame(new byte[] { 2 });
+        await WaitForStateAsync(coordinator, MediaSessionState.MediaFlowing);
+
+        Assert.False(coordinator.Snapshot!.ParentAlarmActive);
+
+        var stop = await coordinator.StopAsync(CancellationToken.None);
+        Assert.Equal(MediaSessionState.Stopped, stop.Value.State);
+    }
+
+    [Fact]
+    public async Task Stop_во_время_долгого_ожидания_сети_завершает_loop()
+    {
+        // D1 (F12): Stop из Reconnecting при офлайне завершает бесконечное ожидание сети без зависания.
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        await using var coordinator = harness.Create(DeviceRole.Parent);
+        await StartFlowingParentAsync(harness, coordinator, transport);
+
         harness.Connectivity.GoOffline();
         transport.Fail(new Error(RealtimeTransportErrorCodes.MediaFlowLost, "Media-поток потерян."));
         await WaitForStateAsync(coordinator, MediaSessionState.Reconnecting);
 
-        var deadline = DateTime.UtcNow + TestTimeout;
-        while (coordinator.Snapshot?.State != MediaSessionState.Failed)
-        {
-            if (DateTime.UtcNow > deadline)
-            {
-                throw new TimeoutException("Не дождались terminal Failed после длительной потери Wi-Fi.");
-            }
+        harness.Time.Advance(TimeSpan.FromMinutes(1));
+        await Task.Delay(20);
+        Assert.Equal(MediaSessionState.Reconnecting, coordinator.Snapshot!.State);
 
-            harness.Time.Advance(TimeSpan.FromSeconds(5));
-            await Task.Delay(5);
-        }
-
-        var failed = coordinator.Snapshot!;
-        Assert.Equal(RealtimeTransportErrorCodes.NetworkUnavailable, failed.Error!.Code);
-        Assert.True(failed.ParentAlarmActive);
-        Assert.True(coordinator.Snapshot!.ParentAlarmActive);
-
-        // FGS при terminal Failed обязан сохранить тревогу: terminal snapshot тоже с флагом.
-        var stop = await coordinator.StopAsync(CancellationToken.None);
-        Assert.True(stop.IsSuccess);
-        Assert.Equal(MediaSessionState.Failed, stop.Value.State);
-        Assert.True(stop.Value.ParentAlarmActive);
+        var stop = await coordinator.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(MediaSessionState.Stopped, stop.Value.State);
+        Assert.Equal(MediaSessionState.Stopped, coordinator.Snapshot!.State);
     }
 
     [Fact]
