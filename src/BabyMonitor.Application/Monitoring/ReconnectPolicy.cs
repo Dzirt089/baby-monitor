@@ -13,13 +13,17 @@ public sealed class ReconnectPolicy
     /// <param name="maxDelay">Верхний предел задержки (final cap после jitter).</param>
     /// <param name="factor">Множитель exponential backoff, 1..4.</param>
     /// <param name="jitterRatio">Доля jitter, 0..1 (детерминированная).</param>
+    /// <param name="jitterSeed">Начальное значение для детерминированного jitter (F14). При 0
+    /// последовательность совпадает с прежним поведением; разные seed дают разные задержки,
+    /// чтобы Parent и Child не ретраили синхронно.</param>
     /// <exception cref="ArgumentOutOfRangeException">Некорректные/нечисловые параметры.</exception>
     public ReconnectPolicy(
         int maxAttempts = 5,
         TimeSpan? initialDelay = null,
         TimeSpan? maxDelay = null,
         double factor = 2.0,
-        double jitterRatio = 0.2)
+        double jitterRatio = 0.2,
+        int jitterSeed = 0)
     {
         if (maxAttempts is < 1 or > 100)
         {
@@ -53,6 +57,7 @@ public sealed class ReconnectPolicy
         MaxDelay = max;
         Factor = factor;
         JitterRatio = jitterRatio;
+        JitterSeed = jitterSeed;
     }
 
     /// <summary>Максимум попыток.</summary>
@@ -69,6 +74,9 @@ public sealed class ReconnectPolicy
 
     /// <summary>Доля jitter.</summary>
     public double JitterRatio { get; }
+
+    /// <summary>Начальное значение детерминированного jitter (F14); при 0 — прежнее поведение.</summary>
+    public int JitterSeed { get; }
 
     /// <summary>Можно ли выполнять попытку с указанным номером.</summary>
     /// <param name="attempt">Номер попытки (1-based).</param>
@@ -118,11 +126,16 @@ public sealed class ReconnectPolicy
         return GetDelay(Math.Min(attempt, MaxAttempts));
     }
 
-    private static double DeterministicUnit(int attempt)
+    /// <summary>
+    /// Детерминированная единица (0..1) для jitter: смешивает номер попытки с per-instance seed,
+    /// чтобы разные политики (Parent/Child) не давали синхронные последовательности (F14).
+    /// При <see cref="JitterSeed"/> равном 0 результат совпадает с прежним поведением.
+    /// </summary>
+    private double DeterministicUnit(int attempt)
     {
         unchecked
         {
-            var hash = (uint)(attempt * 2654435761);
+            var hash = (uint)(attempt * 2654435761) ^ (uint)JitterSeed;
             hash ^= hash >> 16;
             return (hash % 10_000u) / 10_000.0;
         }

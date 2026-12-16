@@ -104,7 +104,9 @@ internal sealed class MediaSessionFactory : IMonitoringMediaSessionFactory
                 playback,
                 codec,
                 connectivity,
-                new ReconnectPolicy(),
+                // F14: per-instance jitter seed, чтобы Parent и Child не получали одинаковый
+                // backoff и не ретраили синхронно. Случайный seed на каждый media-сеанс.
+                new ReconnectPolicy(jitterSeed: Random.Shared.Next()),
                 _timeProvider,
                 peerFingerprint,
                 // Единый источник heartbeat-порога: coordinator health/watchdog должен использовать

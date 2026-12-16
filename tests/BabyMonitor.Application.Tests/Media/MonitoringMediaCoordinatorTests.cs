@@ -1865,6 +1865,110 @@ public sealed class MonitoringMediaCoordinatorTests
     }
 
     [Fact]
+    public async Task Parent_сто_циклов_обрыва_сети_восстанавливают_MediaFlowing_без_Failed_и_утечки()
+    {
+        // F38 (high): на устройстве 100-cycle reconnect деградировал после 6 успешных циклов
+        // (Child застрял в «Подключение…» >135 с) — подозрение на утечку listener/не сброшенный
+        // backoff. Регрессионный стресс-тест: 100 последовательных обрывов media-потока обязаны
+        // восстанавливать MediaFlowing, ни разу не уходить в Failed, растить счётчик ReceivedFrames
+        // и не накапливать незакрытые fake-сессии (transport/playback обязаны закрываться).
+        const int cycles = 100;
+        var harness = new Harness();
+        var transports = new List<FakeRealtimeTransportSession>();
+        var sawFailed = 0;
+        harness.Transport.ConnectHandler = _ =>
+        {
+            var session = new FakeRealtimeTransportSession();
+            transports.Add(session);
+            return Task.FromResult(Result<IRealtimeTransportSession>.Success(session));
+        };
+        await using var coordinator = harness.Create(
+            DeviceRole.Parent,
+            policy: Harness.CreatePolicy(maxAttempts: 2));
+        coordinator.SnapshotChanged += (_, snapshot) =>
+        {
+            if (snapshot.State == MediaSessionState.Failed)
+            {
+                Interlocked.Increment(ref sawFailed);
+            }
+        };
+
+        // Первый цикл: первичный старт до MediaFlowing.
+        await coordinator.StartAsync(CancellationToken.None);
+        harness.Discovery.LastSession!.AddPeer(CreatePeer());
+        await WaitForStateAsync(coordinator, MediaSessionState.Connected);
+        await WaitUntilAsync(() => harness.Playback.LastSession is not null, "playback стартовал");
+        transports[0].RaiseHeartbeat();
+        transports[0].PushEncodedFrame(new byte[] { 1 });
+        await WaitForStateAsync(coordinator, MediaSessionState.MediaFlowing);
+        var previousFrames = coordinator.Snapshot!.Telemetry!.ReceivedFrames;
+        Assert.True(previousFrames >= 1, "первый цикл должен принять кадр");
+
+        for (var cycle = 1; cycle < cycles; cycle++)
+        {
+            var discoveryCallsBefore = harness.Discovery.StartCalls;
+            var playbackSessionsBefore = harness.Playback.Sessions.Count;
+
+            // Обрыв media-потока: сессия уходит в Reconnecting, но не в Failed.
+            transports[^1].Fail(new Error(
+                RealtimeTransportErrorCodes.MediaFlowLost,
+                "Media-поток потерян (цикл " + cycle + ")."));
+            await WaitForStateAsync(coordinator, MediaSessionState.Reconnecting);
+
+            // Сброс backoff/задержка: ждём перезапуск discovery, затем новый peer.
+            await AdvanceUntilAsync(
+                harness.Time,
+                () => harness.Discovery.StartCalls > discoveryCallsBefore
+                    && harness.Discovery.LastSession is not null,
+                "повторный discovery (цикл " + cycle + ")");
+            harness.Discovery.LastSession!.AddPeer(CreatePeer());
+            await WaitForStateAsync(coordinator, MediaSessionState.Connected);
+
+            await WaitUntilAsync(
+                () => harness.Playback.Sessions.Count > playbackSessionsBefore,
+                "новый playback (цикл " + cycle + ")");
+
+            var recovered = transports[^1];
+            recovered.RaiseHeartbeat();
+            recovered.PushEncodedFrame(new byte[] { (byte)cycle });
+            await WaitForStateAsync(coordinator, MediaSessionState.MediaFlowing);
+
+            Assert.Equal(MediaSessionState.MediaFlowing, coordinator.Snapshot!.State);
+            var received = coordinator.Snapshot.Telemetry!.ReceivedFrames;
+            Assert.True(
+                received > previousFrames,
+                "цикл " + cycle + ": ReceivedFrames должен расти (" + previousFrames + " -> " + received + ")");
+            previousFrames = received;
+        }
+
+        Assert.Equal(0, Volatile.Read(ref sawFailed));
+
+        // Каждый цикл обязан был переподключаться заново: первичный старт + 100 reconnects.
+        Assert.True(
+            transports.Count >= cycles,
+            "ожидали не менее " + cycles + " transport-сессий (100 циклов reconnect), было " + transports.Count);
+        Assert.True(
+            harness.Discovery.Sessions.Count >= cycles,
+            "ожидали перезапуск discovery в каждом цикле, было " + harness.Discovery.Sessions.Count);
+
+        // Ограничиваем время последнего цикла бэкдогом: весь прогон должен укладываться в лимит
+        // реального времени (виртуальное время здесь детерминировано; реальный лимит защищает от зависаний).
+        var stop = await coordinator.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(15));
+        Assert.Equal(MediaSessionState.Stopped, stop.Value.State);
+
+        // Утечка fake-сессий: все созданные transport-сессии и playback-сессии обязаны быть
+        // закрыты/высвобождены (итерации не накапливают живые ресурсы).
+        Assert.NotEmpty(transports);
+        Assert.All(transports, session =>
+        {
+            Assert.True(session.CloseCalls >= 1, "transport-сессия не закрыта");
+            Assert.True(session.DisposeCalls >= 1, "transport-сессия не высвобождена");
+        });
+        Assert.True(harness.Playback.Sessions.Count >= cycles, "на каждый цикл — свой playback");
+        Assert.All(harness.Playback.Sessions, session => Assert.True(session.DisposeCalls >= 1));
+    }
+
+    [Fact]
     public async Task Child_повторяет_accept_после_peer_level_отказа()
     {
         var harness = new Harness();

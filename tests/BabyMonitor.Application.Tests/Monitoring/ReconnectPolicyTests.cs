@@ -103,6 +103,32 @@ public sealed class ReconnectPolicyTests
     }
 
     [Fact]
+    public void Jitter_с_разными_seed_различается_а_с_одним_детерминирован()
+    {
+        // F14 (low): jitter был привязан только к номеру попытки, поэтому Parent и Child получали
+        // одинаковый backoff и синхронно ретраили. Per-instance seed смешивает задержку с identity
+        // экземпляра: два экземпляра с разным seed дают разные последовательности, с одинаковым —
+        // побитово одинаковые (детерминизм для тестов и воспроизводимого backoff).
+        const int attempts = 5;
+        var sequenceA = new TimeSpan[attempts];
+        var sequenceB = new TimeSpan[attempts];
+        var sequenceA2 = new TimeSpan[attempts];
+        var a = new ReconnectPolicy(maxAttempts: attempts, jitterRatio: 0.5, jitterSeed: 12345);
+        var b = new ReconnectPolicy(maxAttempts: attempts, jitterRatio: 0.5, jitterSeed: 67890);
+        var a2 = new ReconnectPolicy(maxAttempts: attempts, jitterRatio: 0.5, jitterSeed: 12345);
+
+        for (var index = 0; index < attempts; index++)
+        {
+            sequenceA[index] = a.GetDelay(index + 1);
+            sequenceB[index] = b.GetDelay(index + 1);
+            sequenceA2[index] = a2.GetDelay(index + 1);
+        }
+
+        Assert.NotEqual(sequenceA, sequenceB);
+        Assert.Equal(sequenceA, sequenceA2);
+    }
+
+    [Fact]
     public void Нулевой_jitter_даёт_точный_backoff()
     {
         var policy = new ReconnectPolicy(initialDelay: TimeSpan.FromMilliseconds(100), factor: 2, jitterRatio: 0);
