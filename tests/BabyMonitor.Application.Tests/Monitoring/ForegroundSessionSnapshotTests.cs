@@ -66,4 +66,29 @@ public sealed class ForegroundSessionSnapshotTests
 
         Assert.True(snapshot.IsTerminal);
     }
+
+    [Fact]
+    public void ParentAlarmAcknowledged_по_умолчанию_false_и_сохраняется()
+    {
+        var defaultSnapshot = new ForegroundSessionSnapshot(DeviceRole.Parent, MonitoringForegroundState.Running);
+        var acknowledged = new ForegroundSessionSnapshot(
+            DeviceRole.Parent,
+            MonitoringForegroundState.Running,
+            parentAlarmAcknowledged: true);
+
+        Assert.False(defaultSnapshot.ParentAlarmAcknowledged);
+        Assert.True(acknowledged.ParentAlarmAcknowledged);
+    }
+
+    [Fact]
+    public void ParentAlarmAcknowledged_для_Child_запрещён()
+    {
+        var exception = Assert.Throws<ArgumentException>(
+            () => new ForegroundSessionSnapshot(
+                DeviceRole.Child,
+                MonitoringForegroundState.Running,
+                parentAlarmAcknowledged: true));
+
+        Assert.Equal("parentAlarmAcknowledged", exception.ParamName);
+    }
 }

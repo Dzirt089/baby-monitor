@@ -23,6 +23,8 @@
   <!-- 009 auto-update: установка подписанного APK из GitHub Releases через PackageInstaller.
        Silent/background install запрещён: пользователь подтверждает установку в системном диалоге. -->
   <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+  <!-- 2026-12-16: вибрация high-importance канала тревоги Parent. -->
+  <uses-permission android:name="android.permission.VIBRATE" />
 
   <!-- Pairing UI работает и без камеры (paste-fallback); camera hardware не обязателен. -->
   <uses-feature android:name="android.hardware.camera.any" android:required="false" />

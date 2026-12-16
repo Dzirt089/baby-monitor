@@ -98,7 +98,11 @@ internal sealed class MediaSessionFactory : IMonitoringMediaSessionFactory
             peerFingerprint,
             // Единый источник heartbeat-порога: coordinator health/watchdog должен использовать
             // то же значение, что и transport (иначе алерты/детект срабатывают раньше времени).
-            heartbeatTimeout: transportOptions.HeartbeatTimeout);
+            heartbeatTimeout: transportOptions.HeartbeatTimeout,
+            cleanupFailureObserver: exception =>
+                global::Android.Util.Log.Warn(
+                    "BabyMonitor.Media",
+                    "Media cleanup failed: " + exception.GetType().Name));
 
         return Result<MonitoringMediaSession>.Success(new MonitoringMediaSession(coordinator, codec, connectivity));
     }

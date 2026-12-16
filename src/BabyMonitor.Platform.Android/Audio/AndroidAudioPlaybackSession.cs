@@ -35,6 +35,8 @@ namespace BabyMonitor.Platform.Android.Audio;
 internal sealed class AndroidAudioPlaybackSession : IAudioPlaybackSession
 {
     private const string LogTag = "BabyMonitor.Audio";
+    private const float DuckVolume = 0.2f;
+    private const long FocusRetryIntervalMilliseconds = 1000;
 
     private static readonly TimeSpan StopTimeout = TimeSpan.FromSeconds(5);
 
@@ -54,7 +56,12 @@ internal sealed class AndroidAudioPlaybackSession : IAudioPlaybackSession
     private Error? _terminalFault;
     private int _focusLost;
     private int _callPaused;
+    private int _attentionDesired;
     private int _attentionActive;
+    private int _duckActive;
+    private int _duckApplied;
+    private int _outputPaused;
+    private long _lastFocusRequestAttemptAt;
     private int _stopped;
     private int _disposed;
 
@@ -205,37 +212,58 @@ internal sealed class AndroidAudioPlaybackSession : IAudioPlaybackSession
 
         if (!active)
         {
-            if (Interlocked.Exchange(ref _attentionActive, 0) == 0)
+            Interlocked.Exchange(ref _attentionDesired, 0);
+            Interlocked.Exchange(ref _duckActive, 0);
+            var wasActive = Interlocked.Exchange(ref _attentionActive, 0) == 1;
+            if (wasActive || _focusRequest is not null)
             {
-                return;
+                // Возвращаем плеерам нормальную громкость; собственный вывод продолжаем играть.
+                AbandonAudioFocus();
             }
 
-            // Возвращаем плеерам нормальную громкость; собственный вывод продолжаем играть.
-            AbandonAudioFocus();
+            Interlocked.Exchange(ref _focusLost, 0);
+            ApplyOutputVolume(1f);
+            ResumeIfPossible();
             return;
         }
 
-        if (Interlocked.Exchange(ref _attentionActive, 1) == 1)
+        Interlocked.Exchange(ref _attentionDesired, 1);
+        TryAcquireAttentionFocus(force: true);
+    }
+
+    /// <summary>
+    /// Запрашивает transient-may-duck focus, если attention желаем и ещё не активен. Повторные
+    /// попытки ограничены <see cref="FocusRetryIntervalMilliseconds"/>, чтобы не спамить систему
+    /// при занятом звонком/другим приложением focus.
+    /// </summary>
+    private void TryAcquireAttentionFocus(bool force)
+    {
+        if (Volatile.Read(ref _stopped) == 1
+            || Volatile.Read(ref _disposed) == 1
+            || Volatile.Read(ref _attentionDesired) == 0
+            || Volatile.Read(ref _attentionActive) == 1
+            || IsInCall())
         {
             return;
         }
 
-        if (IsInCall())
+        var now = Environment.TickCount64;
+        var lastAttempt = Volatile.Read(ref _lastFocusRequestAttemptAt);
+        if (!force && lastAttempt != 0 && now - lastAttempt < FocusRetryIntervalMilliseconds)
         {
-            // Звонок важнее ducking: не конкурируем за focus. Следующий громкий звук после
-            // звонка снова запросит внимание.
-            Interlocked.Exchange(ref _attentionActive, 0);
             return;
         }
 
+        Interlocked.Exchange(ref _lastFocusRequestAttemptAt, now);
         var error = RequestAttentionAudioFocus();
         if (error is not null)
         {
-            Interlocked.Exchange(ref _attentionActive, 0);
             Log.Warn(LogTag, "Attention audio focus was not granted: " + error.Code);
             return;
         }
 
+        Interlocked.Exchange(ref _attentionActive, 1);
+        Interlocked.Exchange(ref _focusLost, 0);
         ResumeIfPossible();
     }
 
@@ -300,7 +328,9 @@ internal sealed class AndroidAudioPlaybackSession : IAudioPlaybackSession
         }
 
         _buffer.Complete();
+        Interlocked.Exchange(ref _attentionDesired, 0);
         Interlocked.Exchange(ref _attentionActive, 0);
+        Interlocked.Exchange(ref _duckActive, 0);
         ReleaseTrack();
         AbandonAudioFocus();
         _focusListener.Dispose();
@@ -325,10 +355,16 @@ internal sealed class AndroidAudioPlaybackSession : IAudioPlaybackSession
                     // Звонок может начаться в любой момент: AudioManager.Mode не требует
                     // отдельного permission и не зависит от audio focus.
                     RefreshCallState();
+                    if (Volatile.Read(ref _attentionDesired) == 1)
+                    {
+                        TryAcquireAttentionFocus(force: false);
+                    }
+
                     if (Volatile.Read(ref _focusLost) == 1 || Volatile.Read(ref _callPaused) == 1)
                     {
                         // Пока focus потерян или идёт звонок, кадры отбрасываются: после regain
                         // не играем устаревшее.
+                        PauseOutputOnce();
                         continue;
                     }
 
@@ -338,6 +374,8 @@ internal sealed class AndroidAudioPlaybackSession : IAudioPlaybackSession
                         break;
                     }
 
+                    ResumeOutputOnce();
+                    ApplyDuckVolumeIfChanged();
                     WriteFrame(track, lease.Value);
                 }
                 finally
@@ -444,7 +482,7 @@ internal sealed class AndroidAudioPlaybackSession : IAudioPlaybackSession
             var requestBuilder = new AudioFocusRequestClass.Builder(AudioFocus.GainTransientMayDuck);
             requestBuilder.SetAudioAttributes(_audioAttributes);
             requestBuilder.SetOnAudioFocusChangeListener(_focusListener);
-            requestBuilder.SetWillPauseWhenDucked(true);
+            requestBuilder.SetWillPauseWhenDucked(false);
             request = requestBuilder.Build();
         }
         catch (Exception exception)
@@ -554,8 +592,10 @@ internal sealed class AndroidAudioPlaybackSession : IAudioPlaybackSession
         {
             case AudioFocus.Loss:
             case AudioFocus.LossTransient:
-            case AudioFocus.LossTransientCanDuck:
                 OnAudioFocusLost();
+                break;
+            case AudioFocus.LossTransientCanDuck:
+                Interlocked.Exchange(ref _duckActive, 1);
                 break;
             case AudioFocus.Gain:
                 OnAudioFocusGained();
@@ -568,8 +608,9 @@ internal sealed class AndroidAudioPlaybackSession : IAudioPlaybackSession
     private void OnAudioFocusLost()
     {
         Interlocked.Exchange(ref _focusLost, 1);
+        Interlocked.Exchange(ref _attentionActive, 0);
         Log.Warn(LogTag, "Audio focus lost: output paused until focus returns.");
-        PauseOutput();
+        // Callback может прийти на main thread: только атомарные флаги, без lock/_trackGate.
     }
 
     private void OnAudioFocusGained()
@@ -580,27 +621,23 @@ internal sealed class AndroidAudioPlaybackSession : IAudioPlaybackSession
         }
 
         Interlocked.Exchange(ref _focusLost, 0);
-        ResumeIfPossible();
+        Interlocked.Exchange(ref _duckActive, 0);
+        // Возобновление и восстановление громкости выполнит writer loop (без блокировки main thread).
     }
 
     private void RefreshCallState()
     {
         if (IsInCall())
         {
-            if (Interlocked.Exchange(ref _callPaused, 1) == 0)
-            {
-                PauseOutput();
-            }
-
+            Interlocked.Exchange(ref _callPaused, 1);
             return;
         }
 
         if (Interlocked.Exchange(ref _callPaused, 0) == 1)
         {
-            // После звонка audio focus мог быть отобран без Gain-callback: снимаем лок и
-            // возобновляем собственный вывод. Focus для ducking вернёт следующий громкий звук.
+            // После звонка audio focus мог быть отобран без Gain-callback: снимаем лок;
+            // writer loop возобновит вывод и при необходимости повторит запрос attention.
             Interlocked.Exchange(ref _focusLost, 0);
-            ResumeIfPossible();
         }
     }
 
@@ -628,6 +665,53 @@ internal sealed class AndroidAudioPlaybackSession : IAudioPlaybackSession
         }
     }
 
+    private void PauseOutputOnce()
+    {
+        if (Interlocked.Exchange(ref _outputPaused, 1) == 1)
+        {
+            return;
+        }
+
+        PauseOutput();
+    }
+
+    private void ResumeOutputOnce()
+    {
+        if (Volatile.Read(ref _outputPaused) == 0)
+        {
+            return;
+        }
+
+        if (Volatile.Read(ref _stopped) == 1
+            || Volatile.Read(ref _focusLost) == 1
+            || Volatile.Read(ref _callPaused) == 1)
+        {
+            return;
+        }
+
+        lock (_trackGate)
+        {
+            var track = _track;
+            if (track is null)
+            {
+                return;
+            }
+
+            try
+            {
+                track.Play();
+                Interlocked.Exchange(ref _outputPaused, 0);
+            }
+            catch (Exception exception)
+            {
+                Log.Warn(LogTag, "AudioTrack resume failed: " + exception.GetType().Name);
+                SetTerminalFault(new Error(
+                    AudioErrorCodes.PlaybackUnavailable,
+                    "Не удалось возобновить воспроизведение после возврата аудиофокуса."));
+            }
+        }
+    }
+
     private void ResumeIfPossible()
     {
         if (Volatile.Read(ref _stopped) == 1
@@ -648,6 +732,7 @@ internal sealed class AndroidAudioPlaybackSession : IAudioPlaybackSession
             try
             {
                 track.Play();
+                Interlocked.Exchange(ref _outputPaused, 0);
             }
             catch (Exception exception)
             {
@@ -655,6 +740,38 @@ internal sealed class AndroidAudioPlaybackSession : IAudioPlaybackSession
                 SetTerminalFault(new Error(
                     AudioErrorCodes.PlaybackUnavailable,
                     "Не удалось возобновить воспроизведение после возврата аудиофокуса."));
+            }
+        }
+    }
+
+    private void ApplyDuckVolumeIfChanged()
+    {
+        var desiredDuck = Volatile.Read(ref _duckActive) == 1 ? 1 : 0;
+        if (Interlocked.Exchange(ref _duckApplied, desiredDuck) == desiredDuck)
+        {
+            return;
+        }
+
+        ApplyOutputVolume(desiredDuck == 1 ? DuckVolume : 1f);
+    }
+
+    private void ApplyOutputVolume(float volume)
+    {
+        lock (_trackGate)
+        {
+            var track = _track;
+            if (track is null)
+            {
+                return;
+            }
+
+            try
+            {
+                track.SetVolume(volume);
+            }
+            catch (Exception exception)
+            {
+                Log.Warn(LogTag, "AudioTrack volume change failed: " + exception.GetType().Name);
             }
         }
     }

@@ -710,6 +710,9 @@ internal sealed class FakeAudioCaptureSession : IAudioCaptureSession
 
     public int DisposeCalls { get; private set; }
 
+    /// <summary>Исключение, возникающее при StopAsync (проверка наблюдателя очистки).</summary>
+    public Exception? StopException { get; set; }
+
     public void PushPcm(params byte[][] frames)
     {
         foreach (var frame in frames)
@@ -751,6 +754,11 @@ internal sealed class FakeAudioCaptureSession : IAudioCaptureSession
     {
         StopCalls++;
         _frames.Writer.TryComplete();
+        if (StopException is { } failure)
+        {
+            throw failure;
+        }
+
         return Task.CompletedTask;
     }
 

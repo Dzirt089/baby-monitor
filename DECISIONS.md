@@ -196,3 +196,32 @@ Architecture — 110; Domain 48, Application 405, Infrastructure 232. Запис
 
 **Что теперь нельзя:** ссылаться на 789 как на актуальное число тестов; переписывать историческую
 запись Phase 2.
+---
+
+## 2026-12-16 — исправление находок ревью (feature/gold-standard)
+
+**Что решили:** целевая ветка исправлений — eature/gold-standard (содержит ix/call-ducking
+как предка 49477b2); hotfix для v0.6.x при отдельном требовании владельца — cherry-pick.
+Восстанавливаем QuietThresholdDb (−38 dBFS) и гистерезис детектора поверх текущего
+LevelPercent; AudioLevelOptions отвергает NaN/±Infinity/порог > 0 (ранее зафиксированный
+контракт −Infinity признан ошибочным). Для вибрации тревоги Parent добавляем
+ndroid.permission.VIBRATE в манифест и expected-список guard-теста (осознанное расширение).
+Строки UI/уведомлений по возможности передаём из ресурсов App; платформенное ограничение
+Platform.Android (доступ к ресурсам App) фиксируем явно, если не решается без протаскивания
+Android-контекста в Application. Ошибки best-effort очистки координатора наблюдаем через
+необязательный cleanupFailureObserver без изменения исхода сессии.
+
+**Почему:** исправляем блокеры восстановления playback/фокуса и watchdog-контракты, найденные
+ревью; ошибочный контракт −Infinity и отсутствие порога выхода противоречат спеке §2.2;
+вибрация канала тревоги без VIBRATE не работает.
+
+**Как реализовали:** см. docs/superpowers/specs/2026-12-16-review-fixes-design.md и
+docs/superpowers/plans/2026-12-16-review-fixes.md.
+
+**Что теперь нельзя:** молча менять пороги attention/контракты тестов без записи в DECISIONS;
+добавлять permissions без обновления guard-теста и обоснования.
+**Дополнение 2026-12-16 (реализация):** строки уведомлений/тревоги MonitoringForegroundService
+остаются константами в Platform.Android — у сервиса нет доступа к Resources/values/strings.xml
+проекта App без протаскивания Android-контекста/ресурсов в Application; платформенное ограничение
+зафиксировано здесь, пользовательские строки App/Activity — в strings.xml. Все тесты после
+исправлений: 810/810 (Domain 48, Architecture 110, Infrastructure 232, Application 420).

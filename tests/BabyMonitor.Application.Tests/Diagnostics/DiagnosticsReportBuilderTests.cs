@@ -46,7 +46,7 @@ public sealed class DiagnosticsReportBuilderTests
 
         Assert.Contains("Радионяня — диагностика", report);
         Assert.Contains("Версия: 0.3.0", report);
-        Assert.Contains("Роль: Child", report);
+        Assert.Contains("Роль: Ребёнок", report);
         Assert.Contains("Foreground: Running", report);
         Assert.Contains("Доверенных устройств: 2", report);
     }
@@ -60,7 +60,7 @@ public sealed class DiagnosticsReportBuilderTests
             trustedDeviceCount: 0,
             appVersion: "0.3.0");
 
-        Assert.Contains("Роль: Parent", report);
+        Assert.Contains("Роль: Родитель", report);
         Assert.Contains("Foreground: нет", report);
         Assert.Contains("Media: нет", report);
         Assert.Contains("Ошибка: нет", report);

@@ -8,7 +8,7 @@ namespace BabyMonitor.Architecture.Tests;
 /// Phase 2.2 «Код-гигиена без изменения поведения»: ошибки инициализации и команд Monitoring
 /// логируются безопасно; MainActivity не оборачивает уже асинхронную проверку обновлений
 /// в Task.Run; InitializeAsync в Pairing/Diagnostics — async Task с владельцем, а не async void;
-/// мёртвые строки уведомлений и удалённая настройка QuietThresholdDb отсутствуют.
+/// мёртвые строки уведомлений отсутствуют; настройка QuietThresholdDb возвращена для гистерезиса.
 /// </summary>
 public sealed class MobileCodeQualityTests
 {
@@ -130,29 +130,14 @@ public sealed class MobileCodeQualityTests
     }
 
     [Fact]
-    public void QuietThresholdDb_удалён_из_настроек_и_доков()
+    public void QuietThresholdDb_присутствует_в_настройках_и_доке_детектора()
     {
-        var violations = new List<string>();
+        var options = ReadSource("src/BabyMonitor.Application/Media/AudioLevelOptions.cs");
+        var detector = ReadSource("src/BabyMonitor.Application/Media/AudioLevelDetector.cs");
 
-        foreach (var path in new[]
-        {
-            "src/BabyMonitor.Application/Media/AudioLevelOptions.cs",
-            "src/BabyMonitor.Application/Media/AudioLevelDetector.cs",
-        })
-        {
-            var source = ReadSource(path);
-            if (source.Contains("QuietThresholdDb", StringComparison.Ordinal))
-            {
-                violations.Add($"{path}: осталось упоминание QuietThresholdDb");
-            }
-        }
-
-        Assert.True(
-            violations.Count == 0,
-            "QuietThresholdDb должен быть удалён из настроек и XML-доков: " +
-            ArchitectureTestSupport.FormatList(violations));
+        Assert.Contains("QuietThresholdDb", options, StringComparison.Ordinal);
+        Assert.Contains("QuietThresholdDb", detector, StringComparison.Ordinal);
     }
-
     private static string ReadAppSource(string fileName) =>
         ReadSource("src/BabyMonitor.App/" + fileName);
 

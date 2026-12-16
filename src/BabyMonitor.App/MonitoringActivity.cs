@@ -148,6 +148,11 @@ public sealed class MonitoringActivity : PermissionActivity
                 await _model.InitializeAsync(_lifetime.Token);
             }
         }
+        catch (System.OperationCanceledException exception)
+        {
+            // Отмена при уходе с экрана — штатное завершение, не ошибка UI-потока.
+            Log.Warn(nameof(MonitoringActivity), "Monitoring operation canceled: " + exception.GetType().Name);
+        }
         catch (Exception exception) when (exception is not System.OperationCanceledException)
         {
             Log.Warn(nameof(MonitoringActivity), "Monitoring operation failed: " + exception.GetType().Name);
@@ -169,6 +174,11 @@ public sealed class MonitoringActivity : PermissionActivity
         try
         {
             await action(_model);
+        }
+        catch (System.OperationCanceledException exception)
+        {
+            // Отмена Start/Stop при уходе с экрана — штатное завершение.
+            Log.Warn(nameof(MonitoringActivity), "Monitoring operation canceled: " + exception.GetType().Name);
         }
         catch (Exception exception) when (exception is not System.OperationCanceledException)
         {
@@ -277,7 +287,7 @@ public sealed class MonitoringActivity : PermissionActivity
         var media = snapshot?.Media;
         if (_status is not null)
         {
-            var statusText = media is { ParentAlarmActive: true }
+            var statusText = media is { ParentAlarmActive: true } && snapshot?.ParentAlarmAcknowledged != true
                 ? GetString(Resource.String.monitoring_state_parent_alarm)
                 : media is null
                 ? GetString(MapForegroundState(state))

@@ -49,7 +49,7 @@ public static class DiagnosticsReportBuilder
         var lines = new StringBuilder();
         lines.AppendLine(Header);
         lines.AppendLine("Версия: " + appVersion.Trim());
-        lines.AppendLine("Роль: " + role.ToString());
+        lines.AppendLine("Роль: " + FormatRole(role));
         lines.AppendLine("Foreground: " + (foreground is null ? Absent : foreground.State.ToString()));
         lines.AppendLine("Media: " + (media is null ? Absent : media.State.ToString()));
         lines.AppendLine("Доверенных устройств: " + trustedDeviceCount.ToString(CultureInfo.InvariantCulture));
@@ -107,4 +107,6 @@ public static class DiagnosticsReportBuilder
     }
 
     private static string FormatActive(bool active) => active ? "да" : "нет";
+
+    private static string FormatRole(DeviceRole role) => role is DeviceRole.Child ? "Ребёнок" : "Родитель";
 }

@@ -95,6 +95,50 @@ public sealed class AudioLevelDetectorTests
     }
 
     [Fact]
+    public void Промежуточный_уровень_между_порогами_удерживает_attention_по_гистерезису()
+    {
+        var options = new AudioLevelOptions(holdFrames: 5);
+        var detector = new AudioLevelDetector(options);
+
+        for (var index = 0; index < AudioLevelOptions.DefaultAttackFrames; index++)
+        {
+            detector.Process(CreatePcm(2000));
+        }
+
+        Assert.True(detector.IsAttentionActive);
+
+        // 700/32768 ≈ −33.4 dBFS: ниже порога входа −30, но выше порога выхода −38.
+        for (var index = 0; index < 20; index++)
+        {
+            Assert.True(
+                detector.Process(CreatePcm(700)),
+                $"Промежуточный кадр {index} не должен снимать attention.");
+        }
+
+        for (var index = 0; index < options.HoldFrames - 1; index++)
+        {
+            Assert.True(detector.Process(CreatePcm(0)));
+        }
+
+        Assert.False(detector.Process(CreatePcm(0)));
+        Assert.False(detector.IsAttentionActive);
+    }
+
+    [Fact]
+    public void Промежуточный_уровень_после_тишины_не_включает_attention()
+    {
+        var options = new AudioLevelOptions(holdFrames: 5);
+        var detector = new AudioLevelDetector(options);
+
+        for (var index = 0; index < 20; index++)
+        {
+            Assert.False(detector.Process(CreatePcm(700)));
+        }
+
+        Assert.False(detector.IsAttentionActive);
+    }
+
+    [Fact]
     public void Громкий_звук_после_тишины_снова_включает_attention()
     {
         var options = new AudioLevelOptions(holdFrames: 5);

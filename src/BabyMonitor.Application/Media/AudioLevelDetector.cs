@@ -9,9 +9,10 @@ namespace BabyMonitor.Application.Media;
 /// <remarks>
 /// Пик амплитуды переводится в dBFS. Внимание включается, когда уровень достигает порога входа
 /// <see cref="AudioLevelOptions.LoudThresholdDb"/> <see cref="AudioLevelOptions.AttackFrames"/>
-/// кадров подряд (одиночный щелчок не считается) и удерживается
-/// <see cref="AudioLevelOptions.HoldFrames"/> кадров после последнего громкого кадра. Тихий шум
-/// удержание не продлевает: по истечении hold внимание снимается.
+/// кадров подряд (одиночный щелчок не считается), и удерживается
+/// <see cref="AudioLevelOptions.HoldFrames"/> кадров. Пока уровень не ниже порога выхода
+/// <see cref="AudioLevelOptions.QuietThresholdDb"/>, внимание не снимается (гистерезис);
+/// снимается после <see cref="AudioLevelOptions.HoldFrames"/> кадров подряд ниже порога выхода.
 /// </remarks>
 public sealed class AudioLevelDetector
 {
@@ -77,8 +78,13 @@ public sealed class AudioLevelDetector
             return false;
         }
 
-        // Тихий шум и промежуточный уровень не продлевают удержание: после hold attention
-        // снимается, чтобы музыка не оставалась приглушённой.
+        // Гистерезис: промежуточный уровень между порогами не гасит и не расходует удержание;
+        // выход из attention — только после HoldFrames подряд ниже QuietThresholdDb.
+        if (decibels >= _options.QuietThresholdDb)
+        {
+            return true;
+        }
+
         _holdFramesRemaining--;
         if (_holdFramesRemaining <= 0)
         {

@@ -59,6 +59,7 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
     private static readonly TimeSpan MediaWatchdogPeriod = TimeSpan.FromMilliseconds(500);
     private static readonly TimeSpan AlarmWatchdogPeriod = TimeSpan.FromMilliseconds(500);
     private static readonly TimeSpan LiveSnapshotRefreshPeriod = TimeSpan.FromSeconds(1);
+    private const int AudioLevelPublishIntervalMilliseconds = 100;
     private static readonly TimeSpan PeerRetryPause = TimeSpan.FromMilliseconds(250);
     private static readonly TimeSpan PeerCandidateWaitTimeout = TimeSpan.FromMilliseconds(250);
 
@@ -107,6 +108,7 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
     private readonly SessionHealthMonitor _healthMonitor;
     private readonly ParentLossAlarm _parentLossAlarm;
     private readonly string? _peerFingerprintShort;
+    private readonly Action<Exception>? _cleanupFailureObserver;
 
     private MediaSessionSnapshot? _snapshot;
     private MonitoringSession? _session;
@@ -128,6 +130,7 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
     private long _lastMediaFrameAtUnixMilliseconds = -1;
     private DateTimeOffset _telemetryStartedAt;
     private int _audioLevelPercent;
+    private long _lastAudioLevelPublishAtUnixMilliseconds = -1;
 
     /// <summary>Создаёт координатор media-сеанса для одной роли.</summary>
     /// <param name="role">Роль локального устройства: Child или Parent.</param>
@@ -163,6 +166,11 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
     /// сеанс уходил в terminal Failed. Первичная попытка (retryIndex = 0) этим таймаутом не
     /// ограничивается: пользователь может искать Child долго.
     /// </param>
+    /// <param name="cleanupFailureObserver">
+    /// Необязательный наблюдатель ошибок best-effort очистки адаптеров (Stop/Dispose/Close).
+    /// Вызывается с исключением без изменения исхода остановки; composition root передаёт
+    /// безопасный лог типа исключения. null — ошибки очистки не наблюдаются.
+    /// </param>
     /// <exception cref="ArgumentException">Роль Unknown/неизвестна или fingerprint некорректен.</exception>
     /// <exception cref="ArgumentNullException">Любой обязательный порт/политика/время равны null.</exception>
     /// <exception cref="ArgumentOutOfRangeException">Пороги heartbeat/alarm не положительны.</exception>
@@ -181,7 +189,8 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
         string? peerFingerprintSha256 = null,
         TimeSpan? heartbeatTimeout = null,
         TimeSpan? parentAlarmThreshold = null,
-        TimeSpan? reconnectAttemptTimeout = null)
+        TimeSpan? reconnectAttemptTimeout = null,
+        Action<Exception>? cleanupFailureObserver = null)
     {
         if (role is not (DeviceRole.Child or DeviceRole.Parent))
         {
@@ -232,6 +241,7 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
         _timeProvider = timeProvider;
         _healthMonitor = new SessionHealthMonitor(timeProvider, heartbeatTimeout: heartbeatTimeout);
         _parentLossAlarm = new ParentLossAlarm(timeProvider, parentAlarmThreshold);
+        _cleanupFailureObserver = cleanupFailureObserver;
         _parentLossAlarm.AlarmChanged += OnParentAlarmChanged;
         _connectivity.NetworkChanged += OnNetworkChanged;
     }
@@ -319,6 +329,7 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
                 Volatile.Write(ref _reconnectAttempts, 0);
                 Interlocked.Exchange(ref _lastMediaFrameAtUnixMilliseconds, -1);
                 _audioLevelPercent = 0;
+                _lastAudioLevelPublishAtUnixMilliseconds = -1;
                 _telemetryStartedAt = _timeProvider.GetUtcNow();
                 _session = MonitoringSession.Create(Guid.NewGuid().ToString("N"), _role, _timeProvider);
                 startTcs = new TaskCompletionSource<Result<MediaSessionSnapshot>>(
@@ -658,6 +669,12 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
             {
                 // Сеть изменилась до установления сессии: повторяем setup без расхода попытки.
                 continue;
+            }
+
+            if (outcome.Kind is AttemptKind.TerminalFailure)
+            {
+                FailTerminal(outcome.Error!);
+                return;
             }
 
             if (outcome.Kind is AttemptKind.SetupFailure)
@@ -1186,6 +1203,7 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
             {
                 while (!mediaCts.IsCancellationRequested)
                 {
+                    PruneCompleted(pendingReleases);
                     if (failure.Task.IsCompleted)
                     {
                         var failureError = await failure.Task;
@@ -1237,6 +1255,10 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
                                 SetCaptureActive(true);
                                 PublishMediaFlowing();
                                 audioDegraded = false;
+                            }
+                            else if (!IsRecoverableAudioFailure(captureRetry.Error!))
+                            {
+                                return AttemptOutcome.TerminalFailure(captureRetry.Error!);
                             }
                         }
 
@@ -1392,6 +1414,7 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
                             mediaFlowing = true;
                             Volatile.Write(ref mediaFlowingFlag[0], true);
                             PublishMediaFlowing();
+                            audioDegraded = false;
                         }
                         else if (audioDegraded)
                         {
@@ -1479,12 +1502,14 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
             var pcmBuffer = new byte[_codec.Format.Frame20MsBytes];
             var received = transport.ReceiveAudioAsync(mediaCts.Token).GetAsyncEnumerator(mediaCts.Token);
             Task<bool>? moveTask = null;
+            Task? playbackRetryDelay = null;
             try
             {
                 try
                 {
                     while (true)
                     {
+                        PruneCompleted(pendingReleases);
                         mediaCts.Token.ThrowIfCancellationRequested();
                         if (moveTask is null)
                         {
@@ -1506,11 +1531,12 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
                         }
 
                         Task completed;
-                        Task? retryDelay = null;
                         if (playback is null)
                         {
-                            retryDelay = Task.Delay(AudioRecoveryRetryPeriod, _timeProvider, mediaCts.Token);
-                            completed = await Task.WhenAny(moveTask, failure.Task, retryDelay);
+                            // Один переиспользуемый таймер на период восстановления: приходящие
+                            // кадры не сбрасывают срок попытки и не создают новый таймер на кадр.
+                            playbackRetryDelay ??= Task.Delay(AudioRecoveryRetryPeriod, _timeProvider, mediaCts.Token);
+                            completed = await Task.WhenAny(moveTask, failure.Task, playbackRetryDelay);
                         }
                         else
                         {
@@ -1524,10 +1550,13 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
                             return AttemptOutcome.SessionLost(error, ReasonFromError(error), mediaFlowing);
                         }
 
-                        if (retryDelay is not null && ReferenceEquals(completed, retryDelay))
+                        if (playback is null
+                            && playbackRetryDelay is not null
+                            && (ReferenceEquals(completed, playbackRetryDelay) || playbackRetryDelay.IsCompleted))
                         {
-                            // Transport может молчать (Child тоже переживает звонок): пока звука нет,
-                            // пробуем вернуть playback по таймеру, не дожидаясь кадра.
+                            playbackRetryDelay = null;
+                            // Transport может молчать (Child тоже переживает звонок) или кадры идут
+                            // непрерывно: возвращаем playback по наступившему сроку, не дожидаясь паузы.
                             if (!audioDegraded)
                             {
                                 PublishDegraded(DisconnectReason.MediaFlowLost);
@@ -1551,6 +1580,11 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
                                     PublishMediaFlowing();
                                     audioDegraded = false;
                                 }
+                            }
+                            else if (!IsRecoverableAudioFailure(retryResult.Error!))
+                            {
+                                await CancelAndObserveAsync(mediaCts, moveTask);
+                                return AttemptOutcome.TerminalFailure(retryResult.Error!);
                             }
 
                             continue;
@@ -1701,6 +1735,7 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
                             mediaFlowing = true;
                             Volatile.Write(ref mediaFlowingFlag[0], true);
                             PublishMediaFlowing();
+                            audioDegraded = false;
                         }
                         else if (audioDegraded)
                         {
@@ -1830,6 +1865,7 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
             _mediaAlarmActive = false;
             _healthMonitor.Reset();
             _audioLevelPercent = 0;
+            _lastAudioLevelPublishAtUnixMilliseconds = -1;
 
             if (_session is { } session && !session.IsTerminal)
             {
@@ -2379,6 +2415,19 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
         _startTcs?.TrySetResult(Result<MediaSessionSnapshot>.Failure(error));
     }
 
+    private void FailTerminal(Error error)
+    {
+        PublishTransition(MediaSessionState.Failed, error, session =>
+        {
+            if (!session.IsTerminal)
+            {
+                session.MarkFailed(DisconnectReason.MediaFlowLost);
+            }
+        });
+
+        _startTcs?.TrySetResult(Result<MediaSessionSnapshot>.Failure(error));
+    }
+
     private void FailReconnect(Error error)
     {
         PublishTransition(MediaSessionState.Failed, error, session =>
@@ -2487,9 +2536,14 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
     /// <summary>
     /// Записывает уровень звука Parent под тем же lock, что и терминальный снимок: поздний кадр
     /// не должен перезаписать 0 после остановки, освобождения или терминального снимка.
+    /// Публикация снимка throttled (~10 Гц), чтобы UI-индикатор обновлялся без ожидания
+    /// секундного live-refresh и без события на каждый 20-мс кадр.
     /// </summary>
     private void UpdateAudioLevelPercent(int level, CancellationToken token)
     {
+        MediaSessionSnapshot? snapshot = null;
+        EventHandler<MediaSessionSnapshot>? handler = null;
+        var nowUnixMilliseconds = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
         lock (_sync)
         {
             if (_disposed
@@ -2502,6 +2556,33 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
             }
 
             _audioLevelPercent = Math.Clamp(level, 0, 100);
+            if (_lastAudioLevelPublishAtUnixMilliseconds >= 0
+                && nowUnixMilliseconds - _lastAudioLevelPublishAtUnixMilliseconds
+                    < AudioLevelPublishIntervalMilliseconds)
+            {
+                return;
+            }
+
+            _lastAudioLevelPublishAtUnixMilliseconds = nowUnixMilliseconds;
+            snapshot = CreateSnapshotLocked(_snapshot.State, _snapshot.Error);
+            _snapshot = snapshot;
+            handler = SnapshotChanged;
+        }
+
+        if (snapshot is not null)
+        {
+            handler?.Invoke(this, snapshot);
+        }
+    }
+
+    private static void PruneCompleted(List<Task> pendingTasks)
+    {
+        for (var index = pendingTasks.Count - 1; index >= 0; index--)
+        {
+            if (pendingTasks[index].IsCompleted)
+            {
+                pendingTasks.RemoveAt(index);
+            }
         }
     }
 
@@ -2806,7 +2887,7 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
         _ => DisconnectReason.TransportError
     };
 
-    private static async Task ReleaseCaptureAsync(IAudioCaptureSession? session)
+    private async Task ReleaseCaptureAsync(IAudioCaptureSession? session)
     {
         if (session is null)
         {
@@ -2817,7 +2898,7 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
         await ReleaseAsync(session);
     }
 
-    private static async Task ReleasePlaybackAsync(IAudioPlaybackSession? session)
+    private async Task ReleasePlaybackAsync(IAudioPlaybackSession? session)
     {
         if (session is null)
         {
@@ -2828,7 +2909,7 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
         await ReleaseAsync(session);
     }
 
-    private static async Task ReleaseDiscoveryAsync(IPeerDiscoverySession? session)
+    private async Task ReleaseDiscoveryAsync(IPeerDiscoverySession? session)
     {
         if (session is null)
         {
@@ -2839,7 +2920,7 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
         await ReleaseAsync(session);
     }
 
-    private static async Task ReleaseAdvertiserAsync(IPeerAdvertiserSession? session)
+    private async Task ReleaseAdvertiserAsync(IPeerAdvertiserSession? session)
     {
         if (session is null)
         {
@@ -2850,7 +2931,7 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
         await ReleaseAsync(session);
     }
 
-    private static async Task ReleaseTransportAsync(IRealtimeTransportSession? session)
+    private async Task ReleaseTransportAsync(IRealtimeTransportSession? session)
     {
         if (session is null)
         {
@@ -2861,31 +2942,34 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
         {
             await session.CloseAsync(CancellationToken.None);
         }
-        catch (Exception)
+        catch (Exception exception)
         {
             // Закрытие best-effort: ниже DisposeAsync обязан освободить ресурсы сессии.
+            NotifyCleanupFailure(exception);
         }
 
         await ReleaseAsync(session);
     }
 
-    private static async Task ReleaseListenerAsync(IRealtimeTransportListenerSession? session) =>
+    private async Task ReleaseListenerAsync(IRealtimeTransportListenerSession? session) =>
         await ReleaseAsync(session);
 
-    private static async Task TryStopAsync(Func<CancellationToken, Task> stop)
+    private async Task TryStopAsync(Func<CancellationToken, Task> stop)
     {
         try
         {
             await stop(CancellationToken.None);
         }
-        catch (Exception)
+        catch (Exception exception)
         {
             // Stop — best-effort: DisposeAsync ниже обязан освободить ресурсы сеанса. Application
-            // не логирует (нет ILogger); платформенная диагностика — ответственность адаптера.
+            // не логирует (нет ILogger); наблюдатель очистки получает исключение для безопасного
+            // лога типа на стороне composition root.
+            NotifyCleanupFailure(exception);
         }
     }
 
-    private static async Task ReleaseAsync(IAsyncDisposable? resource)
+    private async Task ReleaseAsync(IAsyncDisposable? resource)
     {
         if (resource is null)
         {
@@ -2896,11 +2980,30 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
         {
             await resource.DisposeAsync();
         }
-        catch (Exception)
+        catch (Exception exception)
         {
             // Освобождение best-effort: сбой одного Dispose не должен блокировать освобождение
             // остальных ресурсов сеанса. Contract DisposeAsync адаптеров не предполагает исключений;
-            // платформенная диагностика остаётся на стороне адаптера (Application не логирует).
+            // наблюдатель очистки получает исключение для безопасного лога типа.
+            NotifyCleanupFailure(exception);
+        }
+    }
+
+    private void NotifyCleanupFailure(Exception exception)
+    {
+        var observer = _cleanupFailureObserver;
+        if (observer is null)
+        {
+            return;
+        }
+
+        try
+        {
+            observer(exception);
+        }
+        catch (Exception)
+        {
+            // Наблюдатель диагностики не должен ломать очистку ресурсов сеанса.
         }
     }
 
@@ -2909,6 +3012,7 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
         Canceled,
         Stale,
         SetupFailure,
+        TerminalFailure,
         SessionLost
     }
 
@@ -2924,6 +3028,9 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
 
         public static AttemptOutcome SetupFailure(Error error) =>
             new(AttemptKind.SetupFailure, error, DisconnectReason.ConnectFailed, false);
+
+        public static AttemptOutcome TerminalFailure(Error error) =>
+            new(AttemptKind.TerminalFailure, error, DisconnectReason.MediaFlowLost, false);
 
         public static AttemptOutcome SessionLost(Error error, DisconnectReason reason, bool mediaFlowing) =>
             new(AttemptKind.SessionLost, error, reason, mediaFlowing);

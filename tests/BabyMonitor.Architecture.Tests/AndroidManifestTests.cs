@@ -24,6 +24,7 @@ public sealed class AndroidManifestTests
         "android.permission.RECORD_AUDIO",
         "android.permission.CAMERA",
         "android.permission.REQUEST_INSTALL_PACKAGES",
+        "android.permission.VIBRATE",
     ];
 
     private static readonly string[] ForbiddenPermissions =

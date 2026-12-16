@@ -61,7 +61,8 @@
     gate `dotnet format BabyMonitor.slnx --verify-no-changes --no-restore`.
   - `MonitoringActivity` логирует ошибки инициализации/команд без PII; `InitializeAsync`
     в Pairing/Diagnostics переведён с `async void` на `async Task`; в MainActivity убран
-    лишний `Task.Run`; удалены мёртвые строки уведомлений и неиспользуемый `QuietThresholdDb`.
+    лишний `Task.Run`; удалены мёртвые строки уведомлений; `QuietThresholdDb` позже возвращён
+    для гистерезиса (см. Fixed 2026-12-16).
   - Тесты переведены с reflection на публичные API; добавлены `AudioLevelOptionsTests`,
     проверки `DiagnosticsReportBuilder`/`UserErrorFormatter`, регрессии `AudioLevelPercent`,
     manifest guards и `MobileArchitectureGuardsTests` (включая запрет `async void` в
@@ -69,6 +70,27 @@
 
 ### Fixed
 
+- **Исправления по ревью 2026-12-16 (call/ducking/gold-standard)**:
+  - MonitoringMediaCoordinator: один переиспользуемый retry-таймер playback (восстановление
+    работает при непрерывном потоке кадров 20 мс), терминальный Failed для не-recoverable
+    ошибок StartAsync в циклах восстановления, очистка pendingReleases, наблюдатель ошибок
+    best-effort очистки (cleanupFailureObserver), throttled-публикация AudioLevelPercent
+    (~10 Гц) без 1-секундной задержки.
+  - AudioLevelOptions/AudioLevelDetector: восстановлен QuietThresholdDb (−38 dBFS) и
+    гистерезис; пороги отвергают NaN/±Infinity; LevelPercent сохранён.
+  - AndroidAudioPlaybackSession: SetAttention — идемпотентное желаемое состояние с
+    повторным запросом focus (rate-limit 1 с), LossTransientCanDuck приглушает собственный
+    вывод вместо полной паузы, SetWillPauseWhenDucked(false), сброс _focusLost при
+    освобождении focus/звонке, focus-callback без блокировки на _trackGate, duck-громкость
+    и возобновление в writer loop.
+  - MonitoringForegroundService: идемпотентное подтверждение тревоги после перезапуска
+    сервиса (снимает stale standalone alarm и вызывает StopSelf(startId)), атомарная защита
+    старта media-сеанса и владение CTS в задаче старта, публикация/уведомления/Ringtone на
+    main Looper, защита подписчиков SnapshotChanged, ParentAlarmAcknowledged в снимке/UI
+    и постоянном уведомлении, VIBRATE в манифесте и guard-тесте.
+  - MonitoringActivity: OperationCanceledException не вылетает из async-команд при
+    OnDestroy; DiagnosticsReportBuilder выводит роль по-русски; спека/отчёт ревью
+    docs/superpowers/specs/2026-12-16-review-fixes-design.md.
 - **Гонка старт/стоп звука тревоги**: `StartParentAlarmSound`/`StopParentAlarmSound`
   используют generation token и атомарный захват под `_sync` — два одновременных вызова
   не создают два Ringtone/Handler, а остановка не оставляет запущенный звук.
