@@ -142,5 +142,21 @@ foreground service вызывает `StopSession()`. После окончани
 - Не-recoverable ошибки `StartAsync`/`ReadAsync`/`WriteAsync` в циклах восстановления дают
   терминальный `Failed` с исходным кодом ошибки; recoverable ошибки (`CaptureUnavailable`,
   `PlaybackUnavailable`, `AdapterFailed`) продолжают ретраиться с публикацией `Degraded`.
+- Детектор громкости (уточнение §2.2 по D4/D13, 2026-12-16): вход в attention — по RMS-энергии
+  окна последних `AttackFrames` кадров (`attentionRmsDb = 10*log10(avgMeanSquare / FullScale^2)`,
+  тишина = `-∞`; одиночные пики не набирают энергию окна); атака по умолчанию —
+  `AudioLevelOptions.DefaultAttackFrames = 10` кадров (200 мс вместо 60 мс). Выход — гистерезис на
+  уровне кадра: кадр `>= QuietThresholdDb` сбрасывает счётчик, attention снимается только после
+  `HoldFrames` кадров подряд ниже эффективного порога выхода. `LevelPercent` остаётся сглаженным
+  peak-индикатором. Пресеты чувствительности Parent (`AudioSensitivityPreset` /
+  `AudioSensitivityPresets`): пороги входа −24/−27/−30/−33/−36 dBFS (`VeryLow`…`VeryHigh`),
+  выход на 8 дБ ниже. Авто-калибровка фона (`AudioLevelOptions.AutoCalibrate`, по D13 включена по
+  умолчанию в настройках App; маржа `NoiseFloorMarginDb = 12`, допустимо 3..30 дБ): EMA с шагом
+  0.02 по кадрам вне attention, оценка `NoiseFloorDb` ограничена −60…−20 dBFS, эффективный порог
+  входа = max(порог пресета, фон + маржа), эффективный выход = эффективный вход − 8 дБ; при
+  attention фон не обучается. `AudioLevelDetector.UpdateOptions` применяет новые настройки без
+  сброса attention; координатор принимает необязательный `IAudioDetectionSettings`, сравнивает
+  ссылку `Current` на каждом кадре Parent и обновляет детектор на лету; новый детектор на старте
+  сеанса/попытки сбрасывает оценку фона.
 - Device-проверки §5 остаются ручными: чеклист
   `docs/operations/device-test-checklist-v0.3.0.md`, раздел F; PASS на устройстве не заявлен.

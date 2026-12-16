@@ -4,6 +4,7 @@ using BabyMonitor.Application.Abstractions.Audio;
 using BabyMonitor.Application.Abstractions.Connectivity;
 using BabyMonitor.Application.Abstractions.Discovery;
 using BabyMonitor.Application.Abstractions.Realtime;
+using BabyMonitor.Application.Media;
 using BabyMonitor.Application.Results;
 using BabyMonitor.Domain.Devices;
 
@@ -944,6 +945,15 @@ internal sealed class FakeAudioCodec : IAudioCodec, IDisposable
         pcmDestination[..length].Fill(DecodedPayloadFill[0]);
         return length;
     }
+}
+
+/// <summary>
+/// Fake IAudioDetectionSettings: тест заменяет ссылку Current (новая immutable запись), а
+/// координатор применяет настройки детектору на лету по сравнению ссылок.
+/// </summary>
+internal sealed class FakeAudioDetectionSettings : IAudioDetectionSettings
+{
+    public AudioLevelOptions Current { get; set; } = new();
 }
 
 /// <summary>Fake IConnectivityMonitor: тест поднимает NetworkChanged вручную.</summary>

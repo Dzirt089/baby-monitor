@@ -47,7 +47,8 @@ public sealed class MonitoringMediaCoordinatorTests
             TimeSpan? heartbeatTimeout = null,
             TimeSpan? parentAlarmThreshold = null,
             TimeSpan? reconnectAttemptTimeout = null,
-            Action<Exception>? cleanupFailureObserver = null) =>
+            Action<Exception>? cleanupFailureObserver = null,
+            IAudioDetectionSettings? detectionSettings = null) =>
             new(
                 role,
                 Discovery,
@@ -64,7 +65,8 @@ public sealed class MonitoringMediaCoordinatorTests
                 heartbeatTimeout,
                 parentAlarmThreshold,
                 reconnectAttemptTimeout,
-                cleanupFailureObserver);
+                cleanupFailureObserver,
+                detectionSettings);
 
         public static ReconnectPolicy CreatePolicy(int maxAttempts = 3) => new(
             maxAttempts: maxAttempts,
@@ -2487,6 +2489,47 @@ public sealed class MonitoringMediaCoordinatorTests
                 && !playback.GetAttentionChanges()[^1],
             "attention снят после hold-периода");
         Assert.False(playback.GetAttentionChanges()[^1]);
+    }
+
+    [Fact]
+    public async Task Parent_пресет_чувствительности_применяется_на_лету()
+    {
+        var harness = new Harness();
+        var settings = new FakeAudioDetectionSettings
+        {
+            Current = AudioSensitivityPresets.CreateOptions(AudioSensitivityPreset.Normal, autoCalibrate: false),
+        };
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        await using var coordinator = harness.Create(DeviceRole.Parent, detectionSettings: settings);
+
+        // 0x03 → сэмпл 771 (−32.6 dBFS): выше порога VeryHigh −36, но ниже Normal −30.
+        harness.Codec.DecodedPayloadFill = [0x03];
+        await StartFlowingParentAsync(harness, coordinator, transport);
+        var playback = harness.Playback.LastSession!;
+        var receivedBefore = coordinator.Snapshot!.Telemetry?.ReceivedFrames ?? 0;
+        for (var index = 0; index < AudioLevelOptions.DefaultAttackFrames; index++)
+        {
+            transport.PushEncodedFrame(new byte[] { 1 });
+        }
+
+        await WaitUntilAsync(
+            () => (coordinator.Snapshot!.Telemetry?.ReceivedFrames ?? 0)
+                >= receivedBefore + AudioLevelOptions.DefaultAttackFrames,
+            "кадры обработаны при пресете Normal");
+        Assert.Empty(playback.GetAttentionChanges());
+
+        settings.Current = AudioSensitivityPresets.CreateOptions(AudioSensitivityPreset.VeryHigh, autoCalibrate: false);
+        for (var index = 0; index < AudioLevelOptions.DefaultAttackFrames + 1; index++)
+        {
+            transport.PushEncodedFrame(new byte[] { 2 });
+        }
+
+        await WaitUntilAsync(
+            () => playback.GetAttentionChanges().Count > 0,
+            "attention включён после смены пресета на VeryHigh");
+        Assert.True(playback.GetAttentionChanges()[^1]);
     }
 
     [Fact]

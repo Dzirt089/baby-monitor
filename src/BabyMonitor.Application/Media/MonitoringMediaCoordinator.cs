@@ -109,6 +109,7 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
     private readonly ParentLossAlarm _parentLossAlarm;
     private readonly string? _peerFingerprintShort;
     private readonly Action<Exception>? _cleanupFailureObserver;
+    private readonly IAudioDetectionSettings? _detectionSettings;
 
     private MediaSessionSnapshot? _snapshot;
     private MonitoringSession? _session;
@@ -172,6 +173,12 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
     /// Вызывается с исключением без изменения исхода остановки; composition root передаёт
     /// безопасный лог типа исключения. null — ошибки очистки не наблюдаются.
     /// </param>
+    /// <param name="detectionSettings">
+    /// Необязательный источник настроек детектора громкости Parent (D13: пресет чувствительности
+    /// и авто-калибровка). На каждом кадре Parent координатор сравнивает ссылку
+    /// <see cref="IAudioDetectionSettings.Current"/> и при смене применяет настройки к детектору на
+    /// лету (<see cref="AudioLevelDetector.UpdateOptions"/>). null — настройки по умолчанию.
+    /// </param>
     /// <exception cref="ArgumentException">Роль Unknown/неизвестна или fingerprint некорректен.</exception>
     /// <exception cref="ArgumentNullException">Любой обязательный порт/политика/время равны null.</exception>
     /// <exception cref="ArgumentOutOfRangeException">Пороги heartbeat/alarm не положительны.</exception>
@@ -191,7 +198,8 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
         TimeSpan? heartbeatTimeout = null,
         TimeSpan? parentAlarmThreshold = null,
         TimeSpan? reconnectAttemptTimeout = null,
-        Action<Exception>? cleanupFailureObserver = null)
+        Action<Exception>? cleanupFailureObserver = null,
+        IAudioDetectionSettings? detectionSettings = null)
     {
         if (role is not (DeviceRole.Child or DeviceRole.Parent))
         {
@@ -243,6 +251,7 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
         _healthMonitor = new SessionHealthMonitor(timeProvider, heartbeatTimeout: heartbeatTimeout);
         _parentLossAlarm = new ParentLossAlarm(timeProvider, parentAlarmThreshold);
         _cleanupFailureObserver = cleanupFailureObserver;
+        _detectionSettings = detectionSettings;
         _parentLossAlarm.AlarmChanged += OnParentAlarmChanged;
         _connectivity.NetworkChanged += OnNetworkChanged;
     }
@@ -1505,7 +1514,8 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
         var mediaFlowing = false;
         var audioDegraded = false;
         var attentionActive = false;
-        var levelDetector = new AudioLevelDetector();
+        var appliedDetectionOptions = _detectionSettings?.Current;
+        var levelDetector = new AudioLevelDetector(appliedDetectionOptions);
         var playbackBackoff = new AudioRecoveryBackoff();
         var pendingReleases = new List<Task>();
 
@@ -1702,6 +1712,18 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
                                 new Error(AudioErrorCodes.AdapterFailed, "Кодек вернул PCM-блок некорректного размера."),
                                 DisconnectReason.MediaFlowLost,
                                 mediaFlowing);
+                        }
+
+                        if (_detectionSettings is not null)
+                        {
+                            var currentDetectionOptions = _detectionSettings.Current;
+                            if (!ReferenceEquals(appliedDetectionOptions, currentDetectionOptions))
+                            {
+                                // D13: смена пресета/авто-калибровки применяется на лету, без перезапуска
+                                // сеанса; текущее состояние attention детектора не сбрасывается.
+                                appliedDetectionOptions = currentDetectionOptions;
+                                levelDetector.UpdateOptions(currentDetectionOptions);
+                            }
                         }
 
                         var attention = levelDetector.Process(pcmBuffer.AsSpan(0, decodedBytes));

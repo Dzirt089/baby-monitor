@@ -4,20 +4,29 @@ namespace BabyMonitor.Application.Tests.Media;
 
 /// <summary>
 /// Контракт настроек детектора громкости: значения по умолчанию (вход −30 dBFS, выход −38 dBFS,
-/// attack 3, hold 75), отказ на NaN/бесконечности/пороге выше 0 dBFS, на неположительном attack
-/// и отрицательном hold, а также сохранение переданных значений.
+/// attack DefaultAttackFrames = 10 кадров = 200 мс по D4, hold 75, авто-калибровка выключена,
+/// маржа фона 12 дБ), отказ на NaN/бесконечности/пороге выше 0 dBFS, на неположительном attack,
+/// отрицательном hold и марже вне 3..30 дБ, а также сохранение переданных значений.
 /// </summary>
 public sealed class AudioLevelOptionsTests
 {
     [Fact]
-    public void По_умолчанию_порог_минус_30_выход_минус_38_attack_3_hold_75()
+    public void По_умолчанию_порог_минус_30_выход_минус_38_attack_DefaultAttackFrames_hold_75()
     {
         var options = new AudioLevelOptions();
 
         Assert.Equal(-30d, options.LoudThresholdDb);
         Assert.Equal(-38d, options.QuietThresholdDb);
-        Assert.Equal(3, options.AttackFrames);
+        Assert.Equal(AudioLevelOptions.DefaultAttackFrames, options.AttackFrames);
         Assert.Equal(75, options.HoldFrames);
+        Assert.False(options.AutoCalibrate);
+        Assert.Equal(12d, options.NoiseFloorMarginDb);
+    }
+
+    [Fact]
+    public void DefaultAttackFrames_равен_10_кадрам_200мс()
+    {
+        Assert.Equal(10, AudioLevelOptions.DefaultAttackFrames);
     }
 
     [Fact]
@@ -105,11 +114,43 @@ public sealed class AudioLevelOptionsTests
             loudThresholdDb: -45.5d,
             quietThresholdDb: -52d,
             attackFrames: 5,
-            holdFrames: 12);
+            holdFrames: 12,
+            autoCalibrate: true,
+            noiseFloorMarginDb: 15d);
 
         Assert.Equal(-45.5d, options.LoudThresholdDb);
         Assert.Equal(-52d, options.QuietThresholdDb);
         Assert.Equal(5, options.AttackFrames);
         Assert.Equal(12, options.HoldFrames);
+        Assert.True(options.AutoCalibrate);
+        Assert.Equal(15d, options.NoiseFloorMarginDb);
+    }
+
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
+    [InlineData(0d)]
+    [InlineData(2.9d)]
+    [InlineData(30.1d)]
+    [InlineData(100d)]
+    public void Некорректная_маржа_фона_бросает_ArgumentOutOfRangeException_с_ParamName_noiseFloorMarginDb(
+        double noiseFloorMarginDb)
+    {
+        var exception = Assert.Throws<ArgumentOutOfRangeException>(
+            () => new AudioLevelOptions(noiseFloorMarginDb: noiseFloorMarginDb));
+
+        Assert.Equal("noiseFloorMarginDb", exception.ParamName);
+    }
+
+    [Theory]
+    [InlineData(3d)]
+    [InlineData(12d)]
+    [InlineData(30d)]
+    public void Маржа_фона_в_диапазоне_3_30_допустима(double noiseFloorMarginDb)
+    {
+        var options = new AudioLevelOptions(noiseFloorMarginDb: noiseFloorMarginDb);
+
+        Assert.Equal(noiseFloorMarginDb, options.NoiseFloorMarginDb);
     }
 }
