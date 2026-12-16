@@ -160,3 +160,20 @@ foreground service вызывает `StopSession()`. После окончани
   сеанса/попытки сбрасывает оценку фона.
 - Device-проверки §5 остаются ручными: чеклист
   `docs/operations/device-test-checklist-v0.3.0.md`, раздел F; PASS на устройстве не заявлен.
+
+- **D14 (оффлайн-нейродетектор плача, 2026-12-16).** В Parent добавлен локальный ONNX-классификатор
+  плача (`ICryClassifier` / `OnnxCryClassifier`, `Microsoft.ML.OnnxRuntime` 1.22.1, MIT) с моделью
+  YAMNet INT8 в APK asset (`Assets/cry_yamnet_int8.onnx`, `Assets/cry_labels.txt`, SHA-256 и контракт
+  в `CryModelAssets`, чтение через `AssetManager` без сети). Вход модели — `waveform` float32
+  `[15 600]` (0.975 с 16 кГц), выход `output_0` `[frames, 521]`, класс `Baby cry, infant cry` берётся
+  из карты меток (индекс 20). `Pcm48kTo16kResampler` (FIR 65 отводов, срез 7 кГц, Блэкман, децимация
+  3:1) получает окно 48 кГц 46 800 сэмплов; `CryDetector` копит последние 0.975 с и раз в 200 мс в
+  фоновой задаче вызывает классификатор; `CryAttentionPolicy` подтверждает плач после 2 подряд
+  значений ≥ порога входа и снимает при < порога выхода, пороги из пресета
+  (`AudioSensitivityPresets.GetCryThresholds`: VeryLow 0.75/0.55, Low 0.65/0.45, Normal 0.55/0.35,
+  High 0.45/0.25, VeryHigh 0.35/0.20). Attention Parent = `dspLoud && cryConfirmed` при готовом и
+  доступном ИИ; иначе (warm-up, ошибка загрузки/инференса, выключенный тумблер
+  `ICryDetectionSettings.CryAiEnabled`) — DSP-fallback; после ошибки инференса повтор через 5 с.
+  Без `ICryClassifier` поведение прежнее (DSP-only). Метрики на отложенном наборе в окружении сборки
+  не измерены — см. `docs/product/cry-model-card.md` и device-чеклист раздела H; решение о
+  включении по умолчанию — за владельцем.

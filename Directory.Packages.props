@@ -16,6 +16,13 @@
           (Concentus, BouncyCastle, DnsClient, Makaretu.Dns.Multicast, SIPSorcery.WebSocketSharp,
           SIPSorceryMedia.Abstractions) отражены в THIRD-PARTY-NOTICES. -->
     <PackageVersion Include="SIPSorcery" Version="10.0.17" />
+
+    <!-- Оффлайн-нейродетектор плача (D14, прямое решение владельца): ONNX Runtime, MIT,
+         нативные библиотеки для Android (runtimes/android/native/onnxruntime.aar) и win-x64
+         для тестов входят в пакет. Версия 1.22.1: в 1.20.1 libonnxruntime4j_jni.so не выровнен
+         на 16 КБ (XA0141, Android 16 требует 16 KB page size), в 1.22.1+ исправлено (issue #24902);
+         advisory не найдены. -->
+    <PackageVersion Include="Microsoft.ML.OnnxRuntime" Version="1.22.1" />
     <PackageVersion Include="coverlet.collector" Version="10.1.0" />
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.11.0" />
     <PackageVersion Include="xunit" Version="2.9.3" />

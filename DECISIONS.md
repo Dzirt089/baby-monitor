@@ -282,3 +282,35 @@ Store-готовность; менять пороги attention, роли, trans
 раздела 3 аудита (выбор магазина, store-флейвор без `REQUEST_INSTALL_PACKAGES`/updater,
 юридические документы/URL/контакты, ассеты, Play-декларации, closed testing, 16 KB/bundletool,
 лицензия SIPSorcery, полная device-матрица).
+
+---
+
+## 2026-12-16 — Оффлайн-нейродетектор плача: OnnxRuntime 1.22.1 и модель YAMNet INT8
+
+**Что решили:** встроить в APK оффлайн-модель YAMNet (Apache-2.0) в ONNX, квантованную в INT8
+(cry_yamnet_int8.onnx, 4 981 490 байт, SHA-256 dfd1982cc29ca31248493185f070b096aa3e913e2f1b2fd3bbd99758b7c399d0),
+и таблицу меток AudioSet (cry_labels.txt, 521 класс, индекс Baby cry, infant cry = 20, берётся из
+меток). Инференс — Microsoft.ML.OnnxRuntime 1.22.1 (MIT, единственный разрешённый D12/D14 пакет),
+нативные библиотеки Android/win-x64 входят в пакет; в 1.22.1 исправлено выравнивание 16 КБ
+libonnxruntime4j_jni.so (в 1.20.1 — XA0141). Проверка dotnet list ... package --vulnerable
+--include-transitive — уязвимостей нет. Модель загружается из asset через AssetManager без сети;
+PCM 48 кГц → 16 кГц (FIR, децимация 3:1), анализ раз в 200 мс в фоновой задаче; пороги подтверждения
+по пресетам чувствительности; при ошибке/выключенном тумблере — DSP-fallback.
+
+**Почему:** прямое требование владельца (D14) снизить ложные ducking от ТВ/речи/шума, сохранив
+работу в авиарежиме без облака и записи звука.
+
+**Как реализовали:** docs/product/cry-model-card.md, THIRD-PARTY-NOTICES.md,
+src/BabyMonitor.App/Composition/CryModelAssets.cs, MediaSessionFactory.cs,
+src/BabyMonitor.Infrastructure/Audio/OnnxCryClassifier.cs (OnnxCryModelContract),
+src/BabyMonitor.Application/Media/{CryAttentionPolicy,CryDetector,Pcm48kTo16kResampler}.cs,
+MonitoringMediaCoordinator.cs, AudioSensitivityPreset.cs (GetCryThresholds), тесты
+Cry*Tests, OnnxCryClassifierTests, CryModelAssetTests.
+
+**Что теперь нельзя:** загружать модель из сети или из файловой системы вне APK; логировать или
+сохранять PCM; менять контракт модели без обновления SHA-256 в CryModelAssets и модели-карты;
+менять версию OnnxRuntime без повторной проверки лицензии/уязвимостей/16 КБ.
+
+**Ограничение:** метрики на отложенном наборе (recall ≥ 0.85, ложные ≤ 5% окон) в окружении
+сборки не измерены — санити-проверки в модели-карте; включение по умолчанию и калибровка — за
+владельцем.

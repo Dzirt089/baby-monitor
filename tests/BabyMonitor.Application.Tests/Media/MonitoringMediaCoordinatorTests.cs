@@ -48,7 +48,9 @@ public sealed class MonitoringMediaCoordinatorTests
             TimeSpan? parentAlarmThreshold = null,
             TimeSpan? reconnectAttemptTimeout = null,
             Action<Exception>? cleanupFailureObserver = null,
-            IAudioDetectionSettings? detectionSettings = null) =>
+            IAudioDetectionSettings? detectionSettings = null,
+            ICryClassifier? cryClassifier = null,
+            ICryDetectionSettings? crySettings = null) =>
             new(
                 role,
                 Discovery,
@@ -66,7 +68,9 @@ public sealed class MonitoringMediaCoordinatorTests
                 parentAlarmThreshold,
                 reconnectAttemptTimeout,
                 cleanupFailureObserver,
-                detectionSettings);
+                detectionSettings,
+                cryClassifier,
+                crySettings);
 
         public static ReconnectPolicy CreatePolicy(int maxAttempts = 3) => new(
             maxAttempts: maxAttempts,
@@ -2489,6 +2493,137 @@ public sealed class MonitoringMediaCoordinatorTests
                 && !playback.GetAttentionChanges()[^1],
             "attention снят после hold-периода");
         Assert.False(playback.GetAttentionChanges()[^1]);
+    }
+
+    [Fact]
+    public async Task Parent_ИИ_подтверждает_плач_и_дукает_плеер()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        var classifier = new FakeCryClassifier();
+        var crySettings = new FakeCryDetectionSettings();
+        await using var coordinator = harness.Create(
+            DeviceRole.Parent,
+            cryClassifier: classifier,
+            crySettings: crySettings);
+        await StartFlowingParentAsync(harness, coordinator, transport);
+        var playback = harness.Playback.LastSession!;
+
+        // 0x55 = громкий PCM (DSP attention активен); окно ИИ набирается из 49 кадров 20 мс.
+        for (var index = 0; index < 50; index++)
+        {
+            transport.PushEncodedFrame(new byte[] { 1 });
+        }
+
+        await AdvanceTimeAsync(harness.Time, TimeSpan.FromMilliseconds(600));
+        await WaitUntilAsync(() => playback.GetAttentionChanges().Count > 0, "attention включён ИИ");
+
+        await AdvanceTimeAsync(harness.Time, TimeSpan.FromMilliseconds(600));
+        Assert.True(playback.GetAttentionChanges()[^1]);
+        Assert.True(classifier.CallCount >= 2);
+        Assert.All(classifier.SampleLengths, length => Assert.Equal(Pcm48kTo16kResampler.WindowSamples16k, length));
+    }
+
+    [Fact]
+    public async Task Parent_ИИ_отклоняет_громкий_ТВ_и_не_дукает()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        var classifier = new FakeCryClassifier();
+        classifier.SetProbability(0.05f);
+        var crySettings = new FakeCryDetectionSettings();
+        await using var coordinator = harness.Create(
+            DeviceRole.Parent,
+            cryClassifier: classifier,
+            crySettings: crySettings);
+        await StartFlowingParentAsync(harness, coordinator, transport);
+        var playback = harness.Playback.LastSession!;
+
+        for (var index = 0; index < 50; index++)
+        {
+            transport.PushEncodedFrame(new byte[] { 1 });
+        }
+
+        // Даём ИИ набрать окно и подтвердить, что это не плач.
+        for (var round = 0; round < 3; round++)
+        {
+            await AdvanceTimeAsync(harness.Time, TimeSpan.FromMilliseconds(300));
+            transport.PushEncodedFrame(new byte[] { 1 });
+            await Task.Delay(10);
+        }
+
+        await WaitUntilAsync(
+            () => classifier.CallCount >= 2
+                && playback.GetAttentionChanges().Count > 0
+                && !playback.GetAttentionChanges()[^1],
+            "ИИ отклонил громкий ТВ: attention выключен");
+        Assert.False(playback.GetAttentionChanges()[^1]);
+    }
+
+    [Fact]
+    public async Task Parent_при_недоступном_ИИ_работает_DSP_fallback()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        var classifier = new FakeCryClassifier { AlwaysFail = true };
+        var crySettings = new FakeCryDetectionSettings();
+        await using var coordinator = harness.Create(
+            DeviceRole.Parent,
+            cryClassifier: classifier,
+            crySettings: crySettings);
+        await StartFlowingParentAsync(harness, coordinator, transport);
+        var playback = harness.Playback.LastSession!;
+
+        for (var index = 0; index < 50; index++)
+        {
+            transport.PushEncodedFrame(new byte[] { 1 });
+        }
+
+        await AdvanceTimeAsync(harness.Time, TimeSpan.FromMilliseconds(600));
+        await WaitUntilAsync(() => classifier.CallCount >= 1, "ИИ попытался выполнить инференс");
+        transport.PushEncodedFrame(new byte[] { 1 });
+        await WaitUntilAsync(
+            () => playback.GetAttentionChanges().Count > 0 && playback.GetAttentionChanges()[^1],
+            "DSP fallback включает attention при недоступном ИИ");
+        Assert.True(playback.GetAttentionChanges()[^1]);
+    }
+
+    [Fact]
+    public async Task Parent_во_время_прогрева_ИИ_работает_DSP_fallback()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        var classifier = new FakeCryClassifier { AlwaysFail = true };
+        var crySettings = new FakeCryDetectionSettings();
+        await using var coordinator = harness.Create(
+            DeviceRole.Parent,
+            cryClassifier: classifier,
+            crySettings: crySettings);
+        await StartFlowingParentAsync(harness, coordinator, transport);
+        var playback = harness.Playback.LastSession!;
+
+        // Окно ИИ (46 800 сэмплов) ещё не набрано: 20 кадров = 19 200 сэмплов.
+        await WaitUntilAsync(
+            () => (coordinator.Snapshot!.Telemetry?.ReceivedFrames ?? 0) >= 1,
+            "первый кадр обработан");
+        for (var index = 0; index < 20; index++)
+        {
+            transport.PushEncodedFrame(new byte[] { 1 });
+        }
+
+        await WaitUntilAsync(
+            () => playback.GetAttentionChanges().Count > 0 && playback.GetAttentionChanges()[^1],
+            "DSP fallback включает attention во время прогрева ИИ");
+        await AdvanceTimeAsync(harness.Time, TimeSpan.FromMilliseconds(400));
+        Assert.Equal(0, classifier.CallCount);
     }
 
     [Fact]

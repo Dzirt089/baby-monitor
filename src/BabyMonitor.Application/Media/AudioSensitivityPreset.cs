@@ -62,4 +62,53 @@ public static class AudioSensitivityPresets
             preset,
             "Неизвестный пресет чувствительности детектора громкости."),
     };
+
+    /// <summary>
+    /// Возвращает пороги подтверждения плача нейроклассификатором для пресета чувствительности
+    /// (D14): чем выше чувствительность, тем ниже пороги вероятности.
+    /// </summary>
+    /// <param name="preset">Пресет чувствительности.</param>
+    /// <returns>Пороги входа и выхода вероятности 0…1 для <see cref="CryAttentionPolicy"/>.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">Пресет неизвестен.</exception>
+    public static (double Enter, double Exit) GetCryThresholds(AudioSensitivityPreset preset) => preset switch
+    {
+        AudioSensitivityPreset.VeryLow => (0.75d, 0.55d),
+        AudioSensitivityPreset.Low => (0.65d, 0.45d),
+        AudioSensitivityPreset.Normal => (0.55d, 0.35d),
+        AudioSensitivityPreset.High => (0.45d, 0.25d),
+        AudioSensitivityPreset.VeryHigh => (0.35d, 0.20d),
+        _ => throw new ArgumentOutOfRangeException(
+            nameof(preset),
+            preset,
+            "Неизвестный пресет чувствительности детектора громкости."),
+    };
+
+    /// <summary>
+    /// Восстанавливает пресет чувствительности по порогу входа из <see cref="AudioLevelOptions.LoudThresholdDb"/>.
+    /// Используется, когда доступны только опции DSP-детектора (источник <c>IAudioDetectionSettings</c>),
+    /// а нейродетектору нужен пресет для <see cref="GetCryThresholds"/>.
+    /// </summary>
+    /// <param name="loudThresholdDb">Порог входа детектора в dBFS.</param>
+    /// <returns>Ближайший пресет; при значении вне шкалы — <see cref="AudioSensitivityPreset.Normal"/>.</returns>
+    public static AudioSensitivityPreset FromLoudThresholdDb(double loudThresholdDb)
+    {
+        if (!double.IsFinite(loudThresholdDb))
+        {
+            return AudioSensitivityPreset.Normal;
+        }
+
+        var best = AudioSensitivityPreset.Normal;
+        var bestDistance = double.MaxValue;
+        foreach (var preset in Enum.GetValues<AudioSensitivityPreset>())
+        {
+            var distance = Math.Abs(GetLoudThresholdDb(preset) - loudThresholdDb);
+            if (distance < bestDistance)
+            {
+                bestDistance = distance;
+                best = preset;
+            }
+        }
+
+        return best;
+    }
 }

@@ -1,4 +1,5 @@
 using Android.Content;
+using BabyMonitor.Application.Abstractions.Audio;
 using BabyMonitor.Application.Abstractions.Security;
 using BabyMonitor.Application.Media;
 using BabyMonitor.Application.Monitoring;
@@ -30,15 +31,20 @@ internal sealed class MediaSessionFactory : IMonitoringMediaSessionFactory
     private readonly IPairingKeyStore _keyStore = new AndroidKeystorePairingKeyStore();
     private readonly AndroidTrustedDeviceStore _trustedStore;
     private readonly TimeProvider _timeProvider = TimeProvider.System;
+    private readonly ICryDetectionSettings? _crySettings;
 
     /// <summary>Создаёт фабрику media-сеансов приложения.</summary>
     /// <param name="context">Android context (Application; Activity не удерживается).</param>
+    /// <param name="crySettings">
+    /// Необязательный источник тумблера «Распознавать плач (ИИ)» (D14); null — ИИ включён.
+    /// </param>
     /// <exception cref="ArgumentNullException"><paramref name="context"/> равен null.</exception>
-    public MediaSessionFactory(Context context)
+    public MediaSessionFactory(Context context, ICryDetectionSettings? crySettings = null)
     {
         ArgumentNullException.ThrowIfNull(context);
         _context = context.ApplicationContext ?? context;
         _trustedStore = new AndroidTrustedDeviceStore(_context);
+        _crySettings = crySettings;
     }
 
     /// <inheritdoc />
@@ -80,6 +86,7 @@ internal sealed class MediaSessionFactory : IMonitoringMediaSessionFactory
 
         ConcentusAudioCodec? codec = null;
         AndroidConnectivityMonitor? connectivity = null;
+        ICryClassifier? cryClassifier = null;
         try
         {
             var localNetworkPermission = new ContextLocalNetworkPermission(_context);
@@ -94,6 +101,13 @@ internal sealed class MediaSessionFactory : IMonitoringMediaSessionFactory
             var playback = new AndroidAudioPlayback(_context);
             codec = new ConcentusAudioCodec();
             connectivity = new AndroidConnectivityMonitor(_context);
+            if (role is DeviceRole.Parent)
+            {
+                // D14: модель читается из вшитого asset-а один раз; при любой ошибке загрузки
+                // классификатор null — координатор остаётся на DSP-only fallback.
+                cryClassifier = CreateCryClassifier();
+            }
+
             var coordinator = new MonitoringMediaCoordinator(
                 role,
                 discovery,
@@ -112,17 +126,32 @@ internal sealed class MediaSessionFactory : IMonitoringMediaSessionFactory
                 // Единый источник heartbeat-порога: coordinator health/watchdog должен использовать
                 // то же значение, что и transport (иначе алерты/детект срабатывают раньше времени).
                 heartbeatTimeout: transportOptions.HeartbeatTimeout,
-                cleanupFailureObserver: cleanupFailureObserver);
+                cleanupFailureObserver: cleanupFailureObserver,
+                cryClassifier: cryClassifier,
+                crySettings: _crySettings);
 
-            // Успешный путь: владение codec и connectivity переходит к сессии; ниже их не освобождаем.
+            // Успешный путь: владение codec, connectivity и классификатором плача переходит к сессии;
+            // ниже их не освобождаем.
             return Result<MonitoringMediaSession>.Success(
                 new MonitoringMediaSession(coordinator, codec, connectivity, cleanupFailureObserver));
         }
         catch (Exception)
         {
             // Создание зависимостей упало на середине: освобождаем то, что успели создать до сбоя
-            // и ещё не передано в успешный результат, чтобы Android-ресурсы (codec, network callbacks)
-            // не остались висеть. Ошибки очистки только логируем — исходное исключение важнее.
+            // и ещё не передано в успешный результат, чтобы Android-ресурсы (codec, network callbacks,
+            // ONNX-сессия) не остались висеть. Ошибки очистки только логируем — исходное исключение важнее.
+            if (cryClassifier is not null)
+            {
+                try
+                {
+                    cryClassifier.Dispose();
+                }
+                catch (Exception cleanupException)
+                {
+                    cleanupFailureObserver(cleanupException);
+                }
+            }
+
             if (codec is not null)
             {
                 try
@@ -148,6 +177,29 @@ internal sealed class MediaSessionFactory : IMonitoringMediaSessionFactory
             }
 
             throw;
+        }
+    }
+
+    private ICryClassifier? CreateCryClassifier()
+    {
+        try
+        {
+            var (modelBytes, contract) = CryModelAssets.Load(_context.Assets!);
+            var classifier = new OnnxCryClassifier(modelBytes, contract);
+            if (!classifier.IsAvailable)
+            {
+                classifier.Dispose();
+                return null;
+            }
+
+            return classifier;
+        }
+        catch (Exception exception)
+        {
+            // D14: ошибка загрузки/валидации модели не роняет сеанс — DSP-only fallback; в лог
+            // попадает только тип исключения (без аудио, путей и PII).
+            global::Android.Util.Log.Warn(MediaLogTag, "Cry model unavailable: " + exception.GetType().Name);
+            return null;
         }
     }
 }

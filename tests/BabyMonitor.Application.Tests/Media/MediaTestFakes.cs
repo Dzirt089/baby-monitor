@@ -956,6 +956,71 @@ internal sealed class FakeAudioDetectionSettings : IAudioDetectionSettings
     public AudioLevelOptions Current { get; set; } = new();
 }
 
+/// <summary>
+/// Fake ICryClassifier: отдаёт заранее заданную вероятность или очередь типизированных
+/// результатов и считает вызовы/длины окна.
+/// </summary>
+internal sealed class FakeCryClassifier : ICryClassifier
+{
+    private readonly object _sync = new();
+    private readonly Queue<Result<float>> _results = new();
+    private readonly List<int> _sampleLengths = new();
+    private float _probability = 0.9f;
+
+    public bool IsAvailable { get; set; } = true;
+
+    /// <summary>Все вызовы возвращают типизированную ошибку инференса.</summary>
+    public bool AlwaysFail { get; set; }
+
+    public int CallCount { get; private set; }
+
+    public int DisposeCalls { get; private set; }
+
+    public IReadOnlyList<int> SampleLengths
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _sampleLengths.ToArray();
+            }
+        }
+    }
+
+    public void SetProbability(float probability) => _probability = probability;
+
+    public void Enqueue(Result<float> result)
+    {
+        lock (_sync)
+        {
+            _results.Enqueue(result);
+        }
+    }
+
+    public Result<float> ClassifyCry(ReadOnlySpan<float> samples16k)
+    {
+        lock (_sync)
+        {
+            CallCount++;
+            _sampleLengths.Add(samples16k.Length);
+            if (AlwaysFail)
+            {
+                return Result<float>.Failure(new Error("audio.cry.inference_failed", "Ошибка инференса."));
+            }
+
+            return _results.Count > 0 ? _results.Dequeue() : Result<float>.Success(_probability);
+        }
+    }
+
+    public void Dispose() => DisposeCalls++;
+}
+
+/// <summary>Fake ICryDetectionSettings: тумблер «Распознавать плач (ИИ)».</summary>
+internal sealed class FakeCryDetectionSettings : ICryDetectionSettings
+{
+    public bool CryAiEnabled { get; set; } = true;
+}
+
 /// <summary>Fake IConnectivityMonitor: тест поднимает NetworkChanged вручную.</summary>
 internal sealed class FakeConnectivityMonitor : IConnectivityMonitor
 {

@@ -110,6 +110,8 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
     private readonly string? _peerFingerprintShort;
     private readonly Action<Exception>? _cleanupFailureObserver;
     private readonly IAudioDetectionSettings? _detectionSettings;
+    private readonly ICryClassifier? _cryClassifier;
+    private readonly ICryDetectionSettings? _crySettings;
 
     private MediaSessionSnapshot? _snapshot;
     private MonitoringSession? _session;
@@ -133,6 +135,7 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
     private int _audioLevelPercent;
     private long _lastAudioLevelPublishAtUnixMilliseconds = -1;
     private bool _connectedThisRun;
+    private int _cryClassifierDisposed;
 
     /// <summary>Создаёт координатор media-сеанса для одной роли.</summary>
     /// <param name="role">Роль локального устройства: Child или Parent.</param>
@@ -179,6 +182,17 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
     /// <see cref="IAudioDetectionSettings.Current"/> и при смене применяет настройки к детектору на
     /// лету (<see cref="AudioLevelDetector.UpdateOptions"/>). null — настройки по умолчанию.
     /// </param>
+    /// <param name="cryClassifier">
+    /// Необязательный локальный нейроклассификатор плача Parent (D14). Если задан, координатор на
+    /// каждой попытке Parent создаёт <see cref="CryDetector"/>, подаёт ему PCM после декодирования
+    /// и при готовом/доступном ИИ комбинирует DSP-attention с подтверждением плача; при ошибке
+    /// загрузки/инференса автоматически остаётся DSP-fallback. null — поведение прежнее (DSP-only).
+    /// Владение: координатор освобождает классификатор в <see cref="DisposeAsync"/>.
+    /// </param>
+    /// <param name="crySettings">
+    /// Необязательный источник тумблера «Распознавать плач (ИИ)» (D14). null — ИИ считается
+    /// включённым, если передан <paramref name="cryClassifier"/>.
+    /// </param>
     /// <exception cref="ArgumentException">Роль Unknown/неизвестна или fingerprint некорректен.</exception>
     /// <exception cref="ArgumentNullException">Любой обязательный порт/политика/время равны null.</exception>
     /// <exception cref="ArgumentOutOfRangeException">Пороги heartbeat/alarm не положительны.</exception>
@@ -199,7 +213,9 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
         TimeSpan? parentAlarmThreshold = null,
         TimeSpan? reconnectAttemptTimeout = null,
         Action<Exception>? cleanupFailureObserver = null,
-        IAudioDetectionSettings? detectionSettings = null)
+        IAudioDetectionSettings? detectionSettings = null,
+        ICryClassifier? cryClassifier = null,
+        ICryDetectionSettings? crySettings = null)
     {
         if (role is not (DeviceRole.Child or DeviceRole.Parent))
         {
@@ -252,6 +268,8 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
         _parentLossAlarm = new ParentLossAlarm(timeProvider, parentAlarmThreshold);
         _cleanupFailureObserver = cleanupFailureObserver;
         _detectionSettings = detectionSettings;
+        _cryClassifier = cryClassifier;
+        _crySettings = crySettings;
         _parentLossAlarm.AlarmChanged += OnParentAlarmChanged;
         _connectivity.NetworkChanged += OnNetworkChanged;
     }
@@ -588,6 +606,21 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
             catch (OperationCanceledException)
             {
                 // Run task завершился отменой — штатное завершение освобождения.
+            }
+        }
+
+        // D14: классификатор плача принадлежит координатору (создан composition root-ом под
+        // конкретную сессию) и освобождается после завершения run task, когда детектор уже
+        // остановлен; ошибка освобождения не должна подменять исход DisposeAsync.
+        if (_cryClassifier is not null && Interlocked.Exchange(ref _cryClassifierDisposed, 1) == 0)
+        {
+            try
+            {
+                _cryClassifier.Dispose();
+            }
+            catch (Exception exception)
+            {
+                NotifyCleanupFailure(exception);
             }
         }
     }
@@ -1516,6 +1549,7 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
         var attentionActive = false;
         var appliedDetectionOptions = _detectionSettings?.Current;
         var levelDetector = new AudioLevelDetector(appliedDetectionOptions);
+        var cryDetector = CreateCryDetector();
         var playbackBackoff = new AudioRecoveryBackoff();
         var pendingReleases = new List<Task>();
 
@@ -1542,6 +1576,11 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
 
             using var mediaCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             using var receiveCts = CancellationTokenSource.CreateLinkedTokenSource(mediaCts.Token);
+            if (cryDetector is not null)
+            {
+                await cryDetector.StartAsync(mediaCts.Token).ConfigureAwait(false);
+            }
+
             var mediaFlowingFlag = new bool[1];
             using var watchdog = StartMediaWatchdog(
                 failure,
@@ -1726,7 +1765,12 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
                             }
                         }
 
-                        var attention = levelDetector.Process(pcmBuffer.AsSpan(0, decodedBytes));
+                        // D14: ИИ-детектор плача получает каждый декодированный кадр PCM (только RAM)
+                        // и анализирует окно в собственной фоновой задаче, не в аудио-цикле 20 мс.
+                        cryDetector?.PushFrame(pcmBuffer.AsSpan(0, decodedBytes));
+
+                        var dspAttention = levelDetector.Process(pcmBuffer.AsSpan(0, decodedBytes));
+                        var attention = CombineAttention(dspAttention, cryDetector);
                         if (_role is DeviceRole.Parent)
                         {
                             UpdateAudioLevelPercent(levelDetector.LevelPercent, mediaCts.Token);
@@ -1851,7 +1895,62 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
             }
 
             await ReleasePlaybackAsync(playback);
+            if (cryDetector is not null)
+            {
+                try
+                {
+                    await cryDetector.DisposeAsync().ConfigureAwait(false);
+                }
+                catch (Exception exception)
+                {
+                    // Очистка фонового ИИ-детектора не подменяет исход попытки (D14: ошибка
+                    // классификатора не роняет сессию); наблюдатель получает тип исключения.
+                    NotifyCleanupFailure(exception);
+                }
+            }
         }
+    }
+
+    private CryDetector? CreateCryDetector()
+    {
+        if (_cryClassifier is null || _role is not DeviceRole.Parent)
+        {
+            return null;
+        }
+
+        return new CryDetector(
+            _cryClassifier,
+            _crySettings ?? AlwaysEnabledCryDetectionSettings.Instance,
+            CurrentSensitivityPreset,
+            _timeProvider);
+    }
+
+    private AudioSensitivityPreset CurrentSensitivityPreset()
+    {
+        var loudThresholdDb = _detectionSettings?.Current.LoudThresholdDb
+            ?? AudioLevelOptions.DefaultLoudThresholdDb;
+        return AudioSensitivityPresets.FromLoudThresholdDb(loudThresholdDb);
+    }
+
+    private bool CombineAttention(bool dspAttention, CryDetector? cryDetector)
+    {
+        if (cryDetector is null
+            || !cryDetector.IsReady
+            || !(_crySettings?.CryAiEnabled ?? true)
+            || !cryDetector.IsAvailable)
+        {
+            return dspAttention;
+        }
+
+        return dspAttention && cryDetector.IsCryConfirmed;
+    }
+
+    /// <summary>Источник настроек ИИ по умолчанию: классификатор включён, если тумблер не передан.</summary>
+    private sealed class AlwaysEnabledCryDetectionSettings : ICryDetectionSettings
+    {
+        public static AlwaysEnabledCryDetectionSettings Instance { get; } = new();
+
+        public bool CryAiEnabled => true;
     }
 
     private async Task<Error?> TrySendSilenceFrameAsync(

@@ -339,6 +339,62 @@ NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FO
 DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT
 OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
+## Microsoft.ML.OnnxRuntime (NuGet)
+
+- Пакет: `Microsoft.ML.OnnxRuntime` (+ транзитивный `Microsoft.ML.OnnxRuntime.Managed`) —
+  оффлайн-инференс классификатора плача (D14), только в `BabyMonitor.Infrastructure`.
+- Зафиксированная версия: **1.22.1** (пин в `Directory.Packages.props`). Версия 1.20.1 тоже
+  поддерживает Android, но её `libonnxruntime4j_jni.so` не выровнен на 16 КБ (`XA0141`, Android 16);
+  в 1.22.1+ исправлено (microsoft/onnxruntime#24902).
+- Upstream: <https://github.com/microsoft/onnxruntime>
+- Лицензия: MIT (Copyright (c) Microsoft Corporation), <https://github.com/microsoft/onnxruntime/blob/main/LICENSE>.
+- Проверено: `dotnet list ... package --vulnerable --include-transitive` — уязвимых пакетов нет.
+- Нативные библиотеки для Android (`runtimes/android/native/onnxruntime.aar` → `libonnxruntime.so`,
+  `libonnxruntime4j_jni.so`) и win-x64 (для тестов) входят в пакет.
+
+Текст лицензии MIT (из пакета `LICENSE`):
+
+```
+MIT License
+
+Copyright (c) Microsoft Corporation
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software
+and associated documentation files (the "Software"), to deal in the Software without restriction,
+including without limitation the rights to use, copy, modify, merge, publish, distribute,
+sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or
+substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT
+NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+## Модель YAMNet (ONNX, INT8) и метки AudioSet (asset в APK)
+
+- Файл: `src/BabyMonitor.App/Assets/cry_yamnet_int8.onnx`, 4 981 490 байт,
+  SHA-256 `dfd1982cc29ca31248493185f070b096aa3e913e2f1b2fd3bbd99758b7c399d0`;
+  `src/BabyMonitor.App/Assets/cry_labels.txt`, 6 230 байт,
+  SHA-256 `8e1267a120c1932b7273c0d0e0c5529edbb9a35512b437b1c8982baa59047051`.
+- Источник ONNX: <https://huggingface.co/zeropointnine/yamnet-onnx> (коммит
+  `ac2ca3bd45d12ec1f19f1144205ea529b4e9dedf`, файл `yamnet.onnx` — 16 093 603 байт,
+  SHA-256 `1510041dce24a2e9e84ec546807ac408ae496da6d1ed41bc3ccba649623f8e19`).
+- Апстрим: Google YAMNet, <https://github.com/tensorflow/models/tree/master/research/audioset/yamnet>
+  (Manoj Plakal, Dan Ellis), веса `yamnet.h5` — <https://storage.googleapis.com/audioset/yamnet.h5>.
+- Лицензия: Apache License 2.0 (Copyright 2019 The TensorFlow Authors). Названия классов —
+  онтология AudioSet Google (CC BY-SA 4.0 / CC BY 4.0).
+- Изменения: динамическое INT8-квантование по весам (`onnxruntime.quantization.quantize_dynamic`,
+  `QUInt8`), метки переписаны в `cry_labels.txt` в порядке выходов модели.
+- Класс `Baby cry, infant cry` — индекс 20. Модель и метки вшиты в APK, читаются локально
+  (`AssetManager`) без сети; подробности, контракт и оценка — `docs/product/cry-model-card.md`.
+
+Текст лицензии Apache License 2.0 воспроизведён ниже в разделе ZXing.Net (та же лицензия).
+
 ## Прочие зависимости
 
 - Тестовые пакеты (xUnit, Microsoft.NET.Test.Sdk, coverlet.collector, xunit.runner.visualstudio)
@@ -348,12 +404,13 @@ OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWA
 
 ## Сверка версий (по факту)
 
-Сверено с `Directory.Packages.props` (central package management) на 2026-12-15:
+Сверено с `Directory.Packages.props` (central package management) на 2026-12-16:
 
 | Пакет | Версия (Directory.Packages.props) | Примечание |
 |---|---|---|
 | SIPSorcery | 10.0.17 | BSD-3-Clause + Additional Use Restriction; проверка владельцем/юристом перед публикацией |
 | ZXing.Net | 0.16.11 | Apache-2.0 (только QR pairing) |
+| Microsoft.ML.OnnxRuntime | 1.22.1 | MIT; оффлайн-инференс плача (D14), Android + win-x64 (тесты) |
 | coverlet.collector | 10.1.0 | тестовая зависимость, не входит в APK |
 | Microsoft.NET.Test.Sdk | 18.11.0 | тестовая зависимость, не входит в APK |
 | xunit | 2.9.3 | тестовая зависимость, не входит в APK |
