@@ -57,6 +57,12 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
     private const int MaxPeerConnectCandidates = 5;
 
     private static readonly TimeSpan MediaWatchdogPeriod = TimeSpan.FromMilliseconds(500);
+
+    /// <summary>
+    /// D2: на reconnect-попытке первый аудиокадр ждётся дольше первичного MediaTimeout (2 с):
+    /// медленный старт Child или пересоздание playback не должны срывать попытку за 2 с.
+    /// </summary>
+    private static readonly TimeSpan ReconnectFirstFrameTimeout = TimeSpan.FromSeconds(8);
     private static readonly TimeSpan AlarmWatchdogPeriod = TimeSpan.FromMilliseconds(500);
     private static readonly TimeSpan LiveSnapshotRefreshPeriod = TimeSpan.FromSeconds(1);
     private const int AudioLevelPublishIntervalMilliseconds = 100;
@@ -811,7 +817,7 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
             heartbeatHandler = (_, _) => OnHeartbeat(heartbeatSeen);
             transport.HeartbeatReceived += heartbeatHandler;
             UpdateTransportState(transport.State);
-            PublishConnected();
+            var connectedAt = PublishConnected();
 
             var captureResult = await _capture.StartAsync(new AudioCaptureOptions(_codec.Format), ct);
             if (captureResult.IsSuccess)
@@ -834,7 +840,9 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
                 runToken,
                 ct,
                 heartbeatSeen,
-                attemptGeneration);
+                attemptGeneration,
+                connectedAt,
+                isReconnect: !initial);
             // Владение capture переходит media loop-у: он освобождает и исходную, и пересозданную
             // сессию, поэтому outer finally не должен делать это повторно.
             capture = null;
@@ -1067,7 +1075,7 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
             heartbeatHandler = (_, _) => OnHeartbeat(heartbeatSeen);
             transport.HeartbeatReceived += heartbeatHandler;
             UpdateTransportState(transport.State);
-            PublishConnected();
+            var connectedAt = PublishConnected();
 
             var playbackResult = await _playback.StartAsync(new AudioPlaybackOptions(_codec.Format), ct);
             if (playbackResult.IsSuccess)
@@ -1090,7 +1098,9 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
                 runToken,
                 ct,
                 heartbeatSeen,
-                attemptGeneration);
+                attemptGeneration,
+                connectedAt,
+                isReconnect: !initial);
             // Владение playback переходит media loop-у: он освобождает и исходную, и пересозданную
             // сессию, поэтому outer finally не должен делать это повторно.
             playback = null;
@@ -1156,7 +1166,9 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
         CancellationToken runToken,
         CancellationToken ct,
         bool[] heartbeatSeen,
-        long attemptGeneration)
+        long attemptGeneration,
+        DateTimeOffset connectedAt,
+        bool isReconnect)
     {
         var failure = new TaskCompletionSource<Error>(TaskCreationOptions.RunContinuationsAsynchronously);
         var mediaFlowing = false;
@@ -1194,7 +1206,13 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
 
             using var mediaCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             var mediaFlowingFlag = new bool[1];
-            using var watchdog = StartMediaWatchdog(failure, mediaFlowingFlag, heartbeatSeen, attemptGeneration);
+            using var watchdog = StartMediaWatchdog(
+                failure,
+                mediaFlowingFlag,
+                heartbeatSeen,
+                attemptGeneration,
+                connectedAt,
+                isReconnect);
             var pcmFrameBytes = _codec.Format.Frame20MsBytes;
             var pcmBuffer = new byte[pcmFrameBytes];
             var encodedBuffer = new byte[_codec.MaxEncodedBytes];
@@ -1461,7 +1479,9 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
         CancellationToken runToken,
         CancellationToken ct,
         bool[] heartbeatSeen,
-        long attemptGeneration)
+        long attemptGeneration,
+        DateTimeOffset connectedAt,
+        bool isReconnect)
     {
         var failure = new TaskCompletionSource<Error>(TaskCreationOptions.RunContinuationsAsynchronously);
         var mediaFlowing = false;
@@ -1493,10 +1513,19 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
             }
 
             using var mediaCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            using var receiveCts = CancellationTokenSource.CreateLinkedTokenSource(mediaCts.Token);
             var mediaFlowingFlag = new bool[1];
-            using var watchdog = StartMediaWatchdog(failure, mediaFlowingFlag, heartbeatSeen, attemptGeneration);
+            using var watchdog = StartMediaWatchdog(
+                failure,
+                mediaFlowingFlag,
+                heartbeatSeen,
+                attemptGeneration,
+                connectedAt,
+                isReconnect);
             var pcmBuffer = new byte[_codec.Format.Frame20MsBytes];
-            var received = transport.ReceiveAudioAsync(mediaCts.Token).GetAsyncEnumerator(mediaCts.Token);
+            // Отдельный receiveCts для перечисления: при TerminalFailure отменяется только оно,
+            // а mediaCts остаётся живым для остальных операций попытки.
+            var received = transport.ReceiveAudioAsync(receiveCts.Token).GetAsyncEnumerator(receiveCts.Token);
             Task<bool>? moveTask = null;
             Task? playbackRetryDelay = null;
             try
@@ -1580,7 +1609,9 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
                             }
                             else if (!IsRecoverableAudioFailure(retryResult.Error!))
                             {
-                                await CancelAndObserveAsync(mediaCts, moveTask);
+                                // F04: отменяем только receive-подписку, не mediaCts, чтобы отмена
+                                // не влияла на исход попытки и last-error не подменялся.
+                                await CancelAndObserveAsync(receiveCts, moveTask);
                                 return AttemptOutcome.TerminalFailure(retryResult.Error!);
                             }
 
@@ -1759,7 +1790,16 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
             }
             finally
             {
-                await received.DisposeAsync();
+                try
+                {
+                    await received.DisposeAsync();
+                }
+                catch (Exception exception)
+                {
+                    // F04: ошибка DisposeAsync перечисления (например, после отмены) не должна
+                    // подменять исход попытки — TerminalFailure остаётся терминальным.
+                    NotifyCleanupFailure(exception);
+                }
             }
         }
         finally
@@ -2143,11 +2183,20 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
         TaskCompletionSource<Error> failure,
         bool[] mediaFlowing,
         bool[] heartbeatSeen,
-        long attemptGeneration)
+        long attemptGeneration,
+        DateTimeOffset connectedAt,
+        bool isReconnect)
     {
         var startedAt = _timeProvider.GetUtcNow();
         return _timeProvider.CreateTimer(
-            _ => OnMediaWatchdogTick(failure, mediaFlowing, heartbeatSeen, attemptGeneration, startedAt),
+            _ => OnMediaWatchdogTick(
+                failure,
+                mediaFlowing,
+                heartbeatSeen,
+                attemptGeneration,
+                startedAt,
+                connectedAt,
+                isReconnect),
             null,
             MediaWatchdogPeriod,
             MediaWatchdogPeriod);
@@ -2158,7 +2207,9 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
         bool[] mediaFlowing,
         bool[] heartbeatSeen,
         long attemptGeneration,
-        DateTimeOffset startedAt)
+        DateTimeOffset startedAt,
+        DateTimeOffset connectedAt,
+        bool isReconnect)
     {
         if (Volatile.Read(ref _disposed))
         {
@@ -2194,8 +2245,11 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
             // Первый аудиокадр ещё не пришёл: если media path не подтвердился за порог, это
             // «signaling поднят, звука нет» — Degraded/Reconnecting (FR-018/FR-021). Проверка
             // отдельная от SessionHealthMonitor, потому что при полном отсутствии кадров media
-            // оценивается как Inactive, а не Stalled.
-            if (now - startedAt >= _healthMonitor.MediaTimeout
+            // оценивается как Inactive, а не Stalled. Порог отсчитывается от PublishConnected
+            // попытки; на reconnect-попытке он увеличен (D2), чтобы медленный старт Child или
+            // пересоздание playback не срывали попытку за 2 с.
+            var mediaTimeout = isReconnect ? ReconnectFirstFrameTimeout : _healthMonitor.MediaTimeout;
+            if (now - connectedAt >= mediaTimeout
                 && failure.TrySetResult(new Error(
                     RealtimeTransportErrorCodes.MediaFlowLost,
                     "Media path не подтвердился: первый аудиокадр не пришёл.")))
@@ -2331,8 +2385,11 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
         });
     }
 
-    private void PublishConnected()
+    private DateTimeOffset PublishConnected()
     {
+        // Момент PublishConnected — точка отсчёта ожидания первого кадра (D2): первичная
+        // попытка ждёт MediaTimeout, reconnect-попытка — ReconnectFirstFrameTimeout.
+        var connectedAt = _timeProvider.GetUtcNow();
         PublishTransition(MediaSessionState.Connected, null, session =>
         {
             if (session.State is MonitoringState.Connecting)
@@ -2340,6 +2397,7 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
                 session.MarkConnected();
             }
         });
+        return connectedAt;
     }
 
     private void PublishMediaFlowing()

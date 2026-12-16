@@ -634,13 +634,15 @@ public sealed class MonitoringMediaCoordinatorTests
         transport.Fail(new Error(RealtimeTransportErrorCodes.MediaFlowLost, "Media-поток потерян."));
         await WaitForStateAsync(coordinator, MediaSessionState.Reconnecting);
 
-        // Backoff (2.5 с) больше media timeout (2 с). Новый attempt не получает ни одного кадра:
-        // first-frame watchdog (не health-stall старого кадра) обязан перевести сеанс в reconnect.
+        // Backoff (2.5 с) больше первичного media timeout (2 с). Новый reconnect-attempt не получает
+        // ни одного кадра: first-frame watchdog (не health-stall старого кадра) обязан перевести
+        // сеанс в reconnect. По D2 на reconnect-попытке первый кадр ждётся 8 с, поэтому ждём 9 с
+        // (меньше heartbeat-порога 10 с, чтобы сработал именно first-frame watchdog).
         await AdvanceUntilAsync(harness.Time, () => harness.Listener.StartCalls >= 2, "повторная попытка");
         await WaitForStateAsync(coordinator, MediaSessionState.Connected);
         await WaitUntilAsync(() => harness.Time.PendingTimerCount > 0, "first-frame watchdog");
 
-        harness.Time.Advance(TimeSpan.FromSeconds(5));
+        harness.Time.Advance(TimeSpan.FromSeconds(9));
         await WaitForStateAsync(coordinator, MediaSessionState.Reconnecting);
         Assert.Equal(MediaSessionState.Reconnecting, coordinator.Snapshot!.State);
         var stop = await coordinator.StopAsync(CancellationToken.None);
@@ -825,6 +827,55 @@ public sealed class MonitoringMediaCoordinatorTests
         Assert.Equal(DeviceRole.Parent, reconnect.Role);
         var stop = await coordinator.StopAsync(CancellationToken.None);
         Assert.True(stop.IsSuccess);
+        Assert.Equal(MediaSessionState.Stopped, stop.Value.State);
+    }
+
+    [Fact]
+    public async Task Parent_на_reconnect_медленный_первый_кадр_не_срывает_попытку_за_2с()
+    {
+        var harness = new Harness();
+        var transports = new List<FakeRealtimeTransportSession>();
+        harness.Transport.ConnectHandler = _ =>
+        {
+            var session = new FakeRealtimeTransportSession();
+            transports.Add(session);
+            return Task.FromResult(Result<IRealtimeTransportSession>.Success(session));
+        };
+        harness.Discovery.AutoPeer = CreatePeer();
+        await using var coordinator = harness.Create(DeviceRole.Parent);
+
+        await coordinator.StartAsync(CancellationToken.None);
+        await WaitForStateAsync(coordinator, MediaSessionState.Connected);
+        await WaitUntilAsync(() => harness.Playback.LastSession is not null, "playback стартовал");
+        transports[0].PushEncodedFrame(new byte[] { 1 });
+        await WaitForStateAsync(coordinator, MediaSessionState.MediaFlowing);
+
+        transports[0].Fail(new Error(RealtimeTransportErrorCodes.MediaFlowLost, "Media-поток потерян."));
+        await WaitForStateAsync(coordinator, MediaSessionState.Reconnecting);
+
+        await AdvanceUntilAsync(
+            harness.Time,
+            () => harness.Discovery.StartCalls >= 2 && transports.Count >= 2,
+            "вторая попытка подключения");
+        await WaitForStateAsync(coordinator, MediaSessionState.Connected);
+        await WaitUntilAsync(() => harness.Playback.Sessions.Count >= 2, "playback второго attempt");
+
+        // D2: на reconnect-попытке первый кадр ждётся 8 с от PublishConnected. 3 с без кадра
+        // не должны срывать попытку (первичный порог 2 с к reconnect не применяется).
+        await AdvanceTimeAsync(harness.Time, TimeSpan.FromSeconds(3));
+
+        Assert.NotEqual(MediaSessionState.Failed, coordinator.Snapshot!.State);
+        Assert.Equal(2, harness.Discovery.StartCalls);
+        Assert.Equal(2, harness.Transport.ConnectCalls);
+        Assert.Equal(2, harness.Playback.StartCalls);
+
+        var recovered = transports[1];
+        recovered.RaiseHeartbeat();
+        recovered.PushEncodedFrame(new byte[] { 2 });
+        await WaitForStateAsync(coordinator, MediaSessionState.MediaFlowing);
+
+        Assert.Equal(MediaSessionState.MediaFlowing, coordinator.Snapshot!.State);
+        var stop = await coordinator.StopAsync(CancellationToken.None);
         Assert.Equal(MediaSessionState.Stopped, stop.Value.State);
     }
 
@@ -2277,26 +2328,33 @@ public sealed class MonitoringMediaCoordinatorTests
     }
 
     [Fact]
-    public async Task Parent_не_recoverable_ошибка_ретрая_playback_даёт_terminal_Failed()
+    public async Task Parent_терминальная_ошибка_ретрая_playback_не_маскируется_SessionLost()
     {
         var harness = new Harness();
-        var transport = new FakeRealtimeTransportSession();
+        var observedCleanupFailures = new ConcurrentQueue<Exception>();
+        var transport = new DisposeThrowingRealtimeTransportSession(
+            new InvalidOperationException("Receive enumerator dispose failed."));
         harness.Transport.ConnectHandler = _ =>
             Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
         harness.Playback.StartErrorSequence.Enqueue(
             new Error(AudioErrorCodes.PlaybackUnavailable, "Идёт звонок."));
         harness.Playback.StartErrorSequence.Enqueue(
             new Error(AudioErrorCodes.BufferUnavailable, "Буфер вывода недоступен."));
-        await using var coordinator = harness.Create(DeviceRole.Parent);
+        await using var coordinator = harness.Create(
+            DeviceRole.Parent,
+            cleanupFailureObserver: observedCleanupFailures.Enqueue);
         await coordinator.StartAsync(CancellationToken.None);
         harness.Discovery.LastSession!.AddPeer(CreatePeer());
         await WaitForStateAsync(coordinator, MediaSessionState.Connected);
         await WaitUntilAsync(() => harness.Playback.StartCalls == 1, "первый старт playback");
 
+        // F04: исключение DisposeAsync перечисления не должно подменять терминальную ошибку
+        // ретрая playback на SessionLost/SetupFailure от отменённого mediaCts.
         var failed = await WaitForStateAsyncWithTimeAsync(harness.Time, coordinator, MediaSessionState.Failed);
 
         Assert.Equal(AudioErrorCodes.BufferUnavailable, failed.Error!.Code);
         Assert.Equal(MediaSessionState.Failed, coordinator.Snapshot!.State);
+        Assert.Contains(observedCleanupFailures, exception => exception is InvalidOperationException);
     }
 
     [Fact]
@@ -2398,6 +2456,86 @@ public sealed class MonitoringMediaCoordinatorTests
 
         Assert.Equal(MediaSessionState.Stopped, stop.Value.State);
         Assert.Contains(observed, exception => exception is InvalidOperationException);
+    }
+
+    /// <summary>
+    /// Transport-двойник для F04: перечисление ReceiveAudioAsync отдаёт кадры как fake, но
+    /// DisposeAsync его enumerator-а бросает заданное исключение (как адаптер при отмене).
+    /// </summary>
+    private sealed class DisposeThrowingRealtimeTransportSession : IRealtimeTransportSession
+    {
+        private readonly FakeRealtimeTransportSession _inner = new();
+        private readonly Exception _disposeException;
+
+        public DisposeThrowingRealtimeTransportSession(Exception disposeException) =>
+            _disposeException = disposeException;
+
+        public RealtimeTransportState State => _inner.State;
+
+        public Error? LastError => _inner.LastError;
+
+        public event EventHandler<RealtimeTransportStateChangedEventArgs>? StateChanged
+        {
+            add => _inner.StateChanged += value;
+            remove => _inner.StateChanged -= value;
+        }
+
+        public event EventHandler? HeartbeatReceived
+        {
+            add => _inner.HeartbeatReceived += value;
+            remove => _inner.HeartbeatReceived -= value;
+        }
+
+        public void PushEncodedFrame(byte[] encoded) => _inner.PushEncodedFrame(encoded);
+
+        public void RaiseHeartbeat() => _inner.RaiseHeartbeat();
+
+        public ValueTask SendAudioAsync(ReadOnlyMemory<byte> encodedAudioFrame, CancellationToken cancellationToken) =>
+            _inner.SendAudioAsync(encodedAudioFrame, cancellationToken);
+
+        public IAsyncEnumerable<ReceivedAudioFrame> ReceiveAudioAsync(CancellationToken cancellationToken) =>
+            new DisposeThrowingEnumerable(_inner.ReceiveAudioAsync(cancellationToken), _disposeException);
+
+        public Task CloseAsync(CancellationToken cancellationToken) => _inner.CloseAsync(cancellationToken);
+
+        public ValueTask DisposeAsync() => _inner.DisposeAsync();
+
+        private sealed class DisposeThrowingEnumerable : IAsyncEnumerable<ReceivedAudioFrame>
+        {
+            private readonly IAsyncEnumerable<ReceivedAudioFrame> _inner;
+            private readonly Exception _disposeException;
+
+            public DisposeThrowingEnumerable(IAsyncEnumerable<ReceivedAudioFrame> inner, Exception disposeException)
+            {
+                _inner = inner;
+                _disposeException = disposeException;
+            }
+
+            public IAsyncEnumerator<ReceivedAudioFrame> GetAsyncEnumerator(CancellationToken cancellationToken = default) =>
+                new DisposeThrowingEnumerator(_inner.GetAsyncEnumerator(cancellationToken), _disposeException);
+        }
+
+        private sealed class DisposeThrowingEnumerator : IAsyncEnumerator<ReceivedAudioFrame>
+        {
+            private readonly IAsyncEnumerator<ReceivedAudioFrame> _inner;
+            private readonly Exception _disposeException;
+
+            public DisposeThrowingEnumerator(IAsyncEnumerator<ReceivedAudioFrame> inner, Exception disposeException)
+            {
+                _inner = inner;
+                _disposeException = disposeException;
+            }
+
+            public ReceivedAudioFrame Current => _inner.Current;
+
+            public ValueTask<bool> MoveNextAsync() => _inner.MoveNextAsync();
+
+            public async ValueTask DisposeAsync()
+            {
+                await _inner.DisposeAsync();
+                throw _disposeException;
+            }
+        }
     }
 
     private static DiscoveredPeer CreatePeer(string discoveryId, string host) => new(
