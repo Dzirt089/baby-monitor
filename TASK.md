@@ -44,7 +44,7 @@
 - [x] Новые regression-тесты: гистерезис, восстановление playback при потоке кадров, терминальные ошибки, cleanup observer, throttled-уровень, ack-снимок; существующие поведенческие тесты сохранены.
 - [x] Build Release 0 warnings/0 errors; все тесты 810/810 (Domain 48, Architecture 110, Infrastructure 232, Application 420); format недоступен в этом окружении (global.json 10.0.400 при SDK 11), vulnerability scan — на другой машине/CI.
 - [x] Обновлены CHANGELOG/DECISIONS/device-checklist/TASK с фактическим выводом команд.
-- [ ] Изменения закоммичены и запушены в `feature/gold-standard` (выполняется после финального прогона).
+- [x] Изменения закоммичены и запушены в `feature/gold-standard` (`069e00a`; тесты 810/810, build 0/0).
 
 ## Итог
 
