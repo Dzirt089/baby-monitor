@@ -38,6 +38,7 @@ public sealed class PairingActivity : PermissionActivity
     private ChildPairingScreenModel? _childModel;
     private ParentPairingScreenModel? _parentModel;
     private Timer? _expiryTimer;
+    private Android.Window.IOnBackInvokedCallback? _backCallback;
     private bool _cameraActive;
     private bool _repairRequested;
     private bool _destroyed;
@@ -97,6 +98,7 @@ public sealed class PairingActivity : PermissionActivity
 
         SetContentView(Resource.Layout.activity_pairing);
         EdgeToEdgeInsets.Apply(this);
+        RegisterBackInvokedCallback();
         Title = GetString(_role is DeviceRole.Child
             ? Resource.String.pairing_title_child
             : Resource.String.pairing_title_parent);
@@ -136,11 +138,7 @@ public sealed class PairingActivity : PermissionActivity
     {
         if (item.ItemId == Android.Resource.Id.Home)
         {
-            if (!IsBusy())
-            {
-                CancelPairingAndFinish();
-            }
-
+            HandleBackRequest();
             return true;
         }
 
@@ -148,9 +146,14 @@ public sealed class PairingActivity : PermissionActivity
     }
 
     /// <inheritdoc />
+    /// <remarks>Fallback для API &lt; 33 и для устройств, где predictive back не включён.</remarks>
+    public override void OnBackPressed() => HandleBackRequest();
+
+    /// <inheritdoc />
     protected override void OnDestroy()
     {
         _destroyed = true;
+        UnregisterBackInvokedCallback();
         _lifetime.Cancel();
         StopExpiryTimer();
 
@@ -530,6 +533,53 @@ public sealed class PairingActivity : PermissionActivity
     }
 
     /// <summary>
+    /// Единый guard системной/жестовой кнопки Back и ActionBar Home: во время занятости (busy)
+    /// экран не закрывается и flow не отменяется; в покое — отмена сопряжения и закрытие экрана.
+    /// </summary>
+    private void HandleBackRequest()
+    {
+        if (!IsBusy())
+        {
+            CancelPairingAndFinish();
+        }
+    }
+
+    /// <summary>
+    /// На API 33+ регистрирует callback predictive back; ниже 33 (и без включённого predictive back)
+    /// системный Back приходит в <see cref="OnBackPressed"/> с тем же guard.
+    /// </summary>
+    private void RegisterBackInvokedCallback()
+    {
+        if (!OperatingSystem.IsAndroidVersionAtLeast(33))
+        {
+            return;
+        }
+
+        var callback = new BackInvokedCallback(HandleBackRequest);
+        OnBackInvokedDispatcher.RegisterOnBackInvokedCallback(
+            Android.Window.IOnBackInvokedDispatcher.PriorityDefault,
+            callback);
+        _backCallback = callback;
+    }
+
+    private void UnregisterBackInvokedCallback()
+    {
+        var callback = _backCallback;
+        _backCallback = null;
+        if (callback is null)
+        {
+            return;
+        }
+
+        if (OperatingSystem.IsAndroidVersionAtLeast(33))
+        {
+            OnBackInvokedDispatcher.UnregisterOnBackInvokedCallback(callback);
+        }
+
+        callback.Dispose();
+    }
+
+    /// <summary>
     /// Отмена сопряжения: незавершённая сессия отменяется у обеих flow-моделей, чтобы протокол
     /// не остался висеть в ожидании, и экран закрывается. Доверенное сопряжение это не затрагивает.
     /// </summary>
@@ -843,27 +893,16 @@ public sealed class PairingActivity : PermissionActivity
             : fallbackMessage;
 
     /// <summary>
-    /// Шаг сценария для индикатора «Шаг N из 3»: Completed и Failed терминальны и индикатор
-    /// не показывают; Idle — нулевой/подготовительный шаг.
+    /// Шаг сценария для индикатора «Шаг N из M»: делегирует в <see cref="PairingStepMapper"/>.
+    /// Сопряжение состоит из двух реальных этапов обмена QR, поэтому терминальные Completed/Failed
+    /// шага не показывают (индикатор на них скрывается).
     /// </summary>
-    private static (int Number, int Total)? MapStep(PairingFlowState state) => state switch
-    {
-        PairingFlowState.Idle => (1, 3),
-        PairingFlowState.WaitingForPeerResponse => (1, 3),
-        PairingFlowState.AwaitingUserConfirmation => (2, 3),
-        PairingFlowState.Completed => (3, 3),
-        _ => null
-    };
+    private static PairingStep? MapStep(PairingFlowState state) => PairingStepMapper.For(state);
 
     private int MapHintString(PairingFlowState state)
     {
-        if (state is PairingFlowState.Completed)
-        {
-            return _role is DeviceRole.Child
-                ? Resource.String.pairing_child_note
-                : Resource.String.pairing_parent_note;
-        }
-
+        // На Completed подсказка скрывается (see Render), поэтому ветки для Completed здесь нет;
+        // этот _ => pairing_hint_idle — только защита от неизвестного значения enum.
         if (state is PairingFlowState.Failed)
         {
             return Resource.String.pairing_hint_failed;
@@ -888,4 +927,21 @@ public sealed class PairingActivity : PermissionActivity
         PairingFlowState.Failed => Resource.String.pairing_state_failed,
         _ => Resource.String.pairing_state_idle
     };
+
+    /// <summary>
+    /// Платформенный callback predictive back (API 33+): делегирует в <see cref="HandleBackRequest"/>,
+    /// чтобы система применяла тот же guard, что и для ActionBar Home и legacy Back.
+    /// </summary>
+    private sealed class BackInvokedCallback : Java.Lang.Object, Android.Window.IOnBackInvokedCallback
+    {
+        private readonly Action _onBack;
+
+        public BackInvokedCallback(Action onBack)
+        {
+            ArgumentNullException.ThrowIfNull(onBack);
+            _onBack = onBack;
+        }
+
+        public void OnBackInvoked() => _onBack();
+    }
 }
