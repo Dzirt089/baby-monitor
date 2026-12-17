@@ -1590,6 +1590,9 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
                 connectedAt,
                 isReconnect);
             var pcmBuffer = new byte[_codec.Format.Frame20MsBytes];
+            // Переиспользуемый буфер FEC-восстановления (одна аллокация на попытку, без churn
+            // по кадрам); заполняется только при разрыве RTP-нумерации.
+            var fecBuffer = new byte[_codec.Format.Frame20MsBytes];
             // Отдельный receiveCts для перечисления: при TerminalFailure отменяется только оно,
             // а mediaCts остаётся живым для остальных операций попытки.
             var received = transport.ReceiveAudioAsync(receiveCts.Token).GetAsyncEnumerator(receiveCts.Token);
@@ -1728,128 +1731,206 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
                         var payload = received.Current.Payload;
                         mediaCts.Token.ThrowIfCancellationRequested();
 
-                        int decodedBytes;
-                        try
-                        {
-                            decodedBytes = _codec.Decode(payload.Span, pcmBuffer);
-                        }
-                        catch (Exception) when (mediaCts.IsCancellationRequested)
-                        {
-                            throw new OperationCanceledException(mediaCts.Token);
-                        }
-                        catch (Exception exception)
-                        {
-                            return AttemptOutcome.SessionLost(
-                                MapAudioFailure(exception),
-                                DisconnectReason.MediaFlowLost,
-                                mediaFlowing);
-                        }
+                        // Один битый/не декодируемый Opus-кадр (ArgumentException) пропускается без
+                        // SessionLost: повреждённый кадр не должен рвать сессию (F16). Счётчик
+                        // dropped-кадров формирует telemetry (Task 9); в Task 8 кадр просто
+                        // пропускается. Прочие исключения декодера — как раньше, adapter failure.
+                        // При разрыве RTP-нумерации in-band FEC сначала восстанавливает предыдущий
+                        // кадр из текущего, и восстановленный PCM проходит полный pipeline
+                        // (детектор, write), затем обычным декодом формируется текущий кадр.
+                        AttemptOutcome? terminalOutcome = null;
 
-                        if (decodedBytes <= 0 || decodedBytes > pcmBuffer.Length)
+                        // Декодирует кадр в buffer; возвращает длину PCM, либо null, если кадр
+                        // пропускается (битый — без SessionLost) или сессия должна завершиться
+                        // (terminalOutcome заполнен adapter failure'ом).
+                        int? TryDecodeFrame(ReadOnlySpan<byte> encoded, bool decodeFec, byte[] destination)
                         {
-                            return AttemptOutcome.SessionLost(
-                                new Error(AudioErrorCodes.AdapterFailed, "Кодек вернул PCM-блок некорректного размера."),
-                                DisconnectReason.MediaFlowLost,
-                                mediaFlowing);
-                        }
-
-                        if (_detectionSettings is not null)
-                        {
-                            var currentDetectionOptions = _detectionSettings.Current;
-                            if (!ReferenceEquals(appliedDetectionOptions, currentDetectionOptions))
+                            int decodedLength;
+                            try
                             {
-                                // D13: смена пресета/авто-калибровки применяется на лету, без перезапуска
-                                // сеанса; текущее состояние attention детектора не сбрасывается.
-                                appliedDetectionOptions = currentDetectionOptions;
-                                levelDetector.UpdateOptions(currentDetectionOptions);
+                                decodedLength = _codec.Decode(encoded, destination, decodeFec);
                             }
-                        }
-
-                        // D14: ИИ-детектор плача получает каждый декодированный кадр PCM (только RAM)
-                        // и анализирует окно в собственной фоновой задаче, не в аудио-цикле 20 мс.
-                        cryDetector?.PushFrame(pcmBuffer.AsSpan(0, decodedBytes));
-
-                        var dspAttention = levelDetector.Process(pcmBuffer.AsSpan(0, decodedBytes));
-                        var attention = CombineAttention(dspAttention, cryDetector);
-                        if (_role is DeviceRole.Parent)
-                        {
-                            UpdateAudioLevelPercent(levelDetector.LevelPercent, mediaCts.Token);
-                        }
-
-                        if (attention != attentionActive)
-                        {
-                            attentionActive = attention;
-                            playback?.SetAttention(attention);
-                        }
-
-                        if (playback is null)
-                        {
-                            // Локальный playback недоступен (звонок занял устройство): кадр
-                            // отбрасывается, но media flow и peer-alive остаются подтверждёнными.
-                            if (!audioDegraded)
+                            catch (Exception) when (mediaCts.IsCancellationRequested)
                             {
-                                PublishDegraded(DisconnectReason.MediaFlowLost);
-                                audioDegraded = true;
+                                throw new OperationCanceledException(mediaCts.Token);
+                            }
+                            catch (ArgumentException)
+                            {
+                                return null;
+                            }
+                            catch (Exception exception)
+                            {
+                                terminalOutcome = AttemptOutcome.SessionLost(
+                                    MapAudioFailure(exception),
+                                    DisconnectReason.MediaFlowLost,
+                                    mediaFlowing);
+                                return null;
+                            }
+
+                            if (decodedLength <= 0 || decodedLength > destination.Length)
+                            {
+                                terminalOutcome = AttemptOutcome.SessionLost(
+                                    new Error(AudioErrorCodes.AdapterFailed, "Кодек вернул PCM-блок некорректного размера."),
+                                    DisconnectReason.MediaFlowLost,
+                                    mediaFlowing);
+                                return null;
+                            }
+
+                            return decodedLength;
+                        }
+
+                        // Прогоняет один декодированный PCM-блок через pipeline (детектор, attention,
+                        // playback write, media-состояние). Возвращает false, если цикл должен
+                        // пропустить оставшуюся часть кадра; terminalOutcome заполняется при
+                        // невосстановимом отказе playback.
+                        async ValueTask<bool> ProcessDecodedPcmAsync(byte[] pcm, int length)
+                        {
+                            if (_detectionSettings is not null)
+                            {
+                                var currentDetectionOptions = _detectionSettings.Current;
+                                if (!ReferenceEquals(appliedDetectionOptions, currentDetectionOptions))
+                                {
+                                    // D13: смена пресета/авто-калибровки применяется на лету, без
+                                    // перезапуска сеанса; состояние attention детектора не сбрасывается.
+                                    appliedDetectionOptions = currentDetectionOptions;
+                                    levelDetector.UpdateOptions(currentDetectionOptions);
+                                }
+                            }
+
+                            // D14: ИИ-детектор плача получает каждый декодированный кадр PCM (только RAM)
+                            // и анализирует окно в собственной фоновой задаче, не в аудио-цикле 20 мс.
+                            cryDetector?.PushFrame(pcm.AsSpan(0, length));
+
+                            var dspAttention = levelDetector.Process(pcm.AsSpan(0, length));
+                            var attention = CombineAttention(dspAttention, cryDetector);
+                            if (_role is DeviceRole.Parent)
+                            {
+                                UpdateAudioLevelPercent(levelDetector.LevelPercent, mediaCts.Token);
+                            }
+
+                            if (attention != attentionActive)
+                            {
+                                attentionActive = attention;
+                                playback?.SetAttention(attention);
+                            }
+
+                            if (playback is null)
+                            {
+                                // Локальный playback недоступен (звонок занял устройство): кадр
+                                // отбрасывается, но media flow и peer-alive остаются подтверждёнными.
+                                if (!audioDegraded)
+                                {
+                                    PublishDegraded(DisconnectReason.MediaFlowLost);
+                                    audioDegraded = true;
+                                }
+
+                                if (!mediaFlowing)
+                                {
+                                    mediaFlowing = true;
+                                    Volatile.Write(ref mediaFlowingFlag[0], true);
+                                }
+
+                                return false;
+                            }
+
+                            var activePlayback = playback;
+                            Error? playbackError = null;
+                            try
+                            {
+                                await activePlayback.WriteAsync(pcm.AsMemory(0, length), mediaCts.Token);
+                            }
+                            catch (OperationCanceledException) when (mediaCts.IsCancellationRequested)
+                            {
+                                throw;
+                            }
+                            catch (Exception) when (mediaCts.IsCancellationRequested)
+                            {
+                                throw new OperationCanceledException(mediaCts.Token);
+                            }
+                            catch (Exception exception)
+                            {
+                                playbackError = MapPlaybackFailure(exception);
+                            }
+
+                            if (playbackError is not null)
+                            {
+                                if (!IsRecoverableAudioFailure(playbackError))
+                                {
+                                    terminalOutcome = AttemptOutcome.TerminalFailure(playbackError);
+                                    return false;
+                                }
+
+                                playback = null;
+                                SetPlaybackActive(false);
+                                pendingReleases.Add(ReleasePlaybackAsync(activePlayback));
+                                if (!audioDegraded)
+                                {
+                                    PublishDegraded(DisconnectReason.MediaFlowLost);
+                                    audioDegraded = true;
+                                }
+
+                                return false;
                             }
 
                             if (!mediaFlowing)
                             {
                                 mediaFlowing = true;
                                 Volatile.Write(ref mediaFlowingFlag[0], true);
+                                PublishMediaFlowing();
+                                audioDegraded = false;
+                            }
+                            else if (audioDegraded)
+                            {
+                                PublishMediaFlowing();
+                                audioDegraded = false;
+                            }
+
+                            return true;
+                        }
+
+                        if (received.Current.LostFramesBefore > 0)
+                        {
+                            // Разрыв RTP-нумерации: in-band FEC-восстановление предыдущего кадра.
+                            // Не декодируемый FEC-кадр — пропуск всего кадра без SessionLost.
+                            if (TryDecodeFrame(payload.Span, decodeFec: true, fecBuffer) is not { } fecDecoded)
+                            {
+                                if (terminalOutcome is { } fecTerminal)
+                                {
+                                    return fecTerminal;
+                                }
+
+                                continue;
+                            }
+
+                            if (!await ProcessDecodedPcmAsync(fecBuffer, fecDecoded))
+                            {
+                                if (terminalOutcome is { } fecProcessTerminal)
+                                {
+                                    return fecProcessTerminal;
+                                }
+
+                                continue;
+                            }
+                        }
+
+                        if (TryDecodeFrame(payload.Span, decodeFec: false, pcmBuffer) is not { } currentDecoded)
+                        {
+                            if (terminalOutcome is { } decodeTerminal)
+                            {
+                                return decodeTerminal;
                             }
 
                             continue;
                         }
 
-                        var activePlayback = playback;
-                        Error? playbackError = null;
-                        try
+                        if (!await ProcessDecodedPcmAsync(pcmBuffer, currentDecoded))
                         {
-                            await activePlayback.WriteAsync(pcmBuffer.AsMemory(0, decodedBytes), mediaCts.Token);
-                        }
-                        catch (OperationCanceledException) when (mediaCts.IsCancellationRequested)
-                        {
-                            throw;
-                        }
-                        catch (Exception) when (mediaCts.IsCancellationRequested)
-                        {
-                            throw new OperationCanceledException(mediaCts.Token);
-                        }
-                        catch (Exception exception)
-                        {
-                            playbackError = MapPlaybackFailure(exception);
-                        }
-
-                        if (playbackError is not null)
-                        {
-                            if (!IsRecoverableAudioFailure(playbackError))
+                            if (terminalOutcome is { } processTerminal)
                             {
-                                return AttemptOutcome.TerminalFailure(playbackError);
-                            }
-
-                            playback = null;
-                            SetPlaybackActive(false);
-                            pendingReleases.Add(ReleasePlaybackAsync(activePlayback));
-                            if (!audioDegraded)
-                            {
-                                PublishDegraded(DisconnectReason.MediaFlowLost);
-                                audioDegraded = true;
+                                return processTerminal;
                             }
 
                             continue;
-                        }
-
-                        if (!mediaFlowing)
-                        {
-                            mediaFlowing = true;
-                            Volatile.Write(ref mediaFlowingFlag[0], true);
-                            PublishMediaFlowing();
-                            audioDegraded = false;
-                        }
-                        else if (audioDegraded)
-                        {
-                            PublishMediaFlowing();
-                            audioDegraded = false;
                         }
                     }
                 }

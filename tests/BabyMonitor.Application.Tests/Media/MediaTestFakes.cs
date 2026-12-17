@@ -469,14 +469,14 @@ internal sealed class FakeRealtimeTransportSession : IRealtimeTransportSession
         return ValueTask.CompletedTask;
     }
 
-    public void PushEncodedFrame(byte[] encoded)
+    public void PushEncodedFrame(byte[] encoded, int lostFramesBefore = 0)
     {
         if (encoded.Length == 0)
         {
             throw new ArgumentException("Opus-кадр не может быть пустым.", nameof(encoded));
         }
 
-        _received.Writer.TryWrite(new ReceivedAudioFrame(encoded));
+        _received.Writer.TryWrite(new ReceivedAudioFrame(encoded, lostFramesBefore));
     }
 
     public void Fail(Error error)
@@ -889,6 +889,7 @@ internal sealed class FakeAudioCodec : IAudioCodec, IDisposable
     private readonly object _sync = new();
     private readonly List<int> _encodedPcmLengths = new();
     private readonly List<int> _decodedFrameLengths = new();
+    private readonly List<bool> _decodeFecFlags = new();
 
     public AudioFormat Format => AudioFormat.Default;
 
@@ -899,6 +900,9 @@ internal sealed class FakeAudioCodec : IAudioCodec, IDisposable
     public byte[] EncodedPayload { get; set; } = [0xAA, 0xBB];
 
     public byte[] DecodedPayloadFill { get; set; } = [0x55];
+
+    /// <summary>Очередь исключений Decode: непустая — следующий вызов Decode бросает его.</summary>
+    public Queue<Exception> DecodeFailures { get; } = new();
 
     public IReadOnlyList<int> GetEncodedPcmLengths()
     {
@@ -913,6 +917,15 @@ internal sealed class FakeAudioCodec : IAudioCodec, IDisposable
         lock (_sync)
         {
             return _decodedFrameLengths.ToArray();
+        }
+    }
+
+    /// <summary>Флаги decodeFec в порядке вызовов Decode (false — обычный декод, true — FEC).</summary>
+    public IReadOnlyList<bool> GetDecodeFecFlags()
+    {
+        lock (_sync)
+        {
+            return _decodeFecFlags.ToArray();
         }
     }
 
@@ -934,11 +947,22 @@ internal sealed class FakeAudioCodec : IAudioCodec, IDisposable
 
     public void Dispose() => DisposeCalls++;
 
-    public int Decode(ReadOnlySpan<byte> encoded, Span<byte> pcmDestination)
+    public int Decode(ReadOnlySpan<byte> encoded, Span<byte> pcmDestination) =>
+        Decode(encoded, pcmDestination, decodeFec: false);
+
+    public int Decode(ReadOnlySpan<byte> encoded, Span<byte> pcmDestination, bool decodeFec)
     {
+        Exception? failure;
         lock (_sync)
         {
             _decodedFrameLengths.Add(encoded.Length);
+            _decodeFecFlags.Add(decodeFec);
+            failure = DecodeFailures.Count > 0 ? DecodeFailures.Dequeue() : null;
+        }
+
+        if (failure is not null)
+        {
+            throw failure;
         }
 
         var length = Math.Min(Format.Frame20MsBytes, pcmDestination.Length);

@@ -111,12 +111,23 @@ public sealed class ConcentusAudioCodec : IAudioCodec, IDisposable
     }
 
     /// <inheritdoc />
-    public int Decode(ReadOnlySpan<byte> encoded, Span<byte> pcmDestination)
+    public int Decode(ReadOnlySpan<byte> encoded, Span<byte> pcmDestination) =>
+        Decode(encoded, pcmDestination, decodeFec: false);
+
+    /// <inheritdoc />
+    public int Decode(ReadOnlySpan<byte> encoded, Span<byte> pcmDestination, bool decodeFec)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (encoded.IsEmpty)
         {
             throw new ArgumentException("Opus-кадр не может быть пустым.", nameof(encoded));
+        }
+
+        if (encoded.Length > MaxEncodedBytesValue)
+        {
+            throw new ArgumentException(
+                "Opus-кадр длиннее максимального размера (1275 байт).",
+                nameof(encoded));
         }
 
         if (pcmDestination.Length < FrameBytes)
@@ -130,7 +141,7 @@ public sealed class ConcentusAudioCodec : IAudioCodec, IDisposable
         int decodedSamples;
         try
         {
-            decodedSamples = _decoder.Decode(encoded, samples, FrameSamples);
+            decodedSamples = _decoder.Decode(encoded, samples, FrameSamples, decodeFec);
         }
         catch (OpusException exception)
         {

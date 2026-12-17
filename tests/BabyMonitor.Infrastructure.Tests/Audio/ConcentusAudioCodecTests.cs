@@ -116,6 +116,17 @@ public sealed class ConcentusAudioCodecTests
     }
 
     [Fact]
+    public void Decode_слишком_длинный_кадр_бросает_ArgumentException_без_падения()
+    {
+        using var codec = new ConcentusAudioCodec();
+        var destination = new byte[FrameBytes];
+        var tooLong = new byte[codec.MaxEncodedBytes + 1];
+
+        Assert.Throws<ArgumentException>(() => codec.Decode(tooLong, destination));
+        Assert.Throws<ArgumentException>(() => codec.Decode(tooLong, destination, decodeFec: true));
+    }
+
+    [Fact]
     public void После_Dispose_кодек_бросает_ObjectDisposedException()
     {
         var codec = new ConcentusAudioCodec();

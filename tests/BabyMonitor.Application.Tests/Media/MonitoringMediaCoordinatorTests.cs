@@ -2831,6 +2831,60 @@ public sealed class MonitoringMediaCoordinatorTests
         Assert.Contains(observed, exception => exception is InvalidOperationException);
     }
 
+    [Fact]
+    public async Task Parent_битый_Opus_кадр_пропускается_без_SessionLost_и_следующий_играет()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        await using var coordinator = harness.Create(DeviceRole.Parent);
+        await StartFlowingParentAsync(harness, coordinator, transport);
+        var playback = harness.Playback.LastSession!;
+        var writtenBefore = playback.GetWrittenPcm().Count;
+
+        // Первый кадр повреждён: кодек бросает ArgumentException, координатор обязан его пропустить.
+        harness.Codec.DecodeFailures.Enqueue(new ArgumentException("Opus-кадр повреждён."));
+        transport.PushEncodedFrame(new byte[] { 0xFF, 0xFF, 0xFF });
+        harness.Codec.DecodeFailures.Enqueue(new ArgumentException("Opus-кадр повреждён."));
+        transport.PushEncodedFrame(new byte[] { 0xFF, 0xFF, 0xFF });
+        await WaitUntilAsync(
+            () => harness.Codec.GetDecodedFrameLengths().Count >= 3,
+            "оба битых кадра отправлены в decode");
+
+        transport.PushEncodedFrame(new byte[] { 1, 2, 3 });
+        await WaitUntilAsync(
+            () => playback.GetWrittenPcm().Count > writtenBefore,
+            "следующий валидный кадр записан в playback");
+
+        Assert.Equal(MediaSessionState.MediaFlowing, coordinator.Snapshot!.State);
+        Assert.Equal(0, transport.CloseCalls);
+        var written = playback.GetWrittenPcm();
+        Assert.NotEmpty(written);
+        Assert.All(written, pcm => Assert.Equal(AudioFormat.Default.Frame20MsBytes, pcm.Length));
+    }
+
+    [Fact]
+    public async Task Parent_потеря_RTP_кадра_вызывает_FEC_декод()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        await using var coordinator = harness.Create(DeviceRole.Parent);
+        await StartFlowingParentAsync(harness, coordinator, transport);
+        var callsBefore = harness.Codec.GetDecodeFecFlags().Count;
+
+        transport.PushEncodedFrame(new byte[] { 1, 2, 3 }, lostFramesBefore: 1);
+        await WaitUntilAsync(
+            () => harness.Codec.GetDecodeFecFlags().Count >= callsBefore + 2,
+            "FEC-декод и обычный декод текущего кадра");
+
+        var flags = harness.Codec.GetDecodeFecFlags().Skip(callsBefore).Take(2).ToArray();
+        Assert.Equal(new[] { true, false }, flags);
+        Assert.Equal(MediaSessionState.MediaFlowing, coordinator.Snapshot!.State);
+    }
+
     /// <summary>
     /// Transport-двойник для F04: перечисление ReceiveAudioAsync отдаёт кадры как fake, но
     /// DisposeAsync его enumerator-а бросает заданное исключение (как адаптер при отмене).
