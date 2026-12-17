@@ -129,6 +129,8 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
     private long _attemptGeneration;
     private long _sentFrames;
     private long _receivedFrames;
+    private long _droppedFrames;
+    private long _recoveredFrames;
     private int _reconnectAttempts;
     private long _lastMediaFrameAtUnixMilliseconds = -1;
     private DateTimeOffset _telemetryStartedAt;
@@ -354,6 +356,8 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
                 _mediaAlarmActive = false;
                 Interlocked.Exchange(ref _sentFrames, 0);
                 Interlocked.Exchange(ref _receivedFrames, 0);
+                Interlocked.Exchange(ref _droppedFrames, 0);
+                Interlocked.Exchange(ref _recoveredFrames, 0);
                 Volatile.Write(ref _reconnectAttempts, 0);
                 Interlocked.Exchange(ref _lastMediaFrameAtUnixMilliseconds, -1);
                 _audioLevelPercent = 0;
@@ -1756,6 +1760,9 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
                             }
                             catch (ArgumentException)
                             {
+                                // Битый/не декодируемый кадр пропускается без SessionLost (F16);
+                                // счётчик dropped-кадров идёт в telemetry (F42).
+                                Interlocked.Increment(ref _droppedFrames);
                                 return null;
                             }
                             catch (Exception exception)
@@ -1901,6 +1908,9 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
 
                                 continue;
                             }
+
+                            // FEC-декод успешен: предыдущий кадр восстановлен (F42).
+                            Interlocked.Increment(ref _recoveredFrames);
 
                             if (!await ProcessDecodedPcmAsync(fecBuffer, fecDecoded))
                             {
@@ -2879,7 +2889,9 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
             Interlocked.Read(ref _receivedFrames),
             Volatile.Read(ref _reconnectAttempts),
             uptime < TimeSpan.Zero ? TimeSpan.Zero : uptime,
-            lastMediaFrameAt);
+            lastMediaFrameAt,
+            Interlocked.Read(ref _droppedFrames),
+            Interlocked.Read(ref _recoveredFrames));
     }
 
     private void RecordSentFrame()

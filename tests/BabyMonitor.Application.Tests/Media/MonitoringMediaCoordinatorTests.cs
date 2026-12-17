@@ -1203,6 +1203,8 @@ public sealed class MonitoringMediaCoordinatorTests
         Assert.Throws<ArgumentException>(() => new MediaSessionTelemetry(0, -1, 0, TimeSpan.Zero));
         Assert.Throws<ArgumentException>(() => new MediaSessionTelemetry(0, 0, -1, TimeSpan.Zero));
         Assert.Throws<ArgumentException>(() => new MediaSessionTelemetry(0, 0, 0, TimeSpan.FromSeconds(-1)));
+        Assert.Throws<ArgumentException>(() => new MediaSessionTelemetry(0, 0, 0, TimeSpan.Zero, droppedFrames: -1));
+        Assert.Throws<ArgumentException>(() => new MediaSessionTelemetry(0, 0, 0, TimeSpan.Zero, recoveredFrames: -1));
 
         var telemetry = new MediaSessionTelemetry(3, 4, 5, TimeSpan.FromSeconds(6), DateTimeOffset.UnixEpoch);
         Assert.Equal(3, telemetry.SentFrames);
@@ -1210,6 +1212,43 @@ public sealed class MonitoringMediaCoordinatorTests
         Assert.Equal(5, telemetry.ReconnectAttempts);
         Assert.Equal(TimeSpan.FromSeconds(6), telemetry.Uptime);
         Assert.Equal(DateTimeOffset.UnixEpoch, telemetry.LastMediaFrameAt);
+        Assert.Equal(0, telemetry.DroppedFrames);
+        Assert.Equal(0, telemetry.RecoveredFrames);
+
+        var full = new MediaSessionTelemetry(
+            1, 2, 3, TimeSpan.FromSeconds(4), null, droppedFrames: 7, recoveredFrames: 9);
+        Assert.Equal(7, full.DroppedFrames);
+        Assert.Equal(9, full.RecoveredFrames);
+    }
+
+    [Fact]
+    public async Task Parent_телеметрия_считает_dropped_и_recovered_кадры()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        await using var coordinator = harness.Create(DeviceRole.Parent);
+        await StartFlowingParentAsync(harness, coordinator, transport);
+        Assert.Equal(0, coordinator.Snapshot!.Telemetry!.DroppedFrames);
+        Assert.Equal(0, coordinator.Snapshot!.Telemetry!.RecoveredFrames);
+
+        var decodesBefore = harness.Codec.GetDecodedFrameLengths().Count;
+
+        // Битый кадр: кодек бросает ArgumentException → координатор пропускает кадр и считает dropped.
+        harness.Codec.DecodeFailures.Enqueue(new ArgumentException("Opus-кадр повреждён."));
+        transport.PushEncodedFrame(new byte[] { 0xFF, 0xFF, 0xFF });
+        // Разрыв RTP-нумерации: FEC-декод предыдущего кадра успешен → recovered.
+        transport.PushEncodedFrame(new byte[] { 1, 2, 3 }, lostFramesBefore: 1);
+
+        await WaitUntilAsync(
+            () => harness.Codec.GetDecodedFrameLengths().Count >= decodesBefore + 3,
+            "битый кадр и FEC-кадр обработаны декодером");
+
+        var stop = await coordinator.StopAsync(CancellationToken.None);
+        Assert.Equal(MediaSessionState.Stopped, stop.Value.State);
+        Assert.Equal(1, stop.Value.Telemetry!.DroppedFrames);
+        Assert.Equal(1, stop.Value.Telemetry!.RecoveredFrames);
     }
 
     [Fact]

@@ -137,6 +137,27 @@ public sealed class ConcentusAudioCodecTests
     }
 
     [Fact]
+    public void Пресет_Constrained_валиден_и_кодирует_roundtrip()
+    {
+        Assert.Equal(16_000, OpusCodecOptions.Constrained.Bitrate);
+        Assert.Equal(3, OpusCodecOptions.Constrained.Complexity);
+        Assert.True(OpusCodecOptions.Constrained.UseInbandFec);
+        Assert.Equal(15, OpusCodecOptions.Constrained.PacketLossPercent);
+
+        using var codec = new ConcentusAudioCodec(OpusCodecOptions.Constrained);
+        var encoded = new byte[codec.MaxEncodedBytes];
+        var decoded = new byte[codec.Format.Frame20MsBytes];
+        var pcm = CreateSineFrame(660);
+
+        var encodedBytes = codec.Encode(pcm, encoded);
+        Assert.InRange(encodedBytes, 1, codec.MaxEncodedBytes);
+
+        var decodedBytes = codec.Decode(encoded.AsSpan(0, encodedBytes), decoded);
+        Assert.Equal(FrameBytes, decodedBytes);
+        Assert.True(HasSignal(decoded), "Декодированный PCM не должен быть тишиной для синусоиды.");
+    }
+
+    [Fact]
     public void Некорректный_профиль_Opus_отклоняется()
     {
         Assert.Throws<ArgumentOutOfRangeException>(
