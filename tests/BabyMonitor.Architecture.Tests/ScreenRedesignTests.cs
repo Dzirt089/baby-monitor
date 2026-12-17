@@ -322,6 +322,15 @@ public sealed class ScreenRedesignTests
     }
 
     [Fact]
+    public void EdgeToEdgeInsets_потребляет_insets_чтобы_ActionBar_не_получал_второй_отступ()
+    {
+        var source = File.ReadAllText(
+            ArchitectureTestSupport.GetPathFromRoot("src/BabyMonitor.App/EdgeToEdgeInsets.cs"));
+
+        Assert.Contains("return WindowInsets.Consumed;", source, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Секция_чувствительности_и_ночной_режим_имеют_элементы_и_строки()
     {
         var monitoring = LoadLayout("activity_monitoring.xml");

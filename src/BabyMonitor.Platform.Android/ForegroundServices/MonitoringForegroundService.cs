@@ -95,13 +95,17 @@ public sealed class MonitoringForegroundService : Service
     // начатый до Stop, не мог присвоить/запустить Ringtone или запланировать повтор после остановки.
     private long _alarmSoundGeneration;
     // F18/D6: доступ к политике уведомлений (DND) для канала тревоги; сам сервис — Context.
-    private readonly AndroidNotificationPolicyAccess _notificationPolicyAccess;
+    private AndroidNotificationPolicyAccess? _notificationPolicyAccess;
 
-    /// <summary>Создаёт сервис; Android создаёт его без зависимостей приложения.</summary>
+    /// <summary>
+    /// Создаёт сервис; Android создаёт его без зависимостей приложения. Адаптер DND создаётся
+    /// лениво в <see cref="OnCreate"/>, когда JNI-контекст сервиса уже полностью активен: обращение
+    /// к Context.GetSystemService в конструкторе приводит к NotSupportedException активации
+    /// managed-объекта на части устройств/API.
+    /// </summary>
     public MonitoringForegroundService()
     {
         _binder = new LocalBinder(this);
-        _notificationPolicyAccess = new AndroidNotificationPolicyAccess(this);
     }
 
     /// <summary>Уведомление об изменении снимка; подписывается host через binder.</summary>
@@ -126,6 +130,7 @@ public sealed class MonitoringForegroundService : Service
     public override void OnCreate()
     {
         base.OnCreate();
+        _notificationPolicyAccess = new AndroidNotificationPolicyAccess(this);
         LoadStrings();
         _mainHandler = new Handler(Looper.MainLooper!);
         if (OperatingSystem.IsAndroidVersionAtLeast(26))
@@ -827,7 +832,7 @@ public sealed class MonitoringForegroundService : Service
         channel.SetSound(null, null);
         // F18/D6: обход Do Not Disturb — только при выданном пользователем доступе к политике
         // уведомлений. Иначе не вызываем SetBypassDnd: alarm остаётся high-importance (fallback).
-        if (_notificationPolicyAccess.IsGranted())
+        if (_notificationPolicyAccess?.IsGranted() == true)
         {
             channel.SetBypassDnd(true);
         }
@@ -1344,7 +1349,7 @@ public sealed class MonitoringForegroundService : Service
             // F18/D6 / review I-1: на Android 14+ (API 34+) USE_FULL_SCREEN_INTENT — special access.
             // Без выданного доступа не считаем full-screen доступным и не вызываем SetFullScreenIntent:
             // alarm остаётся high-importance heads-up, сервис не падает.
-            if (_notificationPolicyAccess.CanUseFullScreenIntent())
+            if (_notificationPolicyAccess?.CanUseFullScreenIntent() != false)
             {
                 builder.SetFullScreenIntent(openPendingIntent, true);
             }

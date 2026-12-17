@@ -115,6 +115,13 @@ internal static class EdgeToEdgeInsets
                 _baseTop + top,
                 _baseRight + right,
                 _baseBottom + bottom);
+            if (OperatingSystem.IsAndroidVersionAtLeast(30))
+            {
+                // Иначе те же insets доходят до платформенного ActionBarOverlayLayout и он
+                // повторно сдвигает ActionBar вниз, перекрывая верх контента.
+                return WindowInsets.Consumed;
+            }
+
             return insets;
         }
     }
