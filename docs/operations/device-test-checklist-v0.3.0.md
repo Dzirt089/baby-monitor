@@ -230,7 +230,7 @@
 > Ни один пункт этого раздела не отмечен: device-прогон не выполнялся. Выполнять на
 > release-кандидате; результат фиксировать PASS/FAIL/NOT RUN в протоколе (Task 24).
 > Строки F06/F10/F36/F37/F39/F40 относятся к device-only находкам аудита
-> amily-product-audit-2026-12-16.md.
+> family-product-audit-2026-12-16.md.
 
 - [ ] **Ночная надёжность — установленная сессия (D1/F11/F12).** Две комнаты/один роутер: после
       «Звук передаётся» выключить Wi‑Fi на Child (или Parent) на 3–5 минут, затем ещё серию коротких
@@ -260,8 +260,8 @@
 - [ ] **D14/F42 — оффлайн-ИИ плача и телеметрия Opus (device-only замер).** В авиарежиме/без Wi‑Fi
       классификатор плача работает локально (модель из APK), речь/ТВ/шум не duck-ит, плач duck-ит;
       тумблер «Распознавать плач (ИИ)» выключает нейроклассификатор и остаётся DSP; fallback при
-      недоступной модели не роняет сессию; APK содержит ssets/cry_yamnet_int8.onnx,
-      ssets/cry_labels.txt и lib/<abi>/libonnxruntime.so + libonnxruntime4j_jni.so; зафиксировать
+      недоступной модели не роняет сессию; APK содержит assets/cry_yamnet_int8.onnx,
+      assets/cry_labels.txt и lib/<abi>/libonnxruntime.so + libonnxruntime4j_jni.so; зафиксировать
       по телеметрии/диагностике DroppedFrames/RecoveredFrames и битрейт для решения по пресету
       OpusCodecOptions.Constrained (16 kbps, in-band FEC).
 - [ ] **F21/F22/F32 — Pairing Back/predictive back и шаги (API 24–36).** Back (жест/predictive back
