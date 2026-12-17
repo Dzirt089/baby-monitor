@@ -51,7 +51,14 @@ internal sealed class AndroidAudioPlaybackSession : IAudioPlaybackSession
     private readonly AudioFocusChangeListener _focusListener;
     private readonly CancellationTokenSource _stopCancellation = new();
     private readonly object _stopGate = new();
+    // _trackGate сериализует короткие управляющие команды AudioTrack
+    // (Pause/Flush/SetVolume/Play), а _writeGate — только запись AudioTrack.Write.
+    // Раздельные gate нужны, чтобы Stop/PauseOutput/ApplyOutputVolume/Resume не ждали
+    // writer-поток: запись идёт на фоне рабочего потока и не должна блокировать
+    // управление выводом (F17). Освобождение track в ReleaseTrack берёт оба gate,
+    // чтобы не высвобождать AudioTrack, пока writer выполняет Write.
     private readonly object _trackGate = new();
+    private readonly object _writeGate = new();
     private Task? _writerLoop;
     private Task? _stopTask;
     private AudioTrack? _track;
@@ -301,7 +308,9 @@ internal sealed class AndroidAudioPlaybackSession : IAudioPlaybackSession
         await _stopCancellation.CancelAsync().ConfigureAwait(false);
 
         // Останавливаем вывод до ожидания фоновой задачи: это разблокирует возможную нативную
-        // запись в AudioTrack, чтобы Stop не зависел от состояния аудиоустройства.
+        // запись в AudioTrack, чтобы Stop не зависел от состояния аудиоустройства. Команда идёт
+        // под коротким _trackGate и не ждёт writer-поток (запись — под отдельным _writeGate, F17);
+        // повторные Pause/Flush безопасны после Stop-паузы.
         lock (_trackGate)
         {
             try
@@ -409,9 +418,12 @@ internal sealed class AndroidAudioPlaybackSession : IAudioPlaybackSession
         BoundedAudioFrameBuffer.FrameLease lease,
         CancellationToken cancellationToken)
     {
-        // NonBlocking-write возвращается сразу, поэтому _trackGate не удерживается на время
-        // ожидания аудиоустройства: Stop/Pause/Flush и focus-callback не ждут блокирующую запись.
-        // Вызовы Write/Pause/Flush/Release по-прежнему сериализуются коротким _trackGate.
+        // NonBlocking-write возвращается сразу, поэтому никто не держит gate на время ожидания
+        // аудиоустройства. Запись идёт под отдельным _writeGate (не _trackGate): короткие
+        // управляющие команды Stop/Pause/Flush/SetVolume/Play и focus-callback не ждут
+        // writer-поток. Пока writer пишет, флаг отмены/паузы проверяется и внутри gate, чтобы
+        // не выдать Write после Stop/звонка. Освобождение track (ReleaseTrack) координируется
+        // через оба gate, поэтому высвобождение не пересекается с выполняющейся записью.
         var offset = 0;
         var backoff = OutputPollInterval;
         while (offset < lease.Length)
@@ -423,7 +435,7 @@ internal sealed class AndroidAudioPlaybackSession : IAudioPlaybackSession
             }
 
             int written;
-            lock (_trackGate)
+            lock (_writeGate)
             {
                 if (IsOutputSuspendedOrStopped())
                 {
@@ -810,16 +822,25 @@ internal sealed class AndroidAudioPlaybackSession : IAudioPlaybackSession
 
     private void ReleaseTrack()
     {
-        lock (_trackGate)
+        // Берём сначала _writeGate (ждём завершения возможной записи writer-потока), затем
+        // _trackGate: освобождение AudioTrack во время выполняющейся AudioTrack.Write — опасная
+        // гонка. Управляющие команды Pause/Flush/Play/SetVolume не ждут writer (работают только
+        // под _trackGate), но именно ReleaseTrack обязан дождаться записи, прежде чем освободить
+        // track (F17). Order: _writeGate -> _trackGate; никто не удерживает _trackGate при взятии
+        // _writeGate, дедлок невозможен.
+        lock (_writeGate)
         {
-            var track = _track;
-            _track = null;
-            if (track is null)
+            lock (_trackGate)
             {
-                return;
-            }
+                var track = _track;
+                _track = null;
+                if (track is null)
+                {
+                    return;
+                }
 
-            ReleaseTrackInstance(track);
+                ReleaseTrackInstance(track);
+            }
         }
     }
 
