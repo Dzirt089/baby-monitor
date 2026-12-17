@@ -44,18 +44,21 @@ internal static class EdgeToEdgeInsets
         // На API < 30 edge-to-edge ниже не включается, и там правит системный AdjustResize из атрибута.
         window.SetSoftInputMode(SoftInput.AdjustNothing);
 
-        var root = window.DecorView?.FindViewById(Android.Resource.Id.Content);
-        if (root is null)
+        // Insets применяются к DecorView, а не к android.R.id.Content: DecorView содержит и
+        // ActionBar, и контент, поэтому только так заголовок ActionBar получает отступ от
+        // status bar/выреза. Padding на Content не дублируется.
+        var decor = window.DecorView;
+        if (decor is null)
         {
             return;
         }
 
-        var baseLeft = root.PaddingLeft;
-        var baseTop = root.PaddingTop;
-        var baseRight = root.PaddingRight;
-        var baseBottom = root.PaddingBottom;
-        root.SetOnApplyWindowInsetsListener(new WindowInsetsListener(baseLeft, baseTop, baseRight, baseBottom));
-        root.RequestApplyInsets();
+        var baseLeft = decor.PaddingLeft;
+        var baseTop = decor.PaddingTop;
+        var baseRight = decor.PaddingRight;
+        var baseBottom = decor.PaddingBottom;
+        decor.SetOnApplyWindowInsetsListener(new WindowInsetsListener(baseLeft, baseTop, baseRight, baseBottom));
+        decor.RequestApplyInsets();
     }
 
     /// <summary>

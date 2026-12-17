@@ -268,6 +268,60 @@ public sealed class ScreenRedesignTests
     }
 
     [Fact]
+    public void Карточки_ролей_не_содержат_contentDescription_и_читают_hint()
+    {
+        var document = LoadLayout("activity_main.xml");
+
+        foreach (var (cardId, titleId, titleText, hintId, hintText) in new[]
+        {
+            ("@+id/role_child", "@+id/role_child_title", "@string/role_child_button", "@+id/role_child_hint", "@string/role_child_hint"),
+            ("@+id/role_parent", "@+id/role_parent_title", "@string/role_parent_button", "@+id/role_parent_hint", "@string/role_parent_hint"),
+        })
+        {
+            var card = FindById(document, cardId);
+            Assert.True(card is not null, $"activity_main.xml: не найден элемент с android:id=\"{cardId}\".");
+
+            Assert.Null(card!.Attribute(AndroidNamespace + "contentDescription"));
+
+            var clickable = (string?)card.Attribute(AndroidNamespace + "clickable");
+            Assert.True(
+                string.Equals(clickable, "true", StringComparison.Ordinal),
+                $"{cardId}: android:clickable=\"{clickable ?? "<не задано>"}\" — ожидалось true.");
+
+            var focusable = (string?)card.Attribute(AndroidNamespace + "focusable");
+            Assert.True(
+                string.Equals(focusable, "true", StringComparison.Ordinal),
+                $"{cardId}: android:focusable=\"{focusable ?? "<не задано>"}\" — ожидалось true.");
+
+            var title = FindById(document, titleId);
+            Assert.True(title is not null, $"activity_main.xml: не найден TextView с android:id=\"{titleId}\".");
+            Assert.True(card.Descendants().Contains(title!), $"{cardId}: TextView {titleId} должен находиться внутри карточки.");
+            Assert.Equal(titleText, (string?)title!.Attribute(AndroidNamespace + "text"));
+
+            var hint = FindById(document, hintId);
+            Assert.True(hint is not null, $"activity_main.xml: не найден TextView с android:id=\"{hintId}\".");
+            Assert.True(card.Descendants().Contains(hint!), $"{cardId}: TextView {hintId} должен находиться внутри карточки.");
+            Assert.Equal(hintText, (string?)hint!.Attribute(AndroidNamespace + "text"));
+        }
+    }
+
+    [Fact]
+    public void EdgeToEdgeInsets_применяет_insets_к_DecorView_и_сохраняет_его_базовые_отступы()
+    {
+        var source = File.ReadAllText(
+            ArchitectureTestSupport.GetPathFromRoot("src/BabyMonitor.App/EdgeToEdgeInsets.cs"));
+
+        Assert.Contains("var decor = window.DecorView;", source, StringComparison.Ordinal);
+        Assert.Contains("decor.PaddingLeft", source, StringComparison.Ordinal);
+        Assert.Contains("decor.PaddingTop", source, StringComparison.Ordinal);
+        Assert.Contains("decor.PaddingRight", source, StringComparison.Ordinal);
+        Assert.Contains("decor.PaddingBottom", source, StringComparison.Ordinal);
+        Assert.Contains("decor.SetOnApplyWindowInsetsListener(", source, StringComparison.Ordinal);
+        Assert.Contains("decor.RequestApplyInsets();", source, StringComparison.Ordinal);
+        Assert.DoesNotContain("FindViewById(Android.Resource.Id.Content)", source, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Секция_чувствительности_и_ночной_режим_имеют_элементы_и_строки()
     {
         var monitoring = LoadLayout("activity_monitoring.xml");
