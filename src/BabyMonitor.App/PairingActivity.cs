@@ -20,7 +20,7 @@ namespace BabyMonitor.App;
 /// verification code; доверие сохраняется только после подтверждения. Activity только связывает
 /// View и команды screen model: камера/QR bitmap/строки — здесь, протокол — в Application.
 /// </summary>
-[Activity(Label = "@string/pairing_label", Exported = false)]
+[Activity(Label = "@string/pairing_label", Exported = false, WindowSoftInputMode = SoftInput.AdjustResize)]
 public sealed class PairingActivity : PermissionActivity
 {
     /// <summary>Intent extra с ролью (Child/Parent).</summary>
@@ -33,10 +33,12 @@ public sealed class PairingActivity : PermissionActivity
     private readonly EventHandler _modelChangedHandler;
     private readonly CancellationTokenSource _lifetime = new();
     private PairingComposition? _composition;
+    private Task? _initialization;
     private DeviceRole _role;
     private ChildPairingScreenModel? _childModel;
     private ParentPairingScreenModel? _parentModel;
     private Timer? _expiryTimer;
+    private Android.Window.IOnBackInvokedCallback? _backCallback;
     private bool _cameraActive;
     private bool _repairRequested;
     private bool _destroyed;
@@ -48,6 +50,7 @@ public sealed class PairingActivity : PermissionActivity
     private Android.Graphics.Bitmap? _responseQrBitmap;
 
     private TextView? _status;
+    private TextView? _step;
     private TextView? _note;
     private TextView? _error;
     private ProgressBar? _progress;
@@ -73,7 +76,6 @@ public sealed class PairingActivity : PermissionActivity
     private Button? _continueMonitoring;
     private Button? _forget;
     private Button? _repair;
-    private Button? _skip;
     private Button? _back;
 
     /// <summary>Создаёт Activity.</summary>
@@ -95,9 +97,13 @@ public sealed class PairingActivity : PermissionActivity
         }
 
         SetContentView(Resource.Layout.activity_pairing);
+        EdgeToEdgeInsets.Apply(this);
+        RegisterBackInvokedCallback();
         Title = GetString(_role is DeviceRole.Child
             ? Resource.String.pairing_title_child
             : Resource.String.pairing_title_parent);
+        ActionBar?.SetDisplayHomeAsUpEnabled(true);
+        ActionBar?.SetHomeActionContentDescription(Resource.String.pairing_back);
 
         BindViews();
         _composition = new PairingComposition(this, _role);
@@ -108,7 +114,7 @@ public sealed class PairingActivity : PermissionActivity
 
         BindActions();
         Render();
-        InitializeAsync();
+        _initialization = InitializeAsync();
     }
 
     /// <inheritdoc />
@@ -128,9 +134,26 @@ public sealed class PairingActivity : PermissionActivity
     }
 
     /// <inheritdoc />
+    public override bool OnOptionsItemSelected(IMenuItem item)
+    {
+        if (item.ItemId == Android.Resource.Id.Home)
+        {
+            HandleBackRequest();
+            return true;
+        }
+
+        return base.OnOptionsItemSelected(item);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Fallback для API &lt; 33 и для устройств, где predictive back не включён.</remarks>
+    public override void OnBackPressed() => HandleBackRequest();
+
+    /// <inheritdoc />
     protected override void OnDestroy()
     {
         _destroyed = true;
+        UnregisterBackInvokedCallback();
         _lifetime.Cancel();
         StopExpiryTimer();
 
@@ -171,6 +194,7 @@ public sealed class PairingActivity : PermissionActivity
     private void BindViews()
     {
         _status = FindViewById<TextView>(Resource.Id.pairing_status);
+        _step = FindViewById<TextView>(Resource.Id.pairing_step);
         _note = FindViewById<TextView>(Resource.Id.pairing_note);
         _error = FindViewById<TextView>(Resource.Id.pairing_error);
         _progress = FindViewById<ProgressBar>(Resource.Id.pairing_progress);
@@ -196,7 +220,6 @@ public sealed class PairingActivity : PermissionActivity
         _continueMonitoring = FindViewById<Button>(Resource.Id.pairing_continue_monitoring);
         _forget = FindViewById<Button>(Resource.Id.pairing_forget);
         _repair = FindViewById<Button>(Resource.Id.pairing_repair);
-        _skip = FindViewById<Button>(Resource.Id.pairing_skip);
         _back = FindViewById<Button>(Resource.Id.pairing_back);
     }
 
@@ -208,8 +231,7 @@ public sealed class PairingActivity : PermissionActivity
         _confirm!.Click += async (_, _) => await ExecuteAsync(() => ConfirmAsync(userConfirmed: true));
         _reject!.Click += async (_, _) => await ExecuteAsync(() => ConfirmAsync(userConfirmed: false));
         _continueMonitoring!.Click += (_, _) => OpenMonitoring();
-        _skip!.Click += (_, _) => OpenMonitoring();
-        _back!.Click += (_, _) => Finish();
+        _back!.Click += (_, _) => CancelPairingAndFinish();
         _forget!.Click += (_, _) => ShowForgetConfirmation();
         _repair!.Click += async (_, _) => await ExecuteAsync(StartRepairAsync);
     }
@@ -233,7 +255,7 @@ public sealed class PairingActivity : PermissionActivity
         }
     }
 
-    private async void InitializeAsync()
+    private async Task InitializeAsync()
     {
         try
         {
@@ -464,6 +486,10 @@ public sealed class PairingActivity : PermissionActivity
         builder.Show();
     }
 
+    /// <summary>
+    /// UI event handler диалога подтверждения «Забыть устройство»: async void допустим только для
+    /// настоящих UI-обработчиков событий и всегда с try/catch по MOBILE.md §3.
+    /// </summary>
     private async void BeginForget(string fingerprintSha256)
     {
         try
@@ -506,9 +532,71 @@ public sealed class PairingActivity : PermissionActivity
         Finish();
     }
 
+    /// <summary>
+    /// Единый guard системной/жестовой кнопки Back и ActionBar Home: во время занятости (busy)
+    /// экран не закрывается и flow не отменяется; в покое — отмена сопряжения и закрытие экрана.
+    /// </summary>
+    private void HandleBackRequest()
+    {
+        if (!IsBusy())
+        {
+            CancelPairingAndFinish();
+        }
+    }
+
+    /// <summary>
+    /// На API 33+ регистрирует callback predictive back; ниже 33 (и без включённого predictive back)
+    /// системный Back приходит в <see cref="OnBackPressed"/> с тем же guard.
+    /// </summary>
+    private void RegisterBackInvokedCallback()
+    {
+        if (!OperatingSystem.IsAndroidVersionAtLeast(33))
+        {
+            return;
+        }
+
+        var callback = new BackInvokedCallback(HandleBackRequest);
+        OnBackInvokedDispatcher.RegisterOnBackInvokedCallback(
+            Android.Window.IOnBackInvokedDispatcher.PriorityDefault,
+            callback);
+        _backCallback = callback;
+    }
+
+    private void UnregisterBackInvokedCallback()
+    {
+        var callback = _backCallback;
+        _backCallback = null;
+        if (callback is null)
+        {
+            return;
+        }
+
+        if (OperatingSystem.IsAndroidVersionAtLeast(33))
+        {
+            OnBackInvokedDispatcher.UnregisterOnBackInvokedCallback(callback);
+        }
+
+        callback.Dispose();
+    }
+
+    /// <summary>
+    /// Отмена сопряжения: незавершённая сессия отменяется у обеих flow-моделей, чтобы протокол
+    /// не остался висеть в ожидании, и экран закрывается. Доверенное сопряжение это не затрагивает.
+    /// </summary>
+    private void CancelPairingAndFinish()
+    {
+        _childModel?.Cancel();
+        _parentModel?.Cancel();
+        Finish();
+    }
+
     private void OnScannerCodeDetected(object? sender, QrCameraScanner.QrCodeDetectedEventArgs args) =>
         RunOnUiThread(() => BeginConsume(args.Payload));
 
+    /// <summary>
+    /// UI event handler распознанного QR-кода: async void допустим только для настоящих
+    /// UI-обработчиков событий и всегда с try/catch по MOBILE.md §3.
+    /// </summary>
     private async void BeginConsume(string payload)
     {
         try
@@ -587,13 +675,26 @@ public sealed class PairingActivity : PermissionActivity
         var trusted = _composition.TrustedModel;
 
         _status!.Text = GetString(MapStatusString(state));
-        _note!.Text = GetString(_role is DeviceRole.Child
-            ? Resource.String.pairing_child_note
-            : Resource.String.pairing_parent_note);
+        var step = MapStep(state);
+        if (_step is not null)
+        {
+            var showStep = step is not null && state is not PairingFlowState.Completed and not PairingFlowState.Failed;
+            _step.Visibility = showStep ? ViewStates.Visible : ViewStates.Gone;
+            if (showStep)
+            {
+                _step.Text = string.Format(
+                    CultureInfo.CurrentCulture,
+                    GetString(Resource.String.pairing_step_format),
+                    step!.Value.Number,
+                    step.Value.Total);
+            }
+        }
+
+        _note!.Text = GetString(MapHintString(state));
         _note.Visibility = state is PairingFlowState.Completed ? ViewStates.Gone : ViewStates.Visible;
         _progress!.Visibility = busy ? ViewStates.Visible : ViewStates.Gone;
 
-        RenderError(state);
+        RenderError();
 
         var showTrusted = trusted.HasTrustedPeer
             && (state is PairingFlowState.Completed
@@ -686,9 +787,6 @@ public sealed class PairingActivity : PermissionActivity
         _cameraContainer!.Visibility = _cameraActive ? ViewStates.Visible : ViewStates.Gone;
         _cameraCancel!.Visibility = _cameraActive ? ViewStates.Visible : ViewStates.Gone;
 
-        _skip!.Visibility = state is PairingFlowState.Completed || hasTrustedPeer
-            ? ViewStates.Gone
-            : ViewStates.Visible;
         _back!.Enabled = !busy;
     }
 
@@ -708,7 +806,7 @@ public sealed class PairingActivity : PermissionActivity
             : string.Empty;
     }
 
-    private void RenderError(PairingFlowState state)
+    private void RenderError()
     {
         var code = _localErrorCode ?? GetModelErrorCode();
         var message = _localErrorMessage ?? GetModelErrorMessage();
@@ -719,11 +817,10 @@ public sealed class PairingActivity : PermissionActivity
         }
 
         _error!.Visibility = ViewStates.Visible;
-        _error.Text = string.Format(
-            CultureInfo.CurrentCulture,
-            GetString(Resource.String.pairing_error_format),
-            code ?? state.ToString(),
-            message ?? GetString(Resource.String.pairing_unexpected_error));
+        _error.Text = UserErrorFormatter.ForUser(
+            code,
+            message,
+            GetString(Resource.String.pairing_unexpected_error));
     }
 
     private PairingFlowState GetState() => _role is DeviceRole.Child
@@ -795,6 +892,33 @@ public sealed class PairingActivity : PermissionActivity
             ? GetString(Resource.String.pairing_no_camera_permission)
             : fallbackMessage;
 
+    /// <summary>
+    /// Шаг сценария для индикатора «Шаг N из M»: делегирует в <see cref="PairingStepMapper"/>.
+    /// Сопряжение состоит из двух реальных этапов обмена QR, поэтому терминальные Completed/Failed
+    /// шага не показывают (индикатор на них скрывается).
+    /// </summary>
+    private static PairingStep? MapStep(PairingFlowState state) => PairingStepMapper.For(state);
+
+    private int MapHintString(PairingFlowState state)
+    {
+        // На Completed подсказка скрывается (see Render), поэтому ветки для Completed здесь нет;
+        // этот _ => pairing_hint_idle — только защита от неизвестного значения enum.
+        if (state is PairingFlowState.Failed)
+        {
+            return Resource.String.pairing_hint_failed;
+        }
+
+        return state switch
+        {
+            PairingFlowState.WaitingForPeerResponse when _role is DeviceRole.Child => Resource.String.pairing_hint_child_waiting,
+            PairingFlowState.AwaitingUserConfirmation when _role is DeviceRole.Child => Resource.String.pairing_hint_child_confirm,
+            PairingFlowState.AwaitingUserConfirmation => Resource.String.pairing_hint_parent_confirm,
+            PairingFlowState.Idle when _role is DeviceRole.Child => Resource.String.pairing_child_note,
+            PairingFlowState.Idle => Resource.String.pairing_hint_parent_idle,
+            _ => Resource.String.pairing_hint_idle
+        };
+    }
+
     private static int MapStatusString(PairingFlowState state) => state switch
     {
         PairingFlowState.WaitingForPeerResponse => Resource.String.pairing_state_waiting,
@@ -803,4 +927,21 @@ public sealed class PairingActivity : PermissionActivity
         PairingFlowState.Failed => Resource.String.pairing_state_failed,
         _ => Resource.String.pairing_state_idle
     };
+
+    /// <summary>
+    /// Платформенный callback predictive back (API 33+): делегирует в <see cref="HandleBackRequest"/>,
+    /// чтобы система применяла тот же guard, что и для ActionBar Home и legacy Back.
+    /// </summary>
+    private sealed class BackInvokedCallback : Java.Lang.Object, Android.Window.IOnBackInvokedCallback
+    {
+        private readonly Action _onBack;
+
+        public BackInvokedCallback(Action onBack)
+        {
+            ArgumentNullException.ThrowIfNull(onBack);
+            _onBack = onBack;
+        }
+
+        public void OnBackInvoked() => _onBack();
+    }
 }

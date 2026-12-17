@@ -2,6 +2,7 @@ using System.Runtime.Versioning;
 using Android.Media;
 using Android.Util;
 using BabyMonitor.Application.Abstractions.Audio;
+using BabyMonitor.Application.Media;
 using BabyMonitor.Application.Results;
 using AppAudioFormat = BabyMonitor.Application.Abstractions.Audio.AudioFormat;
 
@@ -35,8 +36,12 @@ namespace BabyMonitor.Platform.Android.Audio;
 internal sealed class AndroidAudioPlaybackSession : IAudioPlaybackSession
 {
     private const string LogTag = "BabyMonitor.Audio";
+    private const float DuckVolume = 0.2f;
+    private const long FocusRetryIntervalMilliseconds = 1000;
 
     private static readonly TimeSpan StopTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan OutputPollInterval = TimeSpan.FromMilliseconds(5);
+    private static readonly TimeSpan MaxOutputBackoffInterval = TimeSpan.FromMilliseconds(40);
 
     private readonly AudioManager _audioManager;
     private readonly AudioAttributes _audioAttributes;
@@ -46,15 +51,23 @@ internal sealed class AndroidAudioPlaybackSession : IAudioPlaybackSession
     private readonly AudioFocusChangeListener _focusListener;
     private readonly CancellationTokenSource _stopCancellation = new();
     private readonly object _stopGate = new();
+    // _trackGate сериализует короткие управляющие команды AudioTrack
+    // (Pause/Flush/SetVolume/Play), а _writeGate — только запись AudioTrack.Write.
+    // Раздельные gate нужны, чтобы Stop/PauseOutput/ApplyOutputVolume/Resume не ждали
+    // writer-поток: запись идёт на фоне рабочего потока и не должна блокировать
+    // управление выводом (F17). Освобождение track в ReleaseTrack берёт оба gate,
+    // чтобы не высвобождать AudioTrack, пока writer выполняет Write.
     private readonly object _trackGate = new();
+    private readonly object _writeGate = new();
     private Task? _writerLoop;
     private Task? _stopTask;
     private AudioTrack? _track;
     private AudioFocusRequestClass? _focusRequest;
     private Error? _terminalFault;
-    private int _focusLost;
-    private int _callPaused;
-    private int _attentionActive;
+    private readonly PlaybackFocusState _focusState = new();
+    private int _duckApplied;
+    private int _outputPaused;
+    private long _lastFocusRequestAttemptAt;
     private int _stopped;
     private int _disposed;
 
@@ -205,37 +218,59 @@ internal sealed class AndroidAudioPlaybackSession : IAudioPlaybackSession
 
         if (!active)
         {
-            if (Interlocked.Exchange(ref _attentionActive, 0) == 0)
+            var end = _focusState.EndAttention();
+            if (end.AbandonFocus || _focusRequest is not null)
             {
-                return;
+                // Возвращаем плеерам нормальную громкость; собственный вывод продолжаем играть,
+                // только если внешний фокус не потерян и не идёт звонок (PlaybackFocusState).
+                AbandonAudioFocus();
             }
 
-            // Возвращаем плеерам нормальную громкость; собственный вывод продолжаем играть.
-            AbandonAudioFocus();
+            ApplyOutputVolume(1f);
+            if (end.ResumeOutput)
+            {
+                ResumeIfPossible();
+            }
+
             return;
         }
 
-        if (Interlocked.Exchange(ref _attentionActive, 1) == 1)
+        _focusState.BeginAttention();
+        TryAcquireAttentionFocus(force: true);
+    }
+
+    /// <summary>
+    /// Запрашивает transient-may-duck focus, если attention желаем и ещё не активен. Повторные
+    /// попытки ограничены <see cref="FocusRetryIntervalMilliseconds"/>, чтобы не спамить систему
+    /// при занятом звонком/другим приложением focus.
+    /// </summary>
+    private void TryAcquireAttentionFocus(bool force)
+    {
+        if (Volatile.Read(ref _stopped) == 1
+            || Volatile.Read(ref _disposed) == 1
+            || !_focusState.AttentionDesired
+            || _focusState.AttentionActive
+            || IsInCall())
         {
             return;
         }
 
-        if (IsInCall())
+        var now = Environment.TickCount64;
+        var lastAttempt = Volatile.Read(ref _lastFocusRequestAttemptAt);
+        if (!force && lastAttempt != 0 && now - lastAttempt < FocusRetryIntervalMilliseconds)
         {
-            // Звонок важнее ducking: не конкурируем за focus. Следующий громкий звук после
-            // звонка снова запросит внимание.
-            Interlocked.Exchange(ref _attentionActive, 0);
             return;
         }
 
+        Interlocked.Exchange(ref _lastFocusRequestAttemptAt, now);
         var error = RequestAttentionAudioFocus();
         if (error is not null)
         {
-            Interlocked.Exchange(ref _attentionActive, 0);
             Log.Warn(LogTag, "Attention audio focus was not granted: " + error.Code);
             return;
         }
 
+        _focusState.OnAttentionFocusGranted();
         ResumeIfPossible();
     }
 
@@ -273,7 +308,9 @@ internal sealed class AndroidAudioPlaybackSession : IAudioPlaybackSession
         await _stopCancellation.CancelAsync().ConfigureAwait(false);
 
         // Останавливаем вывод до ожидания фоновой задачи: это разблокирует возможную нативную
-        // запись в AudioTrack, чтобы Stop не зависел от состояния аудиоустройства.
+        // запись в AudioTrack, чтобы Stop не зависел от состояния аудиоустройства. Команда идёт
+        // под коротким _trackGate и не ждёт writer-поток (запись — под отдельным _writeGate, F17);
+        // повторные Pause/Flush безопасны после Stop-паузы.
         lock (_trackGate)
         {
             try
@@ -300,7 +337,7 @@ internal sealed class AndroidAudioPlaybackSession : IAudioPlaybackSession
         }
 
         _buffer.Complete();
-        Interlocked.Exchange(ref _attentionActive, 0);
+        _focusState.Reset();
         ReleaseTrack();
         AbandonAudioFocus();
         _focusListener.Dispose();
@@ -325,10 +362,16 @@ internal sealed class AndroidAudioPlaybackSession : IAudioPlaybackSession
                     // Звонок может начаться в любой момент: AudioManager.Mode не требует
                     // отдельного permission и не зависит от audio focus.
                     RefreshCallState();
-                    if (Volatile.Read(ref _focusLost) == 1 || Volatile.Read(ref _callPaused) == 1)
+                    if (_focusState.AttentionDesired)
+                    {
+                        TryAcquireAttentionFocus(force: false);
+                    }
+
+                    if (!_focusState.CanOutput)
                     {
                         // Пока focus потерян или идёт звонок, кадры отбрасываются: после regain
                         // не играем устаревшее.
+                        PauseOutputOnce();
                         continue;
                     }
 
@@ -338,7 +381,9 @@ internal sealed class AndroidAudioPlaybackSession : IAudioPlaybackSession
                         break;
                     }
 
-                    WriteFrame(track, lease.Value);
+                    ResumeOutputOnce();
+                    ApplyDuckVolumeIfChanged();
+                    await WriteFrameAsync(track, lease.Value, cancellationToken).ConfigureAwait(false);
                 }
                 finally
                 {
@@ -368,52 +413,75 @@ internal sealed class AndroidAudioPlaybackSession : IAudioPlaybackSession
         }
     }
 
-    private void WriteFrame(AudioTrack track, in BoundedAudioFrameBuffer.FrameLease lease)
+    private async Task WriteFrameAsync(
+        AudioTrack track,
+        BoundedAudioFrameBuffer.FrameLease lease,
+        CancellationToken cancellationToken)
     {
-        // Аудиоустройство Android не документировано как потокобезопасное: запись, пауза и
-        // освобождение сериализуются _trackGate. Блокирующая запись ограничена размером буфера
-        // AudioTrack, поэтому потеря focus/Stop не зависают.
-        lock (_trackGate)
+        // NonBlocking-write возвращается сразу, поэтому никто не держит gate на время ожидания
+        // аудиоустройства. Запись идёт под отдельным _writeGate (не _trackGate): короткие
+        // управляющие команды Stop/Pause/Flush/SetVolume/Play и focus-callback не ждут
+        // writer-поток. Пока writer пишет, флаг отмены/паузы проверяется и внутри gate, чтобы
+        // не выдать Write после Stop/звонка. Освобождение track (ReleaseTrack) координируется
+        // через оба gate, поэтому высвобождение не пересекается с выполняющейся записью.
+        var offset = 0;
+        var backoff = OutputPollInterval;
+        while (offset < lease.Length)
         {
-            if (Volatile.Read(ref _focusLost) == 1 || Volatile.Read(ref _callPaused) == 1)
+            cancellationToken.ThrowIfCancellationRequested();
+            if (IsOutputSuspendedOrStopped())
             {
                 return;
             }
 
-            var offset = 0;
-            while (offset < lease.Length)
+            int written;
+            lock (_writeGate)
             {
-                if (Volatile.Read(ref _focusLost) == 1 || Volatile.Read(ref _callPaused) == 1)
+                if (IsOutputSuspendedOrStopped())
                 {
                     return;
                 }
 
-                var written = track.Write(lease.Buffer, offset, lease.Length - offset);
-                if (written < 0)
-                {
-                    if (Volatile.Read(ref _focusLost) == 1
-                        || Volatile.Read(ref _callPaused) == 1
-                        || Volatile.Read(ref _stopped) == 1)
-                    {
-                        return;
-                    }
-
-                    SetTerminalFault(new Error(
-                        AudioErrorCodes.AdapterFailed,
-                        "Воспроизведение остановлено ошибкой устройства."));
-                    return;
-                }
-
-                if (written == 0)
-                {
-                    // Данные не приняты (пауза/потеря фокуса) — кадр отбрасывается.
-                    return;
-                }
-
-                offset += written;
+                written = track.Write(
+                    lease.Buffer,
+                    offset,
+                    lease.Length - offset,
+                    WriteMode.NonBlocking);
             }
+
+            if (written < 0)
+            {
+                if (IsOutputSuspendedOrStopped())
+                {
+                    return;
+                }
+
+                SetTerminalFault(new Error(
+                    AudioErrorCodes.AdapterFailed,
+                    "Воспроизведение остановлено ошибкой устройства."));
+                return;
+            }
+
+            if (written == 0)
+            {
+                // Буфер AudioTrack заполнен (или вывод приостановлен): ждём с адаптивным
+                // backoff без lock, чтобы отмена/Stop/звонок прерывали ожидание и не зависали,
+                // а занятое устройство не опрашивалось на фиксированной частоте.
+                await Task.Delay(backoff, cancellationToken).ConfigureAwait(false);
+                var nextTicks = Math.Min(backoff.Ticks * 2, MaxOutputBackoffInterval.Ticks);
+                backoff = TimeSpan.FromTicks(nextTicks);
+                continue;
+            }
+
+            // Положительная запись сбрасывает backoff к минимальному интервалу.
+            backoff = OutputPollInterval;
+            offset += written;
         }
     }
+
+    private bool IsOutputSuspendedOrStopped() =>
+        !_focusState.CanOutput
+        || Volatile.Read(ref _stopped) == 1;
 
     private Error? RequestAttentionAudioFocus()
     {
@@ -444,7 +512,7 @@ internal sealed class AndroidAudioPlaybackSession : IAudioPlaybackSession
             var requestBuilder = new AudioFocusRequestClass.Builder(AudioFocus.GainTransientMayDuck);
             requestBuilder.SetAudioAttributes(_audioAttributes);
             requestBuilder.SetOnAudioFocusChangeListener(_focusListener);
-            requestBuilder.SetWillPauseWhenDucked(true);
+            requestBuilder.SetWillPauseWhenDucked(false);
             request = requestBuilder.Build();
         }
         catch (Exception exception)
@@ -554,8 +622,10 @@ internal sealed class AndroidAudioPlaybackSession : IAudioPlaybackSession
         {
             case AudioFocus.Loss:
             case AudioFocus.LossTransient:
-            case AudioFocus.LossTransientCanDuck:
                 OnAudioFocusLost();
+                break;
+            case AudioFocus.LossTransientCanDuck:
+                _focusState.OnLossTransientCanDuck();
                 break;
             case AudioFocus.Gain:
                 OnAudioFocusGained();
@@ -567,9 +637,9 @@ internal sealed class AndroidAudioPlaybackSession : IAudioPlaybackSession
 
     private void OnAudioFocusLost()
     {
-        Interlocked.Exchange(ref _focusLost, 1);
+        _focusState.OnFocusLost();
         Log.Warn(LogTag, "Audio focus lost: output paused until focus returns.");
-        PauseOutput();
+        // Callback может прийти на main thread: только атомарные флаги, без lock/_trackGate.
     }
 
     private void OnAudioFocusGained()
@@ -579,28 +649,16 @@ internal sealed class AndroidAudioPlaybackSession : IAudioPlaybackSession
             return;
         }
 
-        Interlocked.Exchange(ref _focusLost, 0);
-        ResumeIfPossible();
+        _focusState.OnFocusGained();
+        // Возобновление и восстановление громкости выполнит writer loop (без блокировки main thread).
     }
 
     private void RefreshCallState()
     {
-        if (IsInCall())
+        if (_focusState.UpdateCallState(IsInCall()))
         {
-            if (Interlocked.Exchange(ref _callPaused, 1) == 0)
-            {
-                PauseOutput();
-            }
-
-            return;
-        }
-
-        if (Interlocked.Exchange(ref _callPaused, 0) == 1)
-        {
-            // После звонка audio focus мог быть отобран без Gain-callback: снимаем лок и
-            // возобновляем собственный вывод. Focus для ducking вернёт следующий громкий звук.
-            Interlocked.Exchange(ref _focusLost, 0);
-            ResumeIfPossible();
+            // После звонка audio focus мог быть отобран без Gain-callback: снимаем лок;
+            // writer loop возобновит вывод и при необходимости повторит запрос attention.
         }
     }
 
@@ -628,11 +686,24 @@ internal sealed class AndroidAudioPlaybackSession : IAudioPlaybackSession
         }
     }
 
-    private void ResumeIfPossible()
+    private void PauseOutputOnce()
     {
-        if (Volatile.Read(ref _stopped) == 1
-            || Volatile.Read(ref _focusLost) == 1
-            || Volatile.Read(ref _callPaused) == 1)
+        if (Interlocked.Exchange(ref _outputPaused, 1) == 1)
+        {
+            return;
+        }
+
+        PauseOutput();
+    }
+
+    private void ResumeOutputOnce()
+    {
+        if (Volatile.Read(ref _outputPaused) == 0)
+        {
+            return;
+        }
+
+        if (Volatile.Read(ref _stopped) == 1 || !_focusState.CanOutput)
         {
             return;
         }
@@ -648,6 +719,7 @@ internal sealed class AndroidAudioPlaybackSession : IAudioPlaybackSession
             try
             {
                 track.Play();
+                Interlocked.Exchange(ref _outputPaused, 0);
             }
             catch (Exception exception)
             {
@@ -655,6 +727,68 @@ internal sealed class AndroidAudioPlaybackSession : IAudioPlaybackSession
                 SetTerminalFault(new Error(
                     AudioErrorCodes.PlaybackUnavailable,
                     "Не удалось возобновить воспроизведение после возврата аудиофокуса."));
+            }
+        }
+    }
+
+    private void ResumeIfPossible()
+    {
+        if (Volatile.Read(ref _stopped) == 1 || !_focusState.CanOutput)
+        {
+            return;
+        }
+
+        lock (_trackGate)
+        {
+            var track = _track;
+            if (track is null)
+            {
+                return;
+            }
+
+            try
+            {
+                track.Play();
+                Interlocked.Exchange(ref _outputPaused, 0);
+            }
+            catch (Exception exception)
+            {
+                Log.Warn(LogTag, "AudioTrack resume failed: " + exception.GetType().Name);
+                SetTerminalFault(new Error(
+                    AudioErrorCodes.PlaybackUnavailable,
+                    "Не удалось возобновить воспроизведение после возврата аудиофокуса."));
+            }
+        }
+    }
+
+    private void ApplyDuckVolumeIfChanged()
+    {
+        var desiredDuck = _focusState.DuckActive ? 1 : 0;
+        if (Interlocked.Exchange(ref _duckApplied, desiredDuck) == desiredDuck)
+        {
+            return;
+        }
+
+        ApplyOutputVolume(desiredDuck == 1 ? DuckVolume : 1f);
+    }
+
+    private void ApplyOutputVolume(float volume)
+    {
+        lock (_trackGate)
+        {
+            var track = _track;
+            if (track is null)
+            {
+                return;
+            }
+
+            try
+            {
+                track.SetVolume(volume);
+            }
+            catch (Exception exception)
+            {
+                Log.Warn(LogTag, "AudioTrack volume change failed: " + exception.GetType().Name);
             }
         }
     }
@@ -688,16 +822,25 @@ internal sealed class AndroidAudioPlaybackSession : IAudioPlaybackSession
 
     private void ReleaseTrack()
     {
-        lock (_trackGate)
+        // Берём сначала _writeGate (ждём завершения возможной записи writer-потока), затем
+        // _trackGate: освобождение AudioTrack во время выполняющейся AudioTrack.Write — опасная
+        // гонка. Управляющие команды Pause/Flush/Play/SetVolume не ждут writer (работают только
+        // под _trackGate), но именно ReleaseTrack обязан дождаться записи, прежде чем освободить
+        // track (F17). Order: _writeGate -> _trackGate; никто не удерживает _trackGate при взятии
+        // _writeGate, дедлок невозможен.
+        lock (_writeGate)
         {
-            var track = _track;
-            _track = null;
-            if (track is null)
+            lock (_trackGate)
             {
-                return;
-            }
+                var track = _track;
+                _track = null;
+                if (track is null)
+                {
+                    return;
+                }
 
-            ReleaseTrackInstance(track);
+                ReleaseTrackInstance(track);
+            }
         }
     }
 

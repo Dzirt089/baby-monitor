@@ -5,6 +5,7 @@ using Android.Views;
 using Android.Widget;
 using BabyMonitor.App.Composition;
 using BabyMonitor.App.Presentation;
+using BabyMonitor.Application.Results;
 using OperationCanceledException = System.OperationCanceledException;
 
 namespace BabyMonitor.App;
@@ -20,6 +21,8 @@ public sealed class UpdateActivity : PermissionActivity
     /// <summary>Intent extra: при открытии сразу выполнить ручную проверку обновлений.</summary>
     public const string ExtraAutoCheckOnOpen = "babymonitor.updates.auto_check_on_open";
 
+    private static readonly int[] ProgressAnnounceMilestones = [25, 50, 75, 100];
+
     private readonly EventHandler _modelChangedHandler;
     private readonly CancellationTokenSource _lifetime = new();
     private UpdateViewModel? _model;
@@ -28,12 +31,13 @@ public sealed class UpdateActivity : PermissionActivity
     private TextView? _status;
     private TextView? _error;
     private ProgressBar? _progress;
+    private TextView? _progressText;
     private CheckBox? _autoCheck;
     private Button? _check;
     private Button? _install;
-    private Button? _back;
     private Task? _initialCheck;
     private bool _suppressAutoCheck;
+    private int _lastAnnouncedMilestone;
 
     /// <summary>Создаёт Activity.</summary>
     public UpdateActivity()
@@ -47,17 +51,20 @@ public sealed class UpdateActivity : PermissionActivity
         base.OnCreate(savedInstanceState);
 
         SetContentView(Resource.Layout.activity_update);
+        EdgeToEdgeInsets.Apply(this);
         Title = GetString(Resource.String.update_title);
+        ActionBar?.SetDisplayHomeAsUpEnabled(true);
+        ActionBar?.SetHomeActionContentDescription(Resource.String.cd_update_back);
 
         _currentVersion = FindViewById<TextView>(Resource.Id.update_current_version);
         _availableVersion = FindViewById<TextView>(Resource.Id.update_available_version);
         _status = FindViewById<TextView>(Resource.Id.update_status);
         _error = FindViewById<TextView>(Resource.Id.update_error);
         _progress = FindViewById<ProgressBar>(Resource.Id.update_progress);
+        _progressText = FindViewById<TextView>(Resource.Id.update_progress_text);
         _autoCheck = FindViewById<CheckBox>(Resource.Id.update_auto_check);
         _check = FindViewById<Button>(Resource.Id.update_check);
         _install = FindViewById<Button>(Resource.Id.update_install);
-        _back = FindViewById<Button>(Resource.Id.update_back);
 
         var updates = (Application as BabyMonitorApplication)?.Updates;
         if (updates is null)
@@ -73,7 +80,6 @@ public sealed class UpdateActivity : PermissionActivity
 
         _check!.Click += async (_, _) => await ExecuteAsync(token => _model.CheckAsync(token));
         _install!.Click += async (_, _) => await ExecuteAsync(token => _model.DownloadAndInstallAsync(token));
-        _back!.Click += (_, _) => Finish();
         _autoCheck!.CheckedChange += OnAutoCheckChanged;
 
         Render();
@@ -82,6 +88,18 @@ public sealed class UpdateActivity : PermissionActivity
         {
             _initialCheck = ExecuteAsync(token => autoCheckModel.CheckAsync(token));
         }
+    }
+
+    /// <inheritdoc />
+    public override bool OnOptionsItemSelected(IMenuItem item)
+    {
+        if (item.ItemId == Android.Resource.Id.Home)
+        {
+            Finish();
+            return true;
+        }
+
+        return base.OnOptionsItemSelected(item);
     }
 
     /// <inheritdoc />
@@ -173,21 +191,35 @@ public sealed class UpdateActivity : PermissionActivity
             _error.Visibility = hasError ? ViewStates.Visible : ViewStates.Gone;
             if (hasError)
             {
-                _error.Text = string.Format(
-                    CultureInfo.InvariantCulture,
-                    GetString(Resource.String.update_error_format),
+                _error.Text = UserErrorFormatter.ForUser(
                     _model.ErrorCode,
-                    _model.ErrorMessage);
+                    _model.ErrorMessage,
+                    GetString(Resource.String.update_status_failed));
             }
         }
 
+        var downloading = _model.Status is UpdateScreenStatus.Downloading;
+        var downloadPercent = (int)Math.Round(
+            _model.DownloadProgress * 100d,
+            MidpointRounding.AwayFromZero);
         if (_progress is not null)
         {
-            var downloading = _model.Status is UpdateScreenStatus.Downloading;
             _progress.Visibility = downloading ? ViewStates.Visible : ViewStates.Gone;
-            _progress.Progress = (int)Math.Round(
-                _model.DownloadProgress * 100d,
-                MidpointRounding.AwayFromZero);
+            _progress.Progress = downloadPercent;
+        }
+
+        if (_progressText is not null)
+        {
+            _progressText.Visibility = downloading ? ViewStates.Visible : ViewStates.Gone;
+            if (downloading)
+            {
+                _progressText.Text = GetString(Resource.String.update_progress_percent_format, downloadPercent);
+                AnnounceProgressMilestone(downloadPercent);
+            }
+            else
+            {
+                _lastAnnouncedMilestone = 0;
+            }
         }
 
         if (_autoCheck is not null)
@@ -207,6 +239,38 @@ public sealed class UpdateActivity : PermissionActivity
         {
             _install.Enabled = !_model.IsBusy && update is not null;
         }
+    }
+
+    /// <summary>
+    /// Озвучивает прогресс загрузки для TalkBack только на вехах 25/50/75/100, чтобы не читать
+    /// каждый процент. Прогресс-бар скрыт от TalkBack; видимый текст обновляется каждый процент.
+    /// </summary>
+    private void AnnounceProgressMilestone(int downloadPercent)
+    {
+        if (_progressText is null)
+        {
+            return;
+        }
+
+        var milestone = 0;
+        foreach (var candidate in ProgressAnnounceMilestones)
+        {
+            if (downloadPercent >= candidate)
+            {
+                milestone = candidate;
+            }
+        }
+
+        if (milestone <= _lastAnnouncedMilestone)
+        {
+            return;
+        }
+
+        _lastAnnouncedMilestone = milestone;
+#pragma warning disable CA1422 // AnnounceForAccessibility устарел на API 36, но для API 24–36 (мин. няня) — единственный способ озвучить прогресс TalkBack.
+        _progressText.AnnounceForAccessibility(
+            GetString(Resource.String.update_progress_percent_format, downloadPercent));
+#pragma warning restore CA1422
     }
 
     private static int MapStatus(UpdateScreenStatus status) => status switch

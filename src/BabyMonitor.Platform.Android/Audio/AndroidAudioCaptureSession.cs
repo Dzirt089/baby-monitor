@@ -21,6 +21,8 @@ namespace BabyMonitor.Platform.Android.Audio;
 internal sealed class AndroidAudioCaptureSession : IAudioCaptureSession
 {
     private const string LogTag = "BabyMonitor.Audio";
+    private const int ZeroReadPauseMilliseconds = 5;
+    private const int MaxConsecutiveZeroReads = 100;
 
     private static readonly TimeSpan StopTimeout = TimeSpan.FromSeconds(5);
 
@@ -187,6 +189,7 @@ internal sealed class AndroidAudioCaptureSession : IAudioCaptureSession
             {
                 var offset = 0;
                 var readFailed = false;
+                var consecutiveZeroReads = 0;
                 while (offset < frameBytes)
                 {
                     var read = _record.Read(_readBuffer, offset, frameBytes - offset);
@@ -204,8 +207,29 @@ internal sealed class AndroidAudioCaptureSession : IAudioCaptureSession
                     if (read == 0)
                     {
                         // Блокирующее чтение может вернуть 0 при прерывании — кадр добираем,
-                        // но не крутимся, если сессию уже останавливают.
+                        // но не крутимся в busy-spin и ограничиваем серию нулевых чтений.
                         if (cancellationToken.IsCancellationRequested)
+                        {
+                            readFailed = true;
+                            break;
+                        }
+
+                        consecutiveZeroReads++;
+                        if (consecutiveZeroReads >= MaxConsecutiveZeroReads)
+                        {
+                            SetFault(
+                                AudioErrorCodes.CaptureUnavailable,
+                                "Микрофон не отдаёт данные записи.",
+                                "result=0 repeated");
+                            readFailed = true;
+                            break;
+                        }
+
+                        try
+                        {
+                            await Task.Delay(ZeroReadPauseMilliseconds, cancellationToken).ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException)
                         {
                             readFailed = true;
                             break;
@@ -214,6 +238,8 @@ internal sealed class AndroidAudioCaptureSession : IAudioCaptureSession
                         continue;
                     }
 
+                    // Положительное чтение сбрасывает счётчик подряд нулевых чтений.
+                    consecutiveZeroReads = 0;
                     offset += read;
                 }
 
@@ -249,17 +275,21 @@ internal sealed class AndroidAudioCaptureSession : IAudioCaptureSession
         }
     }
 
-    private void SetFault(int nativeResult)
-    {
-        var error = new Error(
+    private void SetFault(int nativeResult) =>
+        SetFault(
             AudioErrorCodes.AdapterFailed,
-            "Захват звука прерван ошибкой устройства.");
+            "Захват звука прерван ошибкой устройства.",
+            "result=" + nativeResult);
+
+    private void SetFault(string errorCode, string userMessage, string reason)
+    {
+        var error = new Error(errorCode, userMessage);
         if (Interlocked.CompareExchange(ref _fault, error, null) is not null)
         {
             return;
         }
 
-        Log.Warn(LogTag, "AudioRecord read failed: result=" + nativeResult + " error=" + error.Code);
+        Log.Warn(LogTag, "AudioRecord read failed: " + reason + " error=" + error.Code);
         _buffer.Complete();
     }
 
@@ -268,9 +298,7 @@ internal sealed class AndroidAudioCaptureSession : IAudioCaptureSession
         var fault = Volatile.Read(ref _fault);
         if (fault is not null)
         {
-            throw new AndroidAudioAdapterException(
-                fault,
-                "Захват звука прерван ошибкой устройства.");
+            throw new AndroidAudioAdapterException(fault, fault.Message);
         }
     }
 }

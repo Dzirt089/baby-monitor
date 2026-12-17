@@ -46,7 +46,11 @@ public sealed class MonitoringMediaCoordinatorTests
             string? peerFingerprintSha256 = null,
             TimeSpan? heartbeatTimeout = null,
             TimeSpan? parentAlarmThreshold = null,
-            TimeSpan? reconnectAttemptTimeout = null) =>
+            TimeSpan? reconnectAttemptTimeout = null,
+            Action<Exception>? cleanupFailureObserver = null,
+            IAudioDetectionSettings? detectionSettings = null,
+            ICryClassifier? cryClassifier = null,
+            ICryDetectionSettings? crySettings = null) =>
             new(
                 role,
                 Discovery,
@@ -62,7 +66,11 @@ public sealed class MonitoringMediaCoordinatorTests
                 peerFingerprintSha256,
                 heartbeatTimeout,
                 parentAlarmThreshold,
-                reconnectAttemptTimeout);
+                reconnectAttemptTimeout,
+                cleanupFailureObserver,
+                detectionSettings,
+                cryClassifier,
+                crySettings);
 
         public static ReconnectPolicy CreatePolicy(int maxAttempts = 3) => new(
             maxAttempts: maxAttempts,
@@ -204,26 +212,39 @@ public sealed class MonitoringMediaCoordinatorTests
     }
 
     [Fact]
-    public async Task Child_исчерпание_попыток_переподключения_даёт_Failed_по_policy()
+    public async Task Child_установленная_сессия_ретраит_бесконечно_до_Stop()
     {
+        // D1 (F11): устаревший тест «Child_исчерпание_попыток_переподключения_даёт_Failed_по_policy»
+        // закреплял отменённое спекой поведение. Установленная сессия не уходит в terminal Failed
+        // по MaxAttempts: она публикует Reconnecting/Degraded и ретраит до явного Stop.
         var harness = new Harness();
         harness.Listener.TransportFactory = () => new FakeRealtimeTransportSession();
         await using var coordinator = harness.Create(DeviceRole.Child, Harness.CreatePolicy(maxAttempts: 2));
         var (transport, _) = await StartFlowingChildAsync(harness, coordinator);
+        const int failures = 10;
 
         transport.Fail(new Error(RealtimeTransportErrorCodes.PeerUnavailable, "Peer недоступен."));
         await WaitForStateAsync(coordinator, MediaSessionState.Reconnecting);
 
-        harness.Listener.EnqueueStartFailure(new Error(RealtimeTransportErrorCodes.PeerUnavailable, "Повтор 1 не удался."));
-        await AdvanceUntilAsync(harness.Time, () => harness.Listener.StartCalls >= 2, "вторая попытка");
-        await harness.Listener.WaitForStartAsync(2);
+        for (var index = 0; index < failures; index++)
+        {
+            harness.Listener.EnqueueStartFailure(
+                new Error(RealtimeTransportErrorCodes.PeerUnavailable, "Повтор не удался #" + index));
+        }
 
-        harness.Listener.EnqueueStartFailure(new Error(RealtimeTransportErrorCodes.PeerUnavailable, "Повтор 2 не удался."));
-        await AdvanceUntilAsync(harness.Time, () => harness.Listener.StartCalls >= 3, "третья попытка");
-        var failed = await WaitForStateAsync(coordinator, MediaSessionState.Failed);
+        await AdvanceUntilAsync(
+            harness.Time,
+            () => harness.Listener.StartCalls >= failures + 1,
+            "десять последовательных отказов старта транспорта");
+        await harness.Listener.WaitForStartAsync(failures + 1);
 
-        Assert.Equal(RealtimeTransportErrorCodes.PeerUnavailable, failed.Error!.Code);
-        Assert.Equal(3, harness.Listener.StartCalls);
+        Assert.Contains(
+            coordinator.Snapshot!.State,
+            new[] { MediaSessionState.Reconnecting, MediaSessionState.Degraded });
+        Assert.NotEqual(MediaSessionState.Failed, coordinator.Snapshot.State);
+
+        var stop = await coordinator.StopAsync(CancellationToken.None);
+        Assert.Equal(MediaSessionState.Stopped, stop.Value.State);
     }
 
     [Fact]
@@ -485,6 +506,123 @@ public sealed class MonitoringMediaCoordinatorTests
     }
 
     [Fact]
+    public async Task Child_во_время_звонка_пересоздаёт_capture_не_чаще_backoff()
+    {
+        var harness = new Harness();
+        harness.Listener.TransportFactory = () => new FakeRealtimeTransportSession();
+        await using var coordinator = harness.Create(DeviceRole.Child);
+        var (_, capture) = await StartFlowingChildAsync(harness, coordinator);
+        var startCallsBefore = harness.Capture.StartCalls;
+
+        // Звонок держит микрофон: текущая сессия падает, а каждая попытка переоткрытия
+        // возвращает CaptureUnavailable (recoverable), пока звонок не закончится.
+        for (var index = 0; index < 6; index++)
+        {
+            harness.Capture.StartErrorSequence.Enqueue(
+                new Error(AudioErrorCodes.CaptureUnavailable, "Микрофон занят звонком."));
+        }
+
+        capture.ReadException = new IOException("Микрофон занят звонком.");
+        capture.PushPcm(new byte[AudioFormat.Default.Frame20MsBytes]);
+
+        await WaitForStateAsync(coordinator, MediaSessionState.Degraded);
+        await AdvanceTimeAsync(harness.Time, TimeSpan.FromSeconds(3));
+
+        // C фиксированным 500 мс было бы 7+ попыток; backoff (500/1000/2000/4000/5000)
+        // ограничивает переоткрытия в 3-секундном окне.
+        var extraCalls = harness.Capture.StartCalls - startCallsBefore;
+        Assert.True(
+            harness.Capture.StartCalls <= 4,
+            $"Ожидалось не более 4 StartCalls за 3 с, фактически {harness.Capture.StartCalls}.");
+        Assert.True(extraCalls > 0, "Переоткрытие capture должно было выполняться.");
+
+        coordinator.SnapshotChanged += (_, _) => { };
+    }
+
+    [Fact]
+    public async Task Child_после_успешного_переоткрытия_capture_следующий_отказ_ретраится_через_500_мс()
+    {
+        var harness = new Harness();
+        harness.Listener.TransportFactory = () => new FakeRealtimeTransportSession();
+        await using var coordinator = harness.Create(DeviceRole.Child);
+        var (_, capture) = await StartFlowingChildAsync(harness, coordinator);
+
+        // Первый recoverable-отказ: backoff стартует с 500 мс, retry успешен → Reset.
+        capture.ReadException = new IOException("Микрофон занят звонком.");
+        capture.PushPcm(new byte[AudioFormat.Default.Frame20MsBytes]);
+
+        await WaitForStateAsync(coordinator, MediaSessionState.Degraded);
+        await AdvanceUntilAsync(
+            harness.Time,
+            () => harness.Capture.LastSession is { } recovered && recovered != capture,
+            "capture пересоздан после первого отказа");
+        Assert.True(harness.Capture.StartCalls >= 2);
+
+        // Второе падение: так как backoff сброшен после успеха, повторный retry приходит
+        // вновь через 500 мс, а не через выросшее до 1000 мс+ значение.
+        var recovered = harness.Capture.LastSession!;
+        recovered.ReadException = new IOException("Ещё один звонок.");
+        var startCallsAfter = harness.Capture.StartCalls;
+        var failureAt = harness.Time.GetUtcNow();
+        recovered.PushPcm(new byte[AudioFormat.Default.Frame20MsBytes]);
+
+        await AdvanceUntilAsync(
+            harness.Time,
+            () => harness.Capture.StartCalls >= startCallsAfter + 1,
+            "повторный retry после восстановления");
+
+        var elapsed = harness.Time.GetUtcNow() - failureAt;
+        Assert.True(
+            elapsed >= TimeSpan.FromMilliseconds(500) && elapsed < TimeSpan.FromSeconds(1),
+            $"После успешного переоткрытия retry ожидался через ~500 мс, фактически {elapsed}.");
+    }
+
+    [Fact]
+    public async Task Parent_во_время_звонка_пересоздаёт_playback_не_чаще_backoff()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        await using var coordinator = harness.Create(DeviceRole.Parent);
+        await coordinator.StartAsync(CancellationToken.None);
+        harness.Discovery.LastSession!.AddPeer(CreatePeer());
+        await WaitForStateAsync(coordinator, MediaSessionState.Connected);
+        await WaitUntilAsync(() => harness.Playback.LastSession is not null, "playback стартовал");
+
+        // Устанавливаем media flow до звонка, чтобы транс порт считался живым.
+        transport.PushEncodedFrame(new byte[] { 1 });
+        await WaitForStateAsync(coordinator, MediaSessionState.MediaFlowing);
+        var startCallsBefore = harness.Playback.StartCalls;
+
+        for (var index = 0; index < 6; index++)
+        {
+            harness.Playback.StartErrorSequence.Enqueue(
+                new Error(AudioErrorCodes.PlaybackUnavailable, "Идёт телефонный звонок."));
+        }
+
+        harness.Playback.LastSession!.WriteException = new IOException("AudioTrack занят звонком.");
+        transport.PushEncodedFrame(new byte[] { 2 });
+        await WaitForStateAsync(coordinator, MediaSessionState.Degraded);
+
+        // Три секунды fake-времени при непрерывном потоке кадров и heartbeat (иначе watchdog
+        // сочтёт media path/control потерянным и уведёт сессию в Reconnecting).
+        for (var index = 0; index < 150; index++)
+        {
+            transport.RaiseHeartbeat();
+            transport.PushEncodedFrame(new byte[] { 3 });
+            harness.Time.Advance(TimeSpan.FromMilliseconds(20));
+            await Task.Delay(5);
+        }
+
+        var extraCalls = harness.Playback.StartCalls - startCallsBefore;
+        Assert.True(
+            harness.Playback.StartCalls <= 4,
+            $"Ожидалось не более 4 StartCalls за 3 с, фактически {harness.Playback.StartCalls}.");
+        Assert.True(extraCalls > 0, "Переоткрытие playback должно было выполняться.");
+    }
+
+    [Fact]
     public async Task Child_окончание_потока_захвата_переводит_сеанс_в_Degraded()
     {
         var harness = new Harness();
@@ -515,13 +653,15 @@ public sealed class MonitoringMediaCoordinatorTests
         transport.Fail(new Error(RealtimeTransportErrorCodes.MediaFlowLost, "Media-поток потерян."));
         await WaitForStateAsync(coordinator, MediaSessionState.Reconnecting);
 
-        // Backoff (2.5 с) больше media timeout (2 с). Новый attempt не получает ни одного кадра:
-        // first-frame watchdog (не health-stall старого кадра) обязан перевести сеанс в reconnect.
+        // Backoff (2.5 с) больше первичного media timeout (2 с). Новый reconnect-attempt не получает
+        // ни одного кадра: first-frame watchdog (не health-stall старого кадра) обязан перевести
+        // сеанс в reconnect. По D2 на reconnect-попытке первый кадр ждётся 8 с, поэтому ждём 9 с
+        // (меньше heartbeat-порога 10 с, чтобы сработал именно first-frame watchdog).
         await AdvanceUntilAsync(harness.Time, () => harness.Listener.StartCalls >= 2, "повторная попытка");
         await WaitForStateAsync(coordinator, MediaSessionState.Connected);
         await WaitUntilAsync(() => harness.Time.PendingTimerCount > 0, "first-frame watchdog");
 
-        harness.Time.Advance(TimeSpan.FromSeconds(5));
+        harness.Time.Advance(TimeSpan.FromSeconds(9));
         await WaitForStateAsync(coordinator, MediaSessionState.Reconnecting);
         Assert.Equal(MediaSessionState.Reconnecting, coordinator.Snapshot!.State);
         var stop = await coordinator.StopAsync(CancellationToken.None);
@@ -710,6 +850,55 @@ public sealed class MonitoringMediaCoordinatorTests
     }
 
     [Fact]
+    public async Task Parent_на_reconnect_медленный_первый_кадр_не_срывает_попытку_за_2с()
+    {
+        var harness = new Harness();
+        var transports = new List<FakeRealtimeTransportSession>();
+        harness.Transport.ConnectHandler = _ =>
+        {
+            var session = new FakeRealtimeTransportSession();
+            transports.Add(session);
+            return Task.FromResult(Result<IRealtimeTransportSession>.Success(session));
+        };
+        harness.Discovery.AutoPeer = CreatePeer();
+        await using var coordinator = harness.Create(DeviceRole.Parent);
+
+        await coordinator.StartAsync(CancellationToken.None);
+        await WaitForStateAsync(coordinator, MediaSessionState.Connected);
+        await WaitUntilAsync(() => harness.Playback.LastSession is not null, "playback стартовал");
+        transports[0].PushEncodedFrame(new byte[] { 1 });
+        await WaitForStateAsync(coordinator, MediaSessionState.MediaFlowing);
+
+        transports[0].Fail(new Error(RealtimeTransportErrorCodes.MediaFlowLost, "Media-поток потерян."));
+        await WaitForStateAsync(coordinator, MediaSessionState.Reconnecting);
+
+        await AdvanceUntilAsync(
+            harness.Time,
+            () => harness.Discovery.StartCalls >= 2 && transports.Count >= 2,
+            "вторая попытка подключения");
+        await WaitForStateAsync(coordinator, MediaSessionState.Connected);
+        await WaitUntilAsync(() => harness.Playback.Sessions.Count >= 2, "playback второго attempt");
+
+        // D2: на reconnect-попытке первый кадр ждётся 8 с от PublishConnected. 3 с без кадра
+        // не должны срывать попытку (первичный порог 2 с к reconnect не применяется).
+        await AdvanceTimeAsync(harness.Time, TimeSpan.FromSeconds(3));
+
+        Assert.NotEqual(MediaSessionState.Failed, coordinator.Snapshot!.State);
+        Assert.Equal(2, harness.Discovery.StartCalls);
+        Assert.Equal(2, harness.Transport.ConnectCalls);
+        Assert.Equal(2, harness.Playback.StartCalls);
+
+        var recovered = transports[1];
+        recovered.RaiseHeartbeat();
+        recovered.PushEncodedFrame(new byte[] { 2 });
+        await WaitForStateAsync(coordinator, MediaSessionState.MediaFlowing);
+
+        Assert.Equal(MediaSessionState.MediaFlowing, coordinator.Snapshot!.State);
+        var stop = await coordinator.StopAsync(CancellationToken.None);
+        Assert.Equal(MediaSessionState.Stopped, stop.Value.State);
+    }
+
+    [Fact]
     public async Task MonitoringMediaSession_освобождает_codec_и_connectivity_при_dispose()
     {
         var harness = new Harness();
@@ -789,8 +978,11 @@ public sealed class MonitoringMediaCoordinatorTests
     }
 
     [Fact]
-    public async Task Heartbeat_missed_транспорта_даёт_Failed_с_typed_кодом()
+    public async Task Heartbeat_missed_транспорта_установленной_сессии_ретраит_без_Failed()
     {
+        // D1 (F11): устаревший тест «Heartbeat_missed_транспорта_даёт_Failed_с_typed_кодом»
+        // закреплял отменённое спекой поведение. Потеря control heartbeat установленной сессией
+        // ведёт к Reconnecting и бесконечным ретраям до явного Stop, а не к terminal Failed.
         var harness = new Harness();
         harness.Listener.TransportFactory = () => new FakeRealtimeTransportSession();
         await using var coordinator = harness.Create(DeviceRole.Child, Harness.CreatePolicy(maxAttempts: 1));
@@ -802,10 +994,15 @@ public sealed class MonitoringMediaCoordinatorTests
         harness.Listener.EnqueueStartFailure(
             new Error(RealtimeTransportErrorCodes.HeartbeatMissed, "Повтор: pong не пришёл."));
         await AdvanceUntilAsync(harness.Time, () => harness.Listener.StartCalls >= 2, "повторная попытка");
-        var failed = await WaitForStateAsync(coordinator, MediaSessionState.Failed);
+        await harness.Listener.WaitForStartAsync(2);
+        harness.Time.Advance(TimeSpan.FromMilliseconds(200));
+        await Task.Delay(10);
 
-        Assert.Equal(RealtimeTransportErrorCodes.HeartbeatMissed, failed.Error!.Code);
-        Assert.False(failed.ParentAlarmActive);
+        Assert.NotEqual(MediaSessionState.Failed, coordinator.Snapshot!.State);
+        Assert.False(coordinator.Snapshot.ParentAlarmActive);
+
+        var stop = await coordinator.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(MediaSessionState.Stopped, stop.Value.State);
     }
 
     [Fact]
@@ -884,8 +1081,12 @@ public sealed class MonitoringMediaCoordinatorTests
     }
 
     [Fact]
-    public async Task Terminal_Failed_Parent_поднимает_ParentAlarmActive()
+    public async Task Parent_потеря_peer_после_обрыва_держит_тревогу_без_terminal_Failed()
     {
+        // D1 (F11): устаревший тест «Terminal_Failed_Parent_поднимает_ParentAlarmActive»
+        // закреплял отменённое спекой поведение (установленная сессия уходила в Failed после
+        // исчерпания MaxAttempts). Теперь Parent остаётся в Reconnecting, а тревога активна,
+        // пока peer недоступен; terminal Failed не наступает.
         var harness = new Harness();
         var transport = new FakeRealtimeTransportSession();
         var connectCalls = 0;
@@ -907,10 +1108,24 @@ public sealed class MonitoringMediaCoordinatorTests
             () => harness.Discovery.StartCalls >= 2 && harness.Discovery.LastSession is not null,
             "повторный discovery");
         harness.Discovery.LastSession!.AddPeer(CreatePeer());
-        var failed = await WaitForStateAsyncWithTimeAsync(harness.Time, coordinator, MediaSessionState.Failed);
 
-        Assert.Equal(RealtimeTransportErrorCodes.PeerUnavailable, failed.Error!.Code);
-        Assert.True(failed.ParentAlarmActive);
+        var deadline = DateTime.UtcNow + TestTimeout;
+        while (coordinator.Snapshot?.ParentAlarmActive != true)
+        {
+            if (DateTime.UtcNow > deadline)
+            {
+                throw new TimeoutException("Тревога Parent не поднялась при потере peer-а.");
+            }
+
+            harness.Time.Advance(TimeSpan.FromMilliseconds(500));
+            await Task.Delay(5);
+        }
+
+        Assert.True(coordinator.Snapshot!.ParentAlarmActive);
+        Assert.NotEqual(MediaSessionState.Failed, coordinator.Snapshot.State);
+
+        var stop = await coordinator.StopAsync(CancellationToken.None);
+        Assert.Equal(MediaSessionState.Stopped, stop.Value.State);
     }
 
     [Fact]
@@ -988,6 +1203,8 @@ public sealed class MonitoringMediaCoordinatorTests
         Assert.Throws<ArgumentException>(() => new MediaSessionTelemetry(0, -1, 0, TimeSpan.Zero));
         Assert.Throws<ArgumentException>(() => new MediaSessionTelemetry(0, 0, -1, TimeSpan.Zero));
         Assert.Throws<ArgumentException>(() => new MediaSessionTelemetry(0, 0, 0, TimeSpan.FromSeconds(-1)));
+        Assert.Throws<ArgumentException>(() => new MediaSessionTelemetry(0, 0, 0, TimeSpan.Zero, droppedFrames: -1));
+        Assert.Throws<ArgumentException>(() => new MediaSessionTelemetry(0, 0, 0, TimeSpan.Zero, recoveredFrames: -1));
 
         var telemetry = new MediaSessionTelemetry(3, 4, 5, TimeSpan.FromSeconds(6), DateTimeOffset.UnixEpoch);
         Assert.Equal(3, telemetry.SentFrames);
@@ -995,6 +1212,43 @@ public sealed class MonitoringMediaCoordinatorTests
         Assert.Equal(5, telemetry.ReconnectAttempts);
         Assert.Equal(TimeSpan.FromSeconds(6), telemetry.Uptime);
         Assert.Equal(DateTimeOffset.UnixEpoch, telemetry.LastMediaFrameAt);
+        Assert.Equal(0, telemetry.DroppedFrames);
+        Assert.Equal(0, telemetry.RecoveredFrames);
+
+        var full = new MediaSessionTelemetry(
+            1, 2, 3, TimeSpan.FromSeconds(4), null, droppedFrames: 7, recoveredFrames: 9);
+        Assert.Equal(7, full.DroppedFrames);
+        Assert.Equal(9, full.RecoveredFrames);
+    }
+
+    [Fact]
+    public async Task Parent_телеметрия_считает_dropped_и_recovered_кадры()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        await using var coordinator = harness.Create(DeviceRole.Parent);
+        await StartFlowingParentAsync(harness, coordinator, transport);
+        Assert.Equal(0, coordinator.Snapshot!.Telemetry!.DroppedFrames);
+        Assert.Equal(0, coordinator.Snapshot!.Telemetry!.RecoveredFrames);
+
+        var decodesBefore = harness.Codec.GetDecodedFrameLengths().Count;
+
+        // Битый кадр: кодек бросает ArgumentException → координатор пропускает кадр и считает dropped.
+        harness.Codec.DecodeFailures.Enqueue(new ArgumentException("Opus-кадр повреждён."));
+        transport.PushEncodedFrame(new byte[] { 0xFF, 0xFF, 0xFF });
+        // Разрыв RTP-нумерации: FEC-декод предыдущего кадра успешен → recovered.
+        transport.PushEncodedFrame(new byte[] { 1, 2, 3 }, lostFramesBefore: 1);
+
+        await WaitUntilAsync(
+            () => harness.Codec.GetDecodedFrameLengths().Count >= decodesBefore + 3,
+            "битый кадр и FEC-кадр обработаны декодером");
+
+        var stop = await coordinator.StopAsync(CancellationToken.None);
+        Assert.Equal(MediaSessionState.Stopped, stop.Value.State);
+        Assert.Equal(1, stop.Value.Telemetry!.DroppedFrames);
+        Assert.Equal(1, stop.Value.Telemetry!.RecoveredFrames);
     }
 
     [Fact]
@@ -1012,6 +1266,287 @@ public sealed class MonitoringMediaCoordinatorTests
         Assert.True(parent.ParentAlarmActive);
         Assert.Null(parent.Telemetry);
     }
+
+    [Fact]
+    public void MediaSessionSnapshot_AudioLevelPercent_по_умолчанию_ноль()
+    {
+        var snapshot = new MediaSessionSnapshot(DeviceRole.Child, MediaSessionState.Connected);
+
+        Assert.Equal(0, snapshot.AudioLevelPercent);
+    }
+
+    [Fact]
+    public void MediaSessionSnapshot_AudioLevelPercent_сохраняет_переданное_значение()
+    {
+        var snapshot = CreateSnapshotWithAudioLevel(DeviceRole.Parent, MediaSessionState.MediaFlowing, 75);
+
+        Assert.Equal(75, snapshot.AudioLevelPercent);
+    }
+
+    [Fact]
+    public void MediaSessionSnapshot_AudioLevelPercent_отрицательный_бросает_ArgumentOutOfRangeException()
+    {
+        var exception = Assert.Throws<ArgumentOutOfRangeException>(
+            () => CreateSnapshotWithAudioLevel(DeviceRole.Parent, MediaSessionState.MediaFlowing, -1));
+
+        Assert.Equal("audioLevelPercent", exception.ParamName);
+    }
+
+    [Fact]
+    public void MediaSessionSnapshot_AudioLevelPercent_больше_100_бросает_ArgumentOutOfRangeException()
+    {
+        var exception = Assert.Throws<ArgumentOutOfRangeException>(
+            () => CreateSnapshotWithAudioLevel(DeviceRole.Parent, MediaSessionState.MediaFlowing, 101));
+
+        Assert.Equal("audioLevelPercent", exception.ParamName);
+    }
+
+    [Fact]
+    public async Task Parent_громкие_кадры_поднимают_AudioLevelPercent_в_snapshot_а_тишина_снижает()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        await using var coordinator = harness.Create(DeviceRole.Parent);
+        await StartFlowingParentAsync(harness, coordinator, transport);
+        var liveSnapshots = new ConcurrentQueue<MediaSessionSnapshot>();
+        coordinator.SnapshotChanged += (_, snapshot) => liveSnapshots.Enqueue(snapshot);
+
+        // FakeAudioCodec заполняет декодированный PCM одним байтом: 0x7F7F = 32639 — громкий звук.
+        harness.Codec.DecodedPayloadFill = [0x7F];
+        for (var index = 0; index < 20; index++)
+        {
+            transport.RaiseHeartbeat();
+            transport.PushEncodedFrame(new byte[] { 1 });
+            harness.Time.Advance(TimeSpan.FromMilliseconds(250));
+            await Task.Delay(5);
+        }
+
+        await WaitUntilAsync(
+            () => coordinator.Snapshot is { } snapshot && snapshot.AudioLevelPercent > 0,
+            "AudioLevelPercent поднялся на громких кадрах");
+        var loudLevel = coordinator.Snapshot!.AudioLevelPercent;
+        Assert.True(loudLevel > 0, $"Ожидался ненулевой AudioLevelPercent на громком звуке, факт: {loudLevel}.");
+        Assert.Contains(liveSnapshots, snapshot => snapshot.AudioLevelPercent > 0);
+
+        // Тишина: FakeAudioCodec заполняет PCM нулями; уровень обязан снизиться.
+        harness.Codec.DecodedPayloadFill = [0x00];
+        for (var index = 0; index < 60; index++)
+        {
+            transport.RaiseHeartbeat();
+            transport.PushEncodedFrame(new byte[] { 2 });
+            harness.Time.Advance(TimeSpan.FromMilliseconds(250));
+            await Task.Delay(5);
+        }
+
+        await WaitUntilAsync(
+            () => coordinator.Snapshot is { } snapshot && snapshot.AudioLevelPercent < loudLevel,
+            "AudioLevelPercent снизился на тишине");
+        var silentLevel = coordinator.Snapshot!.AudioLevelPercent;
+        Assert.True(
+            silentLevel < loudLevel,
+            $"Ожидалось снижение AudioLevelPercent после тишины: громкий {loudLevel}, тихий {silentLevel}.");
+    }
+
+    [Fact]
+    public async Task Child_локальный_уровень_растёт_на_громких_кадрах_и_сбрасывается_Stop()
+    {
+        var harness = new Harness();
+        harness.Listener.TransportFactory = () => new FakeRealtimeTransportSession();
+        await using var coordinator = harness.Create(DeviceRole.Child);
+        var (_, capture) = await StartFlowingChildAsync(harness, coordinator);
+
+        // D8 (F24): Child считает локальный уровень по захваченному PCM (только для индикатора,
+        // без отправки). Кадр 0x7F7F = 32639 — громкий звук; FakeAudioCaptureSession копирует
+        // кадры в pcmBuffer, и детектор Child должен поднять AudioLevelPercent.
+        var loudFrame = new byte[AudioFormat.Default.Frame20MsBytes];
+        Array.Fill(loudFrame, (byte)0x7F);
+        for (var index = 0; index < 20; index++)
+        {
+            capture.PushPcm(loudFrame);
+            harness.Time.Advance(TimeSpan.FromMilliseconds(250));
+            await Task.Delay(5);
+        }
+
+        await WaitUntilAsync(
+            () => coordinator.Snapshot is { } snapshot && snapshot.AudioLevelPercent > 0,
+            "локальный AudioLevelPercent Child поднялся на громких кадрах");
+        Assert.True(
+            coordinator.Snapshot!.AudioLevelPercent > 0,
+            $"Ожидался ненулевой AudioLevelPercent Child, факт: {coordinator.Snapshot.AudioLevelPercent}.");
+
+        var stop = await coordinator.StopAsync(CancellationToken.None);
+
+        Assert.Equal(MediaSessionState.Stopped, stop.Value.State);
+        Assert.Equal(0, stop.Value.AudioLevelPercent);
+        Assert.Equal(0, coordinator.Snapshot!.AudioLevelPercent);
+    }
+
+    [Fact]
+    public async Task Child_тишина_держит_локальный_уровень_в_нуле()
+    {
+        var harness = new Harness();
+        harness.Listener.TransportFactory = () => new FakeRealtimeTransportSession();
+        await using var coordinator = harness.Create(DeviceRole.Child);
+        var (_, capture) = await StartFlowingChildAsync(harness, coordinator);
+
+        var silentFrame = new byte[AudioFormat.Default.Frame20MsBytes];
+        for (var index = 0; index < 10; index++)
+        {
+            capture.PushPcm(silentFrame);
+            harness.Time.Advance(TimeSpan.FromMilliseconds(250));
+            await Task.Delay(5);
+        }
+
+        await WaitUntilAsync(
+            () => (coordinator.Snapshot!.Telemetry?.SentFrames ?? 0) >= 10,
+            "Child отправил кадры тишины");
+        Assert.Equal(0, coordinator.Snapshot!.AudioLevelPercent);
+    }
+
+    [Fact]
+    public async Task Child_при_занятом_микрофоне_уровень_сбрасывается_на_тишине()
+    {
+        var harness = new Harness();
+        harness.Listener.TransportFactory = () => new FakeRealtimeTransportSession();
+        await using var coordinator = harness.Create(DeviceRole.Child);
+        var (_, capture) = await StartFlowingChildAsync(harness, coordinator);
+
+        var loudFrame = new byte[AudioFormat.Default.Frame20MsBytes];
+        Array.Fill(loudFrame, (byte)0x7F);
+        for (var index = 0; index < 5; index++)
+        {
+            capture.PushPcm(loudFrame);
+            harness.Time.Advance(TimeSpan.FromMilliseconds(250));
+            await Task.Delay(5);
+        }
+
+        await WaitUntilAsync(
+            () => coordinator.Snapshot is { } snapshot && snapshot.AudioLevelPercent > 0,
+            "локальный AudioLevelPercent Child поднялся перед звонком");
+
+        // Звонок занимает микрофон: чтение падает, повторный старт capture недоступен, media loop
+        // отправляет кадры тишины — локальный индикатор Child должен спадать на тишине.
+        harness.Capture.StartError = new Error(AudioErrorCodes.CaptureUnavailable, "Микрофон занят звонком.");
+        capture.ReadException = new IOException("Микрофон занят звонком.");
+        capture.PushPcm(loudFrame);
+        for (var index = 0; index < 150; index++)
+        {
+            harness.Time.Advance(TimeSpan.FromMilliseconds(25));
+            await Task.Delay(2);
+        }
+
+        await WaitUntilAsync(
+            () => coordinator.Snapshot is { } snapshot && snapshot.AudioLevelPercent == 0,
+            "локальный уровень Child сброшен в ветке тишины при занятом микрофоне");
+        Assert.Equal(0, coordinator.Snapshot!.AudioLevelPercent);
+    }
+
+    [Fact]
+    public async Task Parent_Stop_сбрасывает_AudioLevelPercent_в_терминальном_снимке()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        await using var coordinator = harness.Create(DeviceRole.Parent);
+        var playbackDbg = await StartFlowingParentAsync(harness, coordinator, transport);
+
+        harness.Codec.DecodedPayloadFill = [0x7F];
+        for (var index = 0; index < 10; index++)
+        {
+            transport.RaiseHeartbeat();
+            transport.PushEncodedFrame(new byte[] { 1 });
+            harness.Time.Advance(TimeSpan.FromMilliseconds(250));
+            await Task.Delay(5);
+        }
+
+        await WaitUntilAsync(
+            () => coordinator.Snapshot is { } snapshot && snapshot.AudioLevelPercent > 0,
+            "AudioLevelPercent поднялся перед Stop");
+        var loudLevel = coordinator.Snapshot!.AudioLevelPercent;
+        Assert.True(loudLevel > 0, $"Перед Stop ожидался ненулевой уровень, факт: {loudLevel}.");
+
+        var stop = await coordinator.StopAsync(CancellationToken.None);
+
+        Assert.Equal(MediaSessionState.Stopped, stop.Value.State);
+        Assert.Equal(0, stop.Value.AudioLevelPercent);
+        Assert.Equal(0, coordinator.Snapshot!.AudioLevelPercent);
+    }
+
+    [Fact]
+    public async Task Parent_запоздалый_кадр_после_Stop_не_перезаписывает_сброшенный_AudioLevelPercent()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        await using var coordinator = harness.Create(DeviceRole.Parent);
+        var playbackDbg = await StartFlowingParentAsync(harness, coordinator, transport);
+
+        harness.Codec.DecodedPayloadFill = [0x7F];
+        transport.RaiseHeartbeat();
+        transport.PushEncodedFrame(new byte[] { 1 });
+        await WaitUntilAsync(
+            () => coordinator.Snapshot is { } snapshot && snapshot.AudioLevelPercent > 0,
+            "AudioLevelPercent поднялся до Stop");
+
+        var stop = await coordinator.StopAsync(CancellationToken.None);
+        Assert.Equal(0, coordinator.Snapshot!.AudioLevelPercent);
+        var snapshotsAfterStop = 0;
+        coordinator.SnapshotChanged += (_, _) => Interlocked.Increment(ref snapshotsAfterStop);
+
+        // Кадр приходит уже после остановки: media-loop завершён, а UpdateAudioLevelPercent
+        // отказывается писать уровень после Stop (guard: _disposed/_stopRequested/IsTerminal).
+        transport.RaiseHeartbeat();
+        transport.PushEncodedFrame(new byte[] { 2 });
+        harness.Time.Advance(TimeSpan.FromMilliseconds(500));
+        await Task.Delay(20);
+
+        Assert.Equal(MediaSessionState.Stopped, stop.Value.State);
+        Assert.Equal(0, coordinator.Snapshot!.AudioLevelPercent);
+        Assert.Equal(0, snapshotsAfterStop);
+    }
+
+    [Fact]
+    public async Task Parent_DisposeAsync_сбрасывает_AudioLevelPercent_и_не_публикует_после_terminal()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        var coordinator = harness.Create(DeviceRole.Parent);
+        var playbackDbg = await StartFlowingParentAsync(harness, coordinator, transport);
+
+        harness.Codec.DecodedPayloadFill = [0x7F];
+        for (var index = 0; index < 10; index++)
+        {
+            transport.RaiseHeartbeat();
+            transport.PushEncodedFrame(new byte[] { 1 });
+            harness.Time.Advance(TimeSpan.FromMilliseconds(250));
+            await Task.Delay(5);
+        }
+
+        await WaitUntilAsync(
+            () => coordinator.Snapshot is { } snapshot && snapshot.AudioLevelPercent > 0,
+            "AudioLevelPercent поднялся перед Dispose");
+
+        await coordinator.DisposeAsync();
+
+        Assert.Equal(MediaSessionState.Stopped, coordinator.Snapshot!.State);
+        Assert.Equal(0, coordinator.Snapshot.AudioLevelPercent);
+
+        transport.PushEncodedFrame(new byte[] { 2 });
+        await Task.Delay(20);
+        Assert.Equal(0, coordinator.Snapshot.AudioLevelPercent);
+    }
+
+    private static MediaSessionSnapshot CreateSnapshotWithAudioLevel(
+        DeviceRole role,
+        MediaSessionState state,
+        int audioLevelPercent) =>
+        new(role, state, audioLevelPercent: audioLevelPercent);
 
     [Fact]
     public async Task Heartbeat_порог_из_конструктора_используется()
@@ -1211,8 +1746,12 @@ public sealed class MonitoringMediaCoordinatorTests
     }
 
     [Fact]
-    public async Task Повторное_подключение_ограничено_setup_timeout_и_уходит_в_Failed()
+    public async Task Повторное_подключение_после_setup_timeout_ретраит_без_terminal_Failed()
     {
+        // D1 (F11): устаревший тест «Повторное_подключение_ограничено_setup_timeout_и_уходит_в_Failed»
+        // закреплял отменённое спекой поведение. Setup timeout по-прежнему ограничивает каждую
+        // reconnect-попытку, но установленная сессия после него запускает следующий ретрай,
+        // а не terminal Failed.
         var harness = new Harness();
         var transport = new FakeRealtimeTransportSession();
         harness.Transport.ConnectHandler = _ =>
@@ -1236,23 +1775,20 @@ public sealed class MonitoringMediaCoordinatorTests
             () => harness.Discovery.StartCalls >= 2 && harness.Discovery.LastSession is not null,
             "повторный discovery");
 
-        // Повторная попытка висит в discovery без peer-а: setup timeout 3 s обязан завершить её
-        // typed signaling_timeout → исчерпание MaxAttempts → terminal Failed.
-        var deadline = DateTime.UtcNow + TestTimeout;
-        while (coordinator.Snapshot?.State != MediaSessionState.Failed)
-        {
-            if (DateTime.UtcNow > deadline)
-            {
-                throw new TimeoutException("Не дождались Failed по setup timeout переподключения.");
-            }
+        // Повторная попытка висит в discovery без peer-а: setup timeout 3 s обязан завершить её и
+        // запустить следующую попытку, не уводя установленную сессию в terminal Failed.
+        await AdvanceUntilAsync(
+            harness.Time,
+            () => harness.Discovery.StartCalls >= 3,
+            "следующая попытка после setup timeout 3 s");
 
-            harness.Time.Advance(TimeSpan.FromMilliseconds(100));
-            await Task.Delay(5);
-        }
+        Assert.NotEqual(MediaSessionState.Failed, coordinator.Snapshot!.State);
+        Assert.Contains(
+            coordinator.Snapshot.State,
+            new[] { MediaSessionState.Reconnecting, MediaSessionState.Connecting });
 
-        var failed = coordinator.Snapshot!;
-        Assert.Equal(RealtimeTransportErrorCodes.SignalingTimeout, failed.Error!.Code);
-        Assert.True(failed.ParentAlarmActive);
+        var stop = await coordinator.StopAsync(CancellationToken.None);
+        Assert.Equal(MediaSessionState.Stopped, stop.Value.State);
     }
 
     [Fact]
@@ -1358,12 +1894,20 @@ public sealed class MonitoringMediaCoordinatorTests
     }
 
     [Fact]
-    public async Task Parent_alarm_сохраняется_при_terminal_Failed_после_долгой_потери_WiFi()
+    public async Task Parent_долгая_потеря_WiFi_ждёт_сеть_и_восстанавливается()
     {
+        // D1/D2 (F11, F12): устаревший тест «Parent_alarm_сохраняется_при_terminal_Failed_после_долгой_потери_WiFi»
+        // закреплял отменённое спекой поведение. Установленная Parent-сессия при длительной потере
+        // Wi-Fi остаётся в Reconnecting (не terminal Failed), тревога активна, после возврата сети
+        // MediaFlowing восстанавливается, а тревога снимается.
         var harness = new Harness();
-        var transport = new FakeRealtimeTransportSession();
+        var transports = new List<FakeRealtimeTransportSession>();
         harness.Transport.ConnectHandler = _ =>
-            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        {
+            var session = new FakeRealtimeTransportSession();
+            transports.Add(session);
+            return Task.FromResult(Result<IRealtimeTransportSession>.Success(session));
+        };
         await using var coordinator = harness.Create(
             DeviceRole.Parent,
             policy: Harness.CreatePolicy(maxAttempts: 1));
@@ -1371,38 +1915,185 @@ public sealed class MonitoringMediaCoordinatorTests
         harness.Discovery.LastSession!.AddPeer(CreatePeer());
         await WaitForStateAsync(coordinator, MediaSessionState.Connected);
         await WaitUntilAsync(() => harness.Playback.LastSession is not null, "playback стартовал");
-        transport.RaiseHeartbeat();
-        transport.PushEncodedFrame(new byte[] { 1 });
+        transports[0].RaiseHeartbeat();
+        transports[0].PushEncodedFrame(new byte[] { 1 });
         await WaitForStateAsync(coordinator, MediaSessionState.MediaFlowing);
 
-        // T053: Wi-Fi пропал вместе с media-потоком; reconnect ждёт сеть до NetworkWaitTimeout,
-        // но дольше лимита честно уходит в terminal Failed с typed network_unavailable.
+        harness.Connectivity.GoOffline();
+        transports[0].Fail(new Error(RealtimeTransportErrorCodes.MediaFlowLost, "Media-поток потерян."));
+        await WaitForStateAsync(coordinator, MediaSessionState.Reconnecting);
+
+        // 5 минут без сети (шагами, чтобы loop успевал переоценивать сеть): ожидание сети
+        // бесконечно, terminal Failed не наступает.
+        for (var second = 0; second < 300; second++)
+        {
+            harness.Time.Advance(TimeSpan.FromSeconds(1));
+            await Task.Delay(5);
+        }
+
+        Assert.Equal(MediaSessionState.Reconnecting, coordinator.Snapshot!.State);
+
+        var alarmDeadline = DateTime.UtcNow + TestTimeout;
+        while (coordinator.Snapshot?.ParentAlarmActive != true)
+        {
+            if (DateTime.UtcNow > alarmDeadline)
+            {
+                throw new TimeoutException("Тревога Parent не поднялась после длительной потери Wi-Fi.");
+            }
+
+            harness.Time.Advance(TimeSpan.FromMilliseconds(500));
+            await Task.Delay(5);
+        }
+
+        Assert.Equal(MediaSessionState.Reconnecting, coordinator.Snapshot!.State);
+        Assert.NotEqual(MediaSessionState.Failed, coordinator.Snapshot.State);
+
+        // Сеть вернулась: новый attempt находит peer, MediaFlowing возвращается, тревога снимается.
+        harness.Connectivity.GoOnline();
+        await AdvanceUntilAsync(
+            harness.Time,
+            () => harness.Discovery.StartCalls >= 2 && harness.Discovery.LastSession is not null,
+            "attempt после восстановления Wi-Fi");
+        harness.Discovery.LastSession!.AddPeer(CreatePeer());
+        await WaitForStateAsync(coordinator, MediaSessionState.Connected);
+        await WaitUntilAsync(() => harness.Playback.Sessions.Count >= 2, "playback после reconnect");
+        var recovered = transports[^1];
+        recovered.RaiseHeartbeat();
+        recovered.PushEncodedFrame(new byte[] { 2 });
+        await WaitForStateAsync(coordinator, MediaSessionState.MediaFlowing);
+
+        Assert.False(coordinator.Snapshot!.ParentAlarmActive);
+
+        var stop = await coordinator.StopAsync(CancellationToken.None);
+        Assert.Equal(MediaSessionState.Stopped, stop.Value.State);
+    }
+
+    [Fact]
+    public async Task Stop_во_время_долгого_ожидания_сети_завершает_loop()
+    {
+        // D1 (F12): Stop из Reconnecting при офлайне завершает бесконечное ожидание сети без зависания.
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        await using var coordinator = harness.Create(DeviceRole.Parent);
+        await StartFlowingParentAsync(harness, coordinator, transport);
+
         harness.Connectivity.GoOffline();
         transport.Fail(new Error(RealtimeTransportErrorCodes.MediaFlowLost, "Media-поток потерян."));
         await WaitForStateAsync(coordinator, MediaSessionState.Reconnecting);
 
-        var deadline = DateTime.UtcNow + TestTimeout;
-        while (coordinator.Snapshot?.State != MediaSessionState.Failed)
-        {
-            if (DateTime.UtcNow > deadline)
-            {
-                throw new TimeoutException("Не дождались terminal Failed после длительной потери Wi-Fi.");
-            }
+        harness.Time.Advance(TimeSpan.FromMinutes(1));
+        await Task.Delay(20);
+        Assert.Equal(MediaSessionState.Reconnecting, coordinator.Snapshot!.State);
 
-            harness.Time.Advance(TimeSpan.FromSeconds(5));
-            await Task.Delay(5);
+        var stop = await coordinator.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(MediaSessionState.Stopped, stop.Value.State);
+        Assert.Equal(MediaSessionState.Stopped, coordinator.Snapshot!.State);
+    }
+
+    [Fact]
+    public async Task Parent_сто_циклов_обрыва_сети_восстанавливают_MediaFlowing_без_Failed_и_утечки()
+    {
+        // F38 (high): на устройстве 100-cycle reconnect деградировал после 6 успешных циклов
+        // (Child застрял в «Подключение…» >135 с) — подозрение на утечку listener/не сброшенный
+        // backoff. Регрессионный стресс-тест: 100 последовательных обрывов media-потока обязаны
+        // восстанавливать MediaFlowing, ни разу не уходить в Failed, растить счётчик ReceivedFrames
+        // и не накапливать незакрытые fake-сессии (transport/playback обязаны закрываться).
+        const int cycles = 100;
+        var harness = new Harness();
+        var transports = new List<FakeRealtimeTransportSession>();
+        var sawFailed = 0;
+        harness.Transport.ConnectHandler = _ =>
+        {
+            var session = new FakeRealtimeTransportSession();
+            transports.Add(session);
+            return Task.FromResult(Result<IRealtimeTransportSession>.Success(session));
+        };
+        await using var coordinator = harness.Create(
+            DeviceRole.Parent,
+            policy: Harness.CreatePolicy(maxAttempts: 2));
+        coordinator.SnapshotChanged += (_, snapshot) =>
+        {
+            if (snapshot.State == MediaSessionState.Failed)
+            {
+                Interlocked.Increment(ref sawFailed);
+            }
+        };
+
+        // Первый цикл: первичный старт до MediaFlowing.
+        await coordinator.StartAsync(CancellationToken.None);
+        harness.Discovery.LastSession!.AddPeer(CreatePeer());
+        await WaitForStateAsync(coordinator, MediaSessionState.Connected);
+        await WaitUntilAsync(() => harness.Playback.LastSession is not null, "playback стартовал");
+        transports[0].RaiseHeartbeat();
+        transports[0].PushEncodedFrame(new byte[] { 1 });
+        await WaitForStateAsync(coordinator, MediaSessionState.MediaFlowing);
+        var previousFrames = coordinator.Snapshot!.Telemetry!.ReceivedFrames;
+        Assert.True(previousFrames >= 1, "первый цикл должен принять кадр");
+
+        for (var cycle = 1; cycle < cycles; cycle++)
+        {
+            var discoveryCallsBefore = harness.Discovery.StartCalls;
+            var playbackSessionsBefore = harness.Playback.Sessions.Count;
+
+            // Обрыв media-потока: сессия уходит в Reconnecting, но не в Failed.
+            transports[^1].Fail(new Error(
+                RealtimeTransportErrorCodes.MediaFlowLost,
+                "Media-поток потерян (цикл " + cycle + ")."));
+            await WaitForStateAsync(coordinator, MediaSessionState.Reconnecting);
+
+            // Сброс backoff/задержка: ждём перезапуск discovery, затем новый peer.
+            await AdvanceUntilAsync(
+                harness.Time,
+                () => harness.Discovery.StartCalls > discoveryCallsBefore
+                    && harness.Discovery.LastSession is not null,
+                "повторный discovery (цикл " + cycle + ")");
+            harness.Discovery.LastSession!.AddPeer(CreatePeer());
+            await WaitForStateAsync(coordinator, MediaSessionState.Connected);
+
+            await WaitUntilAsync(
+                () => harness.Playback.Sessions.Count > playbackSessionsBefore,
+                "новый playback (цикл " + cycle + ")");
+
+            var recovered = transports[^1];
+            recovered.RaiseHeartbeat();
+            recovered.PushEncodedFrame(new byte[] { (byte)cycle });
+            await WaitForStateAsync(coordinator, MediaSessionState.MediaFlowing);
+
+            Assert.Equal(MediaSessionState.MediaFlowing, coordinator.Snapshot!.State);
+            var received = coordinator.Snapshot.Telemetry!.ReceivedFrames;
+            Assert.True(
+                received > previousFrames,
+                "цикл " + cycle + ": ReceivedFrames должен расти (" + previousFrames + " -> " + received + ")");
+            previousFrames = received;
         }
 
-        var failed = coordinator.Snapshot!;
-        Assert.Equal(RealtimeTransportErrorCodes.NetworkUnavailable, failed.Error!.Code);
-        Assert.True(failed.ParentAlarmActive);
-        Assert.True(coordinator.Snapshot!.ParentAlarmActive);
+        Assert.Equal(0, Volatile.Read(ref sawFailed));
 
-        // FGS при terminal Failed обязан сохранить тревогу: terminal snapshot тоже с флагом.
-        var stop = await coordinator.StopAsync(CancellationToken.None);
-        Assert.True(stop.IsSuccess);
-        Assert.Equal(MediaSessionState.Failed, stop.Value.State);
-        Assert.True(stop.Value.ParentAlarmActive);
+        // Каждый цикл обязан был переподключаться заново: первичный старт + 100 reconnects.
+        Assert.True(
+            transports.Count >= cycles,
+            "ожидали не менее " + cycles + " transport-сессий (100 циклов reconnect), было " + transports.Count);
+        Assert.True(
+            harness.Discovery.Sessions.Count >= cycles,
+            "ожидали перезапуск discovery в каждом цикле, было " + harness.Discovery.Sessions.Count);
+
+        // Ограничиваем время последнего цикла бэкдогом: весь прогон должен укладываться в лимит
+        // реального времени (виртуальное время здесь детерминировано; реальный лимит защищает от зависаний).
+        var stop = await coordinator.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(15));
+        Assert.Equal(MediaSessionState.Stopped, stop.Value.State);
+
+        // Утечка fake-сессий: все созданные transport-сессии и playback-сессии обязаны быть
+        // закрыты/высвобождены (итерации не накапливают живые ресурсы).
+        Assert.NotEmpty(transports);
+        Assert.All(transports, session =>
+        {
+            Assert.True(session.CloseCalls >= 1, "transport-сессия не закрыта");
+            Assert.True(session.DisposeCalls >= 1, "transport-сессия не высвобождена");
+        });
+        Assert.True(harness.Playback.Sessions.Count >= cycles, "на каждый цикл — свой playback");
+        Assert.All(harness.Playback.Sessions, session => Assert.True(session.DisposeCalls >= 1));
     }
 
     [Fact]
@@ -1926,6 +2617,476 @@ public sealed class MonitoringMediaCoordinatorTests
         Assert.False(playback.GetAttentionChanges()[^1]);
     }
 
+    [Fact]
+    public async Task Parent_ИИ_подтверждает_плач_и_дукает_плеер()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        var classifier = new FakeCryClassifier();
+        var crySettings = new FakeCryDetectionSettings();
+        await using var coordinator = harness.Create(
+            DeviceRole.Parent,
+            cryClassifier: classifier,
+            crySettings: crySettings);
+        await StartFlowingParentAsync(harness, coordinator, transport);
+        var playback = harness.Playback.LastSession!;
+
+        // 0x55 = громкий PCM (DSP attention активен); окно ИИ набирается из 49 кадров 20 мс.
+        for (var index = 0; index < 50; index++)
+        {
+            transport.PushEncodedFrame(new byte[] { 1 });
+        }
+
+        await AdvanceTimeAsync(harness.Time, TimeSpan.FromMilliseconds(600));
+        await WaitUntilAsync(() => playback.GetAttentionChanges().Count > 0, "attention включён ИИ");
+
+        await AdvanceTimeAsync(harness.Time, TimeSpan.FromMilliseconds(600));
+        Assert.True(playback.GetAttentionChanges()[^1]);
+        Assert.True(classifier.CallCount >= 2);
+        Assert.All(classifier.SampleLengths, length => Assert.Equal(Pcm48kTo16kResampler.WindowSamples16k, length));
+    }
+
+    [Fact]
+    public async Task Parent_ИИ_отклоняет_громкий_ТВ_и_не_дукает()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        var classifier = new FakeCryClassifier();
+        classifier.SetProbability(0.05f);
+        var crySettings = new FakeCryDetectionSettings();
+        await using var coordinator = harness.Create(
+            DeviceRole.Parent,
+            cryClassifier: classifier,
+            crySettings: crySettings);
+        await StartFlowingParentAsync(harness, coordinator, transport);
+        var playback = harness.Playback.LastSession!;
+
+        for (var index = 0; index < 50; index++)
+        {
+            transport.PushEncodedFrame(new byte[] { 1 });
+        }
+
+        // Даём ИИ набрать окно и подтвердить, что это не плач.
+        for (var round = 0; round < 3; round++)
+        {
+            await AdvanceTimeAsync(harness.Time, TimeSpan.FromMilliseconds(300));
+            transport.PushEncodedFrame(new byte[] { 1 });
+            await Task.Delay(10);
+        }
+
+        await WaitUntilAsync(
+            () => classifier.CallCount >= 2
+                && playback.GetAttentionChanges().Count > 0
+                && !playback.GetAttentionChanges()[^1],
+            "ИИ отклонил громкий ТВ: attention выключен");
+        Assert.False(playback.GetAttentionChanges()[^1]);
+    }
+
+    [Fact]
+    public async Task Parent_при_недоступном_ИИ_работает_DSP_fallback()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        var classifier = new FakeCryClassifier { AlwaysFail = true };
+        var crySettings = new FakeCryDetectionSettings();
+        await using var coordinator = harness.Create(
+            DeviceRole.Parent,
+            cryClassifier: classifier,
+            crySettings: crySettings);
+        await StartFlowingParentAsync(harness, coordinator, transport);
+        var playback = harness.Playback.LastSession!;
+
+        for (var index = 0; index < 50; index++)
+        {
+            transport.PushEncodedFrame(new byte[] { 1 });
+        }
+
+        await AdvanceTimeAsync(harness.Time, TimeSpan.FromMilliseconds(600));
+        await WaitUntilAsync(() => classifier.CallCount >= 1, "ИИ попытался выполнить инференс");
+        transport.PushEncodedFrame(new byte[] { 1 });
+        await WaitUntilAsync(
+            () => playback.GetAttentionChanges().Count > 0 && playback.GetAttentionChanges()[^1],
+            "DSP fallback включает attention при недоступном ИИ");
+        Assert.True(playback.GetAttentionChanges()[^1]);
+    }
+
+    [Fact]
+    public async Task Parent_во_время_прогрева_ИИ_работает_DSP_fallback()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        var classifier = new FakeCryClassifier { AlwaysFail = true };
+        var crySettings = new FakeCryDetectionSettings();
+        await using var coordinator = harness.Create(
+            DeviceRole.Parent,
+            cryClassifier: classifier,
+            crySettings: crySettings);
+        await StartFlowingParentAsync(harness, coordinator, transport);
+        var playback = harness.Playback.LastSession!;
+
+        // Окно ИИ (46 800 сэмплов) ещё не набрано: 20 кадров = 19 200 сэмплов.
+        await WaitUntilAsync(
+            () => (coordinator.Snapshot!.Telemetry?.ReceivedFrames ?? 0) >= 1,
+            "первый кадр обработан");
+        for (var index = 0; index < 20; index++)
+        {
+            transport.PushEncodedFrame(new byte[] { 1 });
+        }
+
+        await WaitUntilAsync(
+            () => playback.GetAttentionChanges().Count > 0 && playback.GetAttentionChanges()[^1],
+            "DSP fallback включает attention во время прогрева ИИ");
+        await AdvanceTimeAsync(harness.Time, TimeSpan.FromMilliseconds(400));
+        Assert.Equal(0, classifier.CallCount);
+    }
+
+    [Fact]
+    public async Task Parent_пресет_чувствительности_применяется_на_лету()
+    {
+        var harness = new Harness();
+        var settings = new FakeAudioDetectionSettings
+        {
+            Current = AudioSensitivityPresets.CreateOptions(AudioSensitivityPreset.Normal, autoCalibrate: false),
+        };
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        await using var coordinator = harness.Create(DeviceRole.Parent, detectionSettings: settings);
+
+        // 0x03 → сэмпл 771 (−32.6 dBFS): выше порога VeryHigh −36, но ниже Normal −30.
+        harness.Codec.DecodedPayloadFill = [0x03];
+        await StartFlowingParentAsync(harness, coordinator, transport);
+        var playback = harness.Playback.LastSession!;
+        var receivedBefore = coordinator.Snapshot!.Telemetry?.ReceivedFrames ?? 0;
+        for (var index = 0; index < AudioLevelOptions.DefaultAttackFrames; index++)
+        {
+            transport.PushEncodedFrame(new byte[] { 1 });
+        }
+
+        await WaitUntilAsync(
+            () => (coordinator.Snapshot!.Telemetry?.ReceivedFrames ?? 0)
+                >= receivedBefore + AudioLevelOptions.DefaultAttackFrames,
+            "кадры обработаны при пресете Normal");
+        Assert.Empty(playback.GetAttentionChanges());
+
+        settings.Current = AudioSensitivityPresets.CreateOptions(AudioSensitivityPreset.VeryHigh, autoCalibrate: false);
+        for (var index = 0; index < AudioLevelOptions.DefaultAttackFrames + 1; index++)
+        {
+            transport.PushEncodedFrame(new byte[] { 2 });
+        }
+
+        await WaitUntilAsync(
+            () => playback.GetAttentionChanges().Count > 0,
+            "attention включён после смены пресета на VeryHigh");
+        Assert.True(playback.GetAttentionChanges()[^1]);
+    }
+
+    [Fact]
+    public async Task Parent_playback_восстанавливается_при_непрерывном_потоке_кадров()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        harness.Playback.StartErrorSequence.Enqueue(
+            new Error(AudioErrorCodes.PlaybackUnavailable, "Идёт телефонный звонок."));
+        await using var coordinator = harness.Create(DeviceRole.Parent);
+        await coordinator.StartAsync(CancellationToken.None);
+        harness.Discovery.LastSession!.AddPeer(CreatePeer());
+        await WaitForStateAsync(coordinator, MediaSessionState.Connected);
+        await WaitUntilAsync(() => harness.Playback.StartCalls == 1, "первый старт playback");
+
+        // Кадры приходят каждые 20 мс непрерывно: срок retry всё равно должен наступить.
+        for (var index = 0; index < 40; index++)
+        {
+            transport.RaiseHeartbeat();
+            transport.PushEncodedFrame(new byte[] { 1 });
+            harness.Time.Advance(TimeSpan.FromMilliseconds(20));
+            await Task.Delay(5);
+        }
+
+        await WaitUntilAsync(
+            () => harness.Playback.StartCalls >= 2,
+            "playback пересоздан при потоке кадров");
+        transport.PushEncodedFrame(new byte[] { 2 });
+        await WaitForStateAsync(coordinator, MediaSessionState.MediaFlowing);
+        Assert.NotEmpty(harness.Playback.LastSession!.GetWrittenPcm());
+        Assert.Equal(1, harness.Discovery.StartCalls);
+    }
+
+    [Fact]
+    public async Task Parent_терминальная_ошибка_ретрая_playback_не_маскируется_SessionLost()
+    {
+        var harness = new Harness();
+        var observedCleanupFailures = new ConcurrentQueue<Exception>();
+        var transport = new DisposeThrowingRealtimeTransportSession(
+            new InvalidOperationException("Receive enumerator dispose failed."));
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        harness.Playback.StartErrorSequence.Enqueue(
+            new Error(AudioErrorCodes.PlaybackUnavailable, "Идёт звонок."));
+        harness.Playback.StartErrorSequence.Enqueue(
+            new Error(AudioErrorCodes.BufferUnavailable, "Буфер вывода недоступен."));
+        await using var coordinator = harness.Create(
+            DeviceRole.Parent,
+            cleanupFailureObserver: observedCleanupFailures.Enqueue);
+        await coordinator.StartAsync(CancellationToken.None);
+        harness.Discovery.LastSession!.AddPeer(CreatePeer());
+        await WaitForStateAsync(coordinator, MediaSessionState.Connected);
+        await WaitUntilAsync(() => harness.Playback.StartCalls == 1, "первый старт playback");
+
+        // F04: исключение DisposeAsync перечисления не должно подменять терминальную ошибку
+        // ретрая playback на SessionLost/SetupFailure от отменённого mediaCts.
+        var failed = await WaitForStateAsyncWithTimeAsync(harness.Time, coordinator, MediaSessionState.Failed);
+
+        Assert.Equal(AudioErrorCodes.BufferUnavailable, failed.Error!.Code);
+        Assert.Equal(MediaSessionState.Failed, coordinator.Snapshot!.State);
+        Assert.Contains(observedCleanupFailures, exception => exception is InvalidOperationException);
+    }
+
+    [Fact]
+    public async Task Child_не_recoverable_ошибка_ретрая_capture_даёт_terminal_Failed()
+    {
+        var harness = new Harness();
+        harness.Listener.TransportFactory = () => new FakeRealtimeTransportSession();
+        await using var coordinator = harness.Create(DeviceRole.Child);
+        var (_, capture) = await StartFlowingChildAsync(harness, coordinator);
+
+        harness.Capture.StartErrorSequence.Enqueue(
+            new Error(AudioErrorCodes.CapturePermissionDenied, "Нет разрешения на микрофон."));
+        capture.ReadException = new IOException("Микрофон занят звонком.");
+        capture.PushPcm(new byte[AudioFormat.Default.Frame20MsBytes]);
+
+        await WaitForStateAsync(coordinator, MediaSessionState.Degraded);
+        var failed = await WaitForStateAsyncWithTimeAsync(harness.Time, coordinator, MediaSessionState.Failed);
+
+        Assert.Equal(AudioErrorCodes.CapturePermissionDenied, failed.Error!.Code);
+        Assert.Equal(MediaSessionState.Failed, coordinator.Snapshot!.State);
+    }
+
+    [Fact]
+    public async Task Child_не_recoverable_ошибка_ReadAsync_даёт_terminal_Failed()
+    {
+        var harness = new Harness();
+        harness.Listener.TransportFactory = () => new FakeRealtimeTransportSession();
+        await using var coordinator = harness.Create(DeviceRole.Child);
+        var (_, capture) = await StartFlowingChildAsync(harness, coordinator);
+
+        capture.ReadException = new ArgumentException("Нарушен контракт захвата.");
+        capture.PushPcm(new byte[AudioFormat.Default.Frame20MsBytes]);
+
+        var failed = await WaitForStateAsync(coordinator, MediaSessionState.Failed);
+
+        Assert.Equal(AudioErrorCodes.InvalidState, failed.Error!.Code);
+        Assert.Equal(MediaSessionState.Failed, coordinator.Snapshot!.State);
+    }
+
+    [Fact]
+    public async Task Parent_не_recoverable_ошибка_WriteAsync_даёт_terminal_Failed()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        await using var coordinator = harness.Create(DeviceRole.Parent);
+        await StartFlowingParentAsync(harness, coordinator, transport);
+
+        harness.Playback.LastSession!.WriteException = new ObjectDisposedException("AudioTrack");
+        transport.PushEncodedFrame(new byte[] { 1 });
+
+        var failed = await WaitForStateAsync(coordinator, MediaSessionState.Failed);
+
+        Assert.Equal(AudioErrorCodes.InvalidState, failed.Error!.Code);
+        Assert.Equal(MediaSessionState.Failed, coordinator.Snapshot!.State);
+    }
+
+    [Fact]
+    public async Task Parent_уровень_публикуется_чаще_чем_раз_в_секунду()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        await using var coordinator = harness.Create(DeviceRole.Parent);
+        await StartFlowingParentAsync(harness, coordinator, transport);
+
+        harness.Codec.DecodedPayloadFill = [0x7F];
+        var events = new ConcurrentQueue<MediaSessionSnapshot>();
+        coordinator.SnapshotChanged += (_, snapshot) => events.Enqueue(snapshot);
+
+        // 600 мс виртуального времени < 1 с live-refresh: события уровня должны прийти от throttled-публикации.
+        for (var index = 0; index < 4; index++)
+        {
+            transport.RaiseHeartbeat();
+            transport.PushEncodedFrame(new byte[] { 1 });
+            harness.Time.Advance(TimeSpan.FromMilliseconds(150));
+            await Task.Delay(10);
+        }
+
+        await WaitUntilAsync(
+            () => events.Count(snapshot => snapshot.AudioLevelPercent > 0) >= 2,
+            "throttled-снимки уровня до 1 секунды");
+    }
+    [Fact]
+    public async Task Coordinator_сообщает_наблюдателю_об_ошибке_очистки_и_останавливается()
+    {
+        var harness = new Harness();
+        harness.Listener.TransportFactory = () => new FakeRealtimeTransportSession();
+        var observed = new ConcurrentQueue<Exception>();
+        await using var coordinator = harness.Create(
+            DeviceRole.Child,
+            cleanupFailureObserver: observed.Enqueue);
+        var (_, capture) = await StartFlowingChildAsync(harness, coordinator);
+        capture.StopException = new InvalidOperationException("Stop failed.");
+
+        var stop = await coordinator.StopAsync(CancellationToken.None);
+
+        Assert.Equal(MediaSessionState.Stopped, stop.Value.State);
+        Assert.Contains(observed, exception => exception is InvalidOperationException);
+    }
+
+    [Fact]
+    public async Task Parent_битый_Opus_кадр_пропускается_без_SessionLost_и_следующий_играет()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        await using var coordinator = harness.Create(DeviceRole.Parent);
+        await StartFlowingParentAsync(harness, coordinator, transport);
+        var playback = harness.Playback.LastSession!;
+        var writtenBefore = playback.GetWrittenPcm().Count;
+
+        // Первый кадр повреждён: кодек бросает ArgumentException, координатор обязан его пропустить.
+        harness.Codec.DecodeFailures.Enqueue(new ArgumentException("Opus-кадр повреждён."));
+        transport.PushEncodedFrame(new byte[] { 0xFF, 0xFF, 0xFF });
+        harness.Codec.DecodeFailures.Enqueue(new ArgumentException("Opus-кадр повреждён."));
+        transport.PushEncodedFrame(new byte[] { 0xFF, 0xFF, 0xFF });
+        await WaitUntilAsync(
+            () => harness.Codec.GetDecodedFrameLengths().Count >= 3,
+            "оба битых кадра отправлены в decode");
+
+        transport.PushEncodedFrame(new byte[] { 1, 2, 3 });
+        await WaitUntilAsync(
+            () => playback.GetWrittenPcm().Count > writtenBefore,
+            "следующий валидный кадр записан в playback");
+
+        Assert.Equal(MediaSessionState.MediaFlowing, coordinator.Snapshot!.State);
+        Assert.Equal(0, transport.CloseCalls);
+        var written = playback.GetWrittenPcm();
+        Assert.NotEmpty(written);
+        Assert.All(written, pcm => Assert.Equal(AudioFormat.Default.Frame20MsBytes, pcm.Length));
+    }
+
+    [Fact]
+    public async Task Parent_потеря_RTP_кадра_вызывает_FEC_декод()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        await using var coordinator = harness.Create(DeviceRole.Parent);
+        await StartFlowingParentAsync(harness, coordinator, transport);
+        var callsBefore = harness.Codec.GetDecodeFecFlags().Count;
+
+        transport.PushEncodedFrame(new byte[] { 1, 2, 3 }, lostFramesBefore: 1);
+        await WaitUntilAsync(
+            () => harness.Codec.GetDecodeFecFlags().Count >= callsBefore + 2,
+            "FEC-декод и обычный декод текущего кадра");
+
+        var flags = harness.Codec.GetDecodeFecFlags().Skip(callsBefore).Take(2).ToArray();
+        Assert.Equal(new[] { true, false }, flags);
+        Assert.Equal(MediaSessionState.MediaFlowing, coordinator.Snapshot!.State);
+    }
+
+    /// <summary>
+    /// Transport-двойник для F04: перечисление ReceiveAudioAsync отдаёт кадры как fake, но
+    /// DisposeAsync его enumerator-а бросает заданное исключение (как адаптер при отмене).
+    /// </summary>
+    private sealed class DisposeThrowingRealtimeTransportSession : IRealtimeTransportSession
+    {
+        private readonly FakeRealtimeTransportSession _inner = new();
+        private readonly Exception _disposeException;
+
+        public DisposeThrowingRealtimeTransportSession(Exception disposeException) =>
+            _disposeException = disposeException;
+
+        public RealtimeTransportState State => _inner.State;
+
+        public Error? LastError => _inner.LastError;
+
+        public event EventHandler<RealtimeTransportStateChangedEventArgs>? StateChanged
+        {
+            add => _inner.StateChanged += value;
+            remove => _inner.StateChanged -= value;
+        }
+
+        public event EventHandler? HeartbeatReceived
+        {
+            add => _inner.HeartbeatReceived += value;
+            remove => _inner.HeartbeatReceived -= value;
+        }
+
+        public void PushEncodedFrame(byte[] encoded) => _inner.PushEncodedFrame(encoded);
+
+        public void RaiseHeartbeat() => _inner.RaiseHeartbeat();
+
+        public ValueTask SendAudioAsync(ReadOnlyMemory<byte> encodedAudioFrame, CancellationToken cancellationToken) =>
+            _inner.SendAudioAsync(encodedAudioFrame, cancellationToken);
+
+        public IAsyncEnumerable<ReceivedAudioFrame> ReceiveAudioAsync(CancellationToken cancellationToken) =>
+            new DisposeThrowingEnumerable(_inner.ReceiveAudioAsync(cancellationToken), _disposeException);
+
+        public Task CloseAsync(CancellationToken cancellationToken) => _inner.CloseAsync(cancellationToken);
+
+        public ValueTask DisposeAsync() => _inner.DisposeAsync();
+
+        private sealed class DisposeThrowingEnumerable : IAsyncEnumerable<ReceivedAudioFrame>
+        {
+            private readonly IAsyncEnumerable<ReceivedAudioFrame> _inner;
+            private readonly Exception _disposeException;
+
+            public DisposeThrowingEnumerable(IAsyncEnumerable<ReceivedAudioFrame> inner, Exception disposeException)
+            {
+                _inner = inner;
+                _disposeException = disposeException;
+            }
+
+            public IAsyncEnumerator<ReceivedAudioFrame> GetAsyncEnumerator(CancellationToken cancellationToken = default) =>
+                new DisposeThrowingEnumerator(_inner.GetAsyncEnumerator(cancellationToken), _disposeException);
+        }
+
+        private sealed class DisposeThrowingEnumerator : IAsyncEnumerator<ReceivedAudioFrame>
+        {
+            private readonly IAsyncEnumerator<ReceivedAudioFrame> _inner;
+            private readonly Exception _disposeException;
+
+            public DisposeThrowingEnumerator(IAsyncEnumerator<ReceivedAudioFrame> inner, Exception disposeException)
+            {
+                _inner = inner;
+                _disposeException = disposeException;
+            }
+
+            public ReceivedAudioFrame Current => _inner.Current;
+
+            public ValueTask<bool> MoveNextAsync() => _inner.MoveNextAsync();
+
+            public async ValueTask DisposeAsync()
+            {
+                await _inner.DisposeAsync();
+                throw _disposeException;
+            }
+        }
+    }
+
     private static DiscoveredPeer CreatePeer(string discoveryId, string host) => new(
         discoveryId,
         new TransportEndpoint(host, PeerDiscoveryConstants.ProvisionalTransportPort),
@@ -2062,6 +3223,19 @@ public sealed class MonitoringMediaCoordinatorTests
             }
 
             time.Advance(TimeSpan.FromMilliseconds(50));
+            await Task.Delay(5);
+        }
+    }
+
+    /// <summary>Продвигает fake-время на заданную длительность небольшими шагами, чтобы media-цикл успевал обрабатывать кадры/ретраи.</summary>
+    private static async Task AdvanceTimeAsync(ManualTimeProvider time, TimeSpan total)
+    {
+        var remaining = total;
+        while (remaining > TimeSpan.Zero)
+        {
+            var step = remaining < TimeSpan.FromMilliseconds(50) ? remaining : TimeSpan.FromMilliseconds(50);
+            time.Advance(step);
+            remaining -= step;
             await Task.Delay(5);
         }
     }

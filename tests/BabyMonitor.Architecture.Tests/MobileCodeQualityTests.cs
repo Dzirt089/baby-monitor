@@ -1,0 +1,258 @@
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Xml.Linq;
+
+namespace BabyMonitor.Architecture.Tests;
+
+/// <summary>
+/// Phase 2.2 «Код-гигиена без изменения поведения»: ошибки инициализации и команд Monitoring
+/// логируются безопасно; MainActivity не оборачивает уже асинхронную проверку обновлений
+/// в Task.Run; InitializeAsync в Pairing/Diagnostics — async Task с владельцем, а не async void;
+/// мёртвые строки уведомлений отсутствуют; настройка QuietThresholdDb возвращена для гистерезиса.
+/// </summary>
+public sealed class MobileCodeQualityTests
+{
+    private const string MonitorCatchPattern =
+        @"catch \(Exception exception\) when \(exception is not (?:System\.)?OperationCanceledException\)";
+
+    private const int LogWindowSize = 400;
+
+    private static readonly string[] DeadNotificationStrings =
+    [
+        "notification_channel_name",
+        "notification_channel_description",
+        "notification_title_child",
+        "notification_title_parent",
+        "notification_text_running",
+        "notification_text_stopped",
+        "notification_action_stop",
+    ];
+
+    [Fact]
+    public void MonitoringActivity_логирует_ошибки_инициализации_и_команд()
+    {
+        var source = ReadAppSource("MonitoringActivity.cs");
+        var matches = Regex.Matches(source, MonitorCatchPattern);
+        Assert.NotEmpty(matches);
+
+        var violations = new List<string>();
+        foreach (Match match in matches)
+        {
+            var windowLength = Math.Min(LogWindowSize, source.Length - match.Index);
+            var window = source.Substring(match.Index, windowLength);
+            if (!window.Contains("Log.Warn", StringComparison.Ordinal))
+            {
+                var line = GetLineNumber(source, match.Index);
+                violations.Add($"MonitoringActivity.cs:{line}: catch без Log.Warn поблизости");
+            }
+        }
+
+        Assert.True(
+            violations.Count == 0,
+            "Ошибки инициализации и команд в MonitoringActivity должны логироваться через Log.Warn: " +
+            ArchitectureTestSupport.FormatList(violations));
+    }
+
+    [Fact]
+    public void MainActivity_не_оборачивает_асинхронную_проверку_в_Task_Run()
+    {
+        var source = ReadAppSource("MainActivity.cs");
+
+        Assert.False(
+            source.Contains("Task.Run(() => updates.CheckAutomaticAsync", StringComparison.Ordinal),
+            "MainActivity.cs: CheckAutomaticAsync уже асинхронный и не должен оборачиваться в Task.Run.");
+        Assert.DoesNotContain("Task.Run", source, StringComparison.Ordinal);
+        Assert.Contains(
+            "await updates.CheckAutomaticAsync(cancellationToken)",
+            source,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Pairing_и_Diagnostics_InitializeAsync_не_async_void()
+    {
+        var violations = new List<string>();
+
+        foreach (var fileName in new[] { "PairingActivity.cs", "DiagnosticsActivity.cs" })
+        {
+            var source = ReadAppSource(fileName);
+
+            if (source.Contains("private async void InitializeAsync()", StringComparison.Ordinal))
+            {
+                violations.Add($"{fileName}: найден private async void InitializeAsync()");
+            }
+
+            if (!source.Contains("private async Task InitializeAsync()", StringComparison.Ordinal))
+            {
+                violations.Add($"{fileName}: нет private async Task InitializeAsync()");
+            }
+
+            if (!source.Contains("_initialization = InitializeAsync();", StringComparison.Ordinal))
+            {
+                violations.Add($"{fileName}: нет захвата задачи _initialization = InitializeAsync();");
+            }
+
+            if (!Regex.IsMatch(
+                    source,
+                    @"\bTask\?\s+_initialization\b|\bTask\s+_initialization\b"))
+            {
+                violations.Add($"{fileName}: нет поля-задачи _initialization");
+            }
+        }
+
+        Assert.True(
+            violations.Count == 0,
+            "InitializeAsync в PairingActivity/DiagnosticsActivity должен быть async Task с владельцем: " +
+            ArchitectureTestSupport.FormatList(violations));
+    }
+
+    [Fact]
+    public void Мёртвые_ресурсы_уведомлений_удалены()
+    {
+        var stringsPath = ArchitectureTestSupport.GetPathFromRoot("src/BabyMonitor.App/Resources/values/strings.xml");
+        var document = XDocument.Load(stringsPath);
+
+        var presentNames = document.Descendants()
+            .Where(element => element.Name.LocalName == "string")
+            .Select(element => (string?)element.Attribute("name"))
+            .Where(name => name is not null)
+            .ToHashSet(StringComparer.Ordinal);
+
+        var violations = DeadNotificationStrings
+            .Where(name => presentNames.Contains(name))
+            .Select(name => $"strings.xml содержит мёртвую строку <string name=\"{name}\">")
+            .ToList();
+
+        Assert.True(
+            violations.Count == 0,
+            "Неиспользуемые уведомления должны быть удалены из strings.xml: " +
+            ArchitectureTestSupport.FormatList(violations));
+    }
+
+    [Fact]
+    public void QuietThresholdDb_присутствует_в_настройках_и_доке_детектора()
+    {
+        var options = ReadSource("src/BabyMonitor.Application/Media/AudioLevelOptions.cs");
+        var detector = ReadSource("src/BabyMonitor.Application/Media/AudioLevelDetector.cs");
+
+        Assert.Contains("QuietThresholdDb", options, StringComparison.Ordinal);
+        Assert.Contains("QuietThresholdDb", detector, StringComparison.Ordinal);
+    }
+    /// <summary>
+    /// Guard F13 (Task 14): файл в src/BabyMonitor.Application/Media/ не должен разрастаться —
+    /// не больше 1200 строк. Пустые строки и комментарии считаются: лимит консервативный.
+    /// </summary>
+    [Fact]
+    public void Файлы_Media_Application_не_превышают_1200_строк()
+    {
+        const int maxLines = 1200;
+        var mediaDirectory = ArchitectureTestSupport.GetPathFromRoot("src/BabyMonitor.Application/Media");
+        var violations = new List<string>();
+
+        foreach (var filePath in ArchitectureTestSupport.FindCSharpFiles(mediaDirectory))
+        {
+            var lineCount = File.ReadAllLines(filePath, Encoding.UTF8).Length;
+            if (lineCount > maxLines)
+            {
+                violations.Add(
+                    $"{Path.GetRelativePath(ArchitectureTestSupport.FindRepositoryRoot(), filePath)}: {lineCount} строк > {maxLines}");
+            }
+        }
+
+        Assert.True(
+            violations.Count == 0,
+            "Файл в Application/Media не должен превышать 1200 строк — выносите класс или partial-часть: " +
+            ArchitectureTestSupport.FormatList(violations));
+    }
+
+    /// <summary>
+    /// Guard F13 (Task 14): MonitoringMediaCoordinator разбит на partial-файлы; каждый
+    /// MonitoringMediaCoordinator*.cs — часть partial-класса, головной файл объявляет
+    /// «sealed partial class», а поля состояния объявлены только в головном файле (без дублей).
+    /// </summary>
+    [Fact]
+    public void Partial_части_координатора_без_дублей_полей_состояния()
+    {
+        var mediaDirectory = ArchitectureTestSupport.GetPathFromRoot("src/BabyMonitor.Application/Media");
+        var coordinatorFiles = ArchitectureTestSupport.FindCSharpFiles(mediaDirectory)
+            .Where(path => Path.GetFileName(path).StartsWith("MonitoringMediaCoordinator", StringComparison.Ordinal)
+                && Path.GetFileName(path).EndsWith(".cs", StringComparison.Ordinal))
+            .OrderBy(path => path, StringComparer.Ordinal)
+            .ToList();
+        var violations = new List<string>();
+
+        Assert.True(
+            coordinatorFiles.Count > 1,
+            "Координатор должен быть разбит на partial-файлы (Task 14/F13).");
+
+        var mainFile = Path.Combine(mediaDirectory, "MonitoringMediaCoordinator.cs");
+        var fieldOwners = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var filePath in coordinatorFiles)
+        {
+            var fileName = Path.GetFileName(filePath);
+            var source = ReadSource(RelativePath(filePath));
+            var isMain = ArchitectureTestSupport.PathComparer.Equals(filePath, mainFile);
+
+            if (isMain)
+            {
+                Assert.Contains("sealed partial class MonitoringMediaCoordinator", source, StringComparison.Ordinal);
+            }
+            else
+            {
+                if (!Regex.IsMatch(source, @"\bpartial\s+class\s+MonitoringMediaCoordinator\b"))
+                {
+                    violations.Add($"{fileName}: не объявляет partial class MonitoringMediaCoordinator");
+                }
+            }
+
+            foreach (Match match in Regex.Matches(
+                         source,
+                         @"^\s*(?:private|protected|internal)\s+(?!static\b|const\b|readonly\b)(?:[\w<>?\[\],.]+\s+)+(_\w+)\s*(?:=|;)",
+                         RegexOptions.Multiline))
+            {
+                var fieldName = match.Groups[1].Value;
+                if (fieldOwners.TryGetValue(fieldName, out var owner) && !string.Equals(owner, fileName, StringComparison.Ordinal))
+                {
+                    violations.Add($"{fileName}: поле состояния '{fieldName}' дублирует объявление из {owner}");
+                }
+                else
+                {
+                    fieldOwners[fieldName] = fileName;
+                }
+
+                if (!isMain)
+                {
+                    violations.Add($"{fileName}: изменяемое поле состояния '{fieldName}' должно быть только в головном файле MonitoringMediaCoordinator.cs");
+                }
+            }
+        }
+
+        Assert.True(
+            violations.Count == 0,
+            "Partial-части MonitoringMediaCoordinator без дублей полей состояния: " +
+            ArchitectureTestSupport.FormatList(violations));
+    }
+
+    private static string RelativePath(string absolutePath) =>
+        Path.GetRelativePath(ArchitectureTestSupport.FindRepositoryRoot(), absolutePath);
+
+    private static string ReadAppSource(string fileName) =>
+        ReadSource("src/BabyMonitor.App/" + fileName);
+
+    private static string ReadSource(string relativePath) =>
+        File.ReadAllText(ArchitectureTestSupport.GetPathFromRoot(relativePath), Encoding.UTF8);
+
+    private static int GetLineNumber(string source, int index)
+    {
+        var line = 1;
+        for (var i = 0; i < index && i < source.Length; i++)
+        {
+            if (source[i] == '\n')
+            {
+                line++;
+            }
+        }
+
+        return line;
+    }
+}

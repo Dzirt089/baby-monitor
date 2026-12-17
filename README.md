@@ -3,7 +3,26 @@
 Android-приложение, которое соединяет два телефона в одной локальной Wi-Fi сети и передаёт звук
 от детского устройства к родительскому без обязательного облачного backend.
 
-> **Статус: v0.6.0 (звонки и ducking — код готов, device-проверка в 007), передача звука подтверждена владельцем на двух реальных устройствах (v0.3.1).**
+> **Статус: v0.6.0 + «Семейный продукт — золотой стандарт» (2026-12-17): код и автотесты готовы; device-прогон новых функций НЕ выполнялся — по чеклисту `docs/operations/device-test-checklist-v0.3.0.md` §F–§I, ожидает владельца. Передача звука подтверждена владельцем на двух реальных устройствах (v0.3.1).**
+> «Семейный продукт — золотой стандарт» (2026-12-17, аудит `family-product-audit-2026-12-16.md`, 43 находки):
+> установленная сессия переживает длительную потерю сети и серию переподключений без terminal Failed
+> до явного Stop (D1), grace-таймаут первого кадра на reconnect (D2), backoff аудиоустройств во время
+> звонка (D3), RMS-детектор с гистерезисом, 5 пресетов чувствительности и авто-калибровкой фона (D4/D13),
+> оффлайн-нейродетектор плача YAMNet INT8 в APK с DSP-fallback (D14, см.
+> [docs/product/cry-model-card.md](docs/product/cry-model-card.md)), Opus FEC/валидация/телеметрия потерь,
+> тревога в DND и full-screen intent при явном разрешении (D6), возврат в активную сессию из
+> уведомления и главного экрана, ночной режим экрана (D7), локальный индикатор Child (D8),
+> явная ошибка при нескольких доверенных устройствах (D5), Pairing Back-guard и шаги 1–2,
+> ActionBar insets и доступность, строки сервиса в `strings.xml`, декомпозиция координатора и
+> guard-тесты без Android-раннера (D12). Build Release — 0 warnings/0 errors, автотесты — все
+> зелёные; device-проверки звонков/ducking/тревоги/DND/батареи/TalkBack/8h soak/100 циклов **не
+> заявляются PASS** до реального прогона владельцем по чеклисту §F–§I.
+> Предыдущий этап «Семейный продукт» (2026-12-16): кнопка «Понял» на экране Parent, подтверждение Stop,
+> ночной KeepScreenOn, статус оптимизации батареи, пошаговые подсказки сопряжения, доступность
+> live-region/TalkBack, edge-to-edge и светлая/тёмная навигационная панель, человекочитаемые
+> ошибки диагностики, прогресс обновления в процентах; см. `docs/superpowers/specs/2026-12-16-family-product-design.md`.
+> Store-этап (раздел 3 аудита: флейвор без auto-update, legal/URL/контакты, ассеты, Play-декларации)
+> отложен владельцем на следующий этап.
 > Huawei nova Y90 (Child) + Huawei nova 13 Pro (Parent), Android 12: сопряжение по QR, передача
 > звука Child→Parent, MediaFlowing, **слышимость подтверждена владельцем**, screen-off, чистый Stop.
 > v0.6.0: телефонный звонок на Parent или Child больше не рвёт media-сессию (playback/capture
@@ -18,11 +37,13 @@ Android-приложение, которое соединяет два теле�
 > Детали и ограничения —
 > [docs/operations/device-test-results-2026-11-08.md](docs/operations/device-test-results-2026-11-08.md).
 >
-> **Не медицинское изделие.** Матрица ограничена двумя Huawei/Android 12; звонки/audio focus
-> (код v0.6.0, device-проверка), Bluetooth/наушники, 8h soak, 100 reconnect-циклов, battery drain
-> без зарядки, TalkBack, camera↔camera, media-only alarm, звук/вибрация/DND alarm-канала и полная
-> OEM-матрица — **007**; signing-chain/лицензия/privacy/публичная дистрибуция — **008** и только
-> по решению владельца.
+> **Не медицинское изделие.** Матрица ограничена двумя Huawei/Android 12; device-сценарии
+> «Семейного продукта — золотого стандарта» (звонки/audio focus, ducking и чувствительность,
+> оффлайн-ИИ плача, DND/full-screen тревога, ночной режим, Back-guard, Child-индикатор, TalkBack,
+> APK-ассеты OnnxRuntime) и остаточная 007-матрица (Bluetooth/наушники, 8h soak, 100 reconnect-циклов,
+> battery drain без зарядки, camera↔camera, media-only alarm, звук/вибрация/DND alarm-канала, OEM)
+> — ожидают реального прогона владельца (Task 24 / 007); signing-chain/лицензия/privacy/публичная
+> дистрибуция — **008** и только по решению владельца.
 
 ## Зачем
 
@@ -43,20 +64,39 @@ Android-приложение, которое соединяет два теле�
 постоянное уведомление с действием «Остановить», автоматическое переподключение,
 локальная тревога на Parent при потере связи, диагностика без записи аудио.
 
+Входит также локальный оффлайн-детектор плача (YAMNet INT8 в APK, без сети и записи; DSP-fallback,
+см. [docs/product/cry-model-card.md](docs/product/cry-model-card.md)) и настройки чувствительности Parent.
+
 Не входит: видео, интернет/облачный relay, запись и хранение аудио, двусторонняя связь,
-ML/детектор плача, несколько одновременных сессий, аккаунты, реклама, аналитические SDK.
+распознавание речи/облачный ML, несколько одновременных сессий, аккаунты, реклама, аналитические SDK.
 Подробнее — [docs/product/vision.md](docs/product/vision.md).
 
 ## Документация
 
-- [AGENTS.md](AGENTS.md) — обязательные правила разработки и архитектурные границы.
+- [AGENTS.md](AGENTS.md) — процессные триггеры и ссылки на правила разработки.
+- [MOBILE.md](MOBILE.md) — правила кода и проверок мобильного Android-проекта.
+- [AGENTS_baby_monitor.md](AGENTS_baby_monitor.md) — подробный гайд проекта.
 - [.specify/memory/constitution.md](.specify/memory/constitution.md) — проверяемые инженерные принципы.
 - [docs/product/vision.md](docs/product/vision.md) — цели, пользователи, non-goals.
 - [docs/product/roadmap.md](docs/product/roadmap.md) — фазы и статус milestone.
+- [docs/product/cry-model-card.md](docs/product/cry-model-card.md) — оффлайн-модель детектора плача
+  (источник, лицензия, SHA-256, ограничения, приватность).
 - [docs/architecture/architecture.md](docs/architecture/architecture.md) — слои, зависимости, trust boundaries.
 - [docs/architecture/adr/](docs/architecture/adr/) — журнал архитектурных решений.
 - [.specify/specs/000-bootstrap/](.specify/specs/000-bootstrap/) — spec/plan/tasks текущей фазы.
 - [CHANGELOG.md](CHANGELOG.md) — выпущенные пользовательские изменения.
+- [docs/legal/privacy-policy-ru.md](docs/legal/privacy-policy-ru.md) — черновик политики
+  конфиденциальности (аудио не записывается/не отправляется; нет аккаунтов/аналитики/рекламы).
+- [docs/legal/terms-and-disclaimer-ru.md](docs/legal/terms-and-disclaimer-ru.md) — условия
+  использования и дисклеймер (черновик для проверки владельцем).
+- [docs/store/README.md](docs/store/README.md) — store-досье и owner-gated решения для публикации.
+- [docs/store/listing-ru.md](docs/store/listing-ru.md) — черновик листинга.
+- [docs/store/data-safety-ru.md](docs/store/data-safety-ru.md) — описание для Data Safety и FGS.
+- [docs/store/assets-checklist.md](docs/store/assets-checklist.md) — чек-лист графических ассетов.
+- [docs/operations/store-release-runbook.md](docs/operations/store-release-runbook.md) — пошаговая
+  подготовка AAB (dry-run/signed artifacts) и ручная загрузка в магазин владельцем.
+- `docs/superpowers/specs/2026-12-16-family-product-design.md` и
+  `docs/superpowers/plans/2026-12-16-family-product.md` — «Семейный продукт» (2026-12-16).
 
 ## Требования к окружению
 
@@ -130,6 +170,18 @@ SemVer-тегу `vMAJOR.MINOR.PATCH`. Тег создаёт владелец и�
 диагностический dry-run (без production-подписи) доступен только ручным запуском workflow,
 его артефакт не предназначен для установки как релиз.
 
+**Подготовка AAB (без публикации в GitHub Release).** Кроме APK workflow собирает Android App
+Bundle как artifact (не вложение GitHub Release, side-load APK и `update-manifest.json` не
+меняются):
+
+- `release-dry-run-aab` — diagnostic unsigned AAB (только `workflow_dispatch`, 7 дней);
+- `store-aab` — signed store AAB из release job (push тега, Environment `release`, 14 дней,
+  с `app-release.aab.sha256`).
+
+Публикация AAB в выбранный магазин (Google Play/RuStore), Play App Signing и Data Safety —
+**owner-gated** (решает и выполняет владелец вручную; см.
+[store-release-runbook](docs/operations/store-release-runbook.md)).
+
 > **ApplicationId:** `io.github.dzirt089.babymonitor` — утверждён в [ADR-0010](docs/architecture/adr/0010-final-application-id.md)
 > до первого тега. После публикации смена id означает другое приложение и ломает цепочку обновлений.
 > Если id когда-либо изменится — нужен новый ADR, обновление `TargetFrameworkTests` и README;
@@ -156,11 +208,16 @@ approval на GitHub Free для private-репозитория недоступ
    «поверх»: подпись постоянным release keystore не меняется.
 4. Чек-лист проверок для текущей сборки — в [docs/operations/](docs/operations/).
 
-Тестовая сборка **не является рабочей радионяней** и не медицинское изделие: передача звука
-подтверждена владельцем на v0.3.1 (Huawei pair, Android 12); актуальные device-результаты и
-открытые ограничения (media-only alarm, sound/vibration/DND, calls/BT/TalkBack, soak/100 cycles/OEM) —
+Тестовая сборка не является медицинским изделием: передача звука подтверждена
+владельцем на v0.3.1 (Huawei pair, Android 12); семейные UX/инженерные изменения 2026-12-16 и
+исправления «Семейного продукта — золотого стандарта» 2026-12-17 требуют отдельной device-проверки
+по чеклисту §F–§I (см.
+[docs/operations/device-test-checklist-v0.3.0.md](docs/operations/device-test-checklist-v0.3.0.md)).
+Device-пункты не заявляются PASS до реального прогона владельцем.
+Актуальные device-результаты и открытые ограничения (media-only alarm, sound/vibration/DND,
+calls/BT/TalkBack, soak/100 cycles/OEM) —
 [docs/operations/device-test-results-2026-11-08.md](docs/operations/device-test-results-2026-11-08.md).
-Полная release readiness matrix (AGENTS §16) не пройдена.
+Полная release readiness matrix (AGENTS §16) не пройдена; Store-этап отложен до следующего решения.
 
 ## Подпись и секреты
 

@@ -13,13 +13,17 @@ public sealed record MediaSessionTelemetry
     /// <param name="reconnectAttempts">Число попыток автоматического переподключения; не отрицательное.</param>
     /// <param name="uptime">Время с запуска media-сеанса; не отрицательное.</param>
     /// <param name="lastMediaFrameAt">Время последнего успешного media-кадра; null, если кадров не было.</param>
+    /// <param name="droppedFrames">Пропущенные битые/не FEC-восстановленные кадры; не отрицательное.</param>
+    /// <param name="recoveredFrames">Кадры, восстановленные in-band FEC; не отрицательное.</param>
     /// <exception cref="ArgumentException">Счётчики или uptime отрицательны.</exception>
     public MediaSessionTelemetry(
         long sentFrames,
         long receivedFrames,
         int reconnectAttempts,
         TimeSpan uptime,
-        DateTimeOffset? lastMediaFrameAt = null)
+        DateTimeOffset? lastMediaFrameAt = null,
+        long droppedFrames = 0,
+        long recoveredFrames = 0)
     {
         if (sentFrames < 0)
         {
@@ -41,11 +45,23 @@ public sealed record MediaSessionTelemetry
             throw new ArgumentException("Uptime не может быть отрицательным.", nameof(uptime));
         }
 
+        if (droppedFrames < 0)
+        {
+            throw new ArgumentException("Число пропущенных кадров не может быть отрицательным.", nameof(droppedFrames));
+        }
+
+        if (recoveredFrames < 0)
+        {
+            throw new ArgumentException("Число восстановленных кадров не может быть отрицательным.", nameof(recoveredFrames));
+        }
+
         SentFrames = sentFrames;
         ReceivedFrames = receivedFrames;
         ReconnectAttempts = reconnectAttempts;
         Uptime = uptime;
         LastMediaFrameAt = lastMediaFrameAt;
+        DroppedFrames = droppedFrames;
+        RecoveredFrames = recoveredFrames;
     }
 
     /// <summary>Успешно отправленные аудиокадры (Child).</summary>
@@ -53,6 +69,12 @@ public sealed record MediaSessionTelemetry
 
     /// <summary>Принятые аудиокадры (Parent).</summary>
     public long ReceivedFrames { get; }
+
+    /// <summary>Пропущенные битые или не восстановленные FEC аудиокадры (Parent).</summary>
+    public long DroppedFrames { get; }
+
+    /// <summary>Кадры, восстановленные из in-band FEC предыдущего кадра (Parent).</summary>
+    public long RecoveredFrames { get; }
 
     /// <summary>Число попыток автоматического переподключения.</summary>
     public int ReconnectAttempts { get; }

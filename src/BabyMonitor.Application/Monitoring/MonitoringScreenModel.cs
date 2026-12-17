@@ -138,6 +138,53 @@ public sealed class MonitoringScreenModel : IDisposable
         }
     }
 
+    /// <summary>
+    /// Подтверждает тревогу Parent («Понял»). Доступно только роли Parent, после инициализации,
+    /// вне busy и до Dispose; повторный вызов идемпотентен на уровне сервиса.
+    /// </summary>
+    /// <param name="cancellationToken">Отмена.</param>
+    public async Task AcknowledgeParentAlarmAsync(CancellationToken cancellationToken)
+    {
+        if (_disposed || _busy || !IsInitialized || _role is not DeviceRole.Parent)
+        {
+            return;
+        }
+
+        if (Snapshot is not { Role: DeviceRole.Parent, Media: { ParentAlarmActive: true }, ParentAlarmAcknowledged: false })
+        {
+            return;
+        }
+
+        SetBusy(true);
+        try
+        {
+            var result = await _host.AcknowledgeParentAlarmAsync(cancellationToken);
+            if (result.IsSuccess)
+            {
+                ClearError();
+                // Локально подтверждаем только актуальный не-терминальный снимок с ещё активной
+                // тревогой: если за время await пришёл более новый/терминальный snapshot, не
+                // перетираем его устаревшим acknowledged-состоянием.
+                if (Snapshot is { Role: DeviceRole.Parent, Media: { ParentAlarmActive: true }, ParentAlarmAcknowledged: false, IsTerminal: false } current)
+                {
+                    Apply(current with { ParentAlarmAcknowledged = true });
+                }
+                else
+                {
+                    RaiseChanged();
+                }
+            }
+            else
+            {
+                SetError(result.Error!);
+            }
+        }
+        finally
+        {
+            SetBusy(false);
+        }
+    }
+
     /// <inheritdoc />
     public void Dispose()
     {

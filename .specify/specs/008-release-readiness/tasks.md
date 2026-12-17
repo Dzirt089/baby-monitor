@@ -18,30 +18,35 @@
 - [ ] T006 Решение владельца по лицензии проекта (MIT/Apache-2.0/ proprietary) — зафиксировать.
 - [ ] T007 Актуализировать THIRD-PARTY-NOTICES для публичного распространения (SIPSorcery/
   SIPSorceryMedia.Abstractions BSD-3+restriction, Concentus, BouncyCastle MIT, DnsClient Apache-2.0,
-  Makaretu/WebSocketSharp/Microsoft.Extensions MIT, ZXing.Net Apache-2.0).
-- [ ] T008 Privacy statement: аудио не записывается/не сохраняется/не отправляется, нет аккаунтов/
+  Makaretu/WebSocketSharp/Microsoft.Extensions MIT, ZXing.Net Apache-2.0). Версии сверены в Phase 3
+  docs; SIPSorcery Additional Use Restriction помечен для проверки владельцем/юристом перед публикацией.
+- [x] T008 Privacy statement: аудио не записывается/не сохраняется/не отправляется, нет аккаунтов/
   аналитики/рекламы; side-load; данные pairing/trusted store локальны.
-- [ ] T009 Disclaimer «не медицинское изделие, не заменяет наблюдение взрослого» в README/релизе.
+- [x] T009 Disclaimer «не медицинское изделие, не заменяет наблюдение взрослого» в README/релизе.
 
 ## Phase 3 — Distribution decision (owner-gated)
 
 - [-] T010 Публичная видимость репозитория/релизов — **BLOCKED: owner-only решение**.
 - [-] T011 Google Play/маркеты/платные сервисы — **BLOCKED: owner-only; подготовить чек-лист
   (FGS/microphone policy, Data Safety, privacy policy, скриншоты, подпись) по запросу**.
-- [ ] T012 Чек-лист store readiness (справочно): политики microphone/FGS, target API, Data Safety,
-  privacy, content rating, медицинский disclaimer; не выполнять без «да».
+- [x] T012 Чек-лист store readiness (справочно): политики microphone/FGS, target API, Data Safety,
+  privacy, content rating, медицинский disclaimer; не выполнять без «да» (store/README +
+  store/listing/data-safety/assets-checklist + store-release-runbook). Подготовлен только
+  справочный чек-лист (документы store/README + listing/data-safety/assets + runbook); действия
+  в магазине и публикация не выполнялись и остаются owner-gated.
 
 ## Phase 4 — Version/incident/docs
 
 - [ ] T013 Version policy: 0.x до закрытия 007 (OEM/soak/a11y) + owner decision; patch-релизы для
   критических фиксов; 1.0.0 — owner-only после AC 007/008.
 - [ ] T014 Incident response: порядок действий при критическом дефекте/утечке, patch-релиз, честное
-  уведомление; отзыв релиза/тега — только владелец.
+  уведомление; отзыв релиза/тега — только владелец (черновик в store-release-runbook; полный
+  incident runbook — открыт).
 - [ ] T015 Финальный release checklist в runbook + шаблон примечаний к релизу (что проверено/что
-  BLOCKED/какие device AC остались).
+  BLOCKED/какие device AC остались) — не создан.
 - [x] T016 Device verification v0.3.1 (owner-confirmed sound на двух Huawei) отражена в
   CHANGELOG/README/device results.
-- [ ] T017 Подготовить 008 exit report: что готово, что owner-gated, риски публикации.
+- [x] T017 Подготовить 008 exit report: что готово, что owner-gated, риски публикации.
 
 ## Verification Log
 

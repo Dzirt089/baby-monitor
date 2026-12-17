@@ -1,0 +1,24 @@
+<resources>
+    <style name="Theme.BabyMonitor" parent="android:Theme.Material.Light">
+        <item name="android:colorPrimary">@color/primary</item>
+        <item name="android:colorPrimaryDark">@color/primary</item>
+        <item name="android:colorAccent">@color/primary</item>
+        <item name="android:windowBackground">@color/surface</item>
+        <item name="android:colorBackground">@color/surface</item>
+        <item name="android:textColorPrimary">@color/on_surface</item>
+        <item name="android:textColorSecondary">@color/on_surface_variant</item>
+        <item name="android:statusBarColor">@color/surface</item>
+        <item name="android:navigationBarColor">@color/surface</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:actionBarStyle">@style/Widget.BabyMonitor.ActionBar</item>
+    </style>
+
+    <style name="Widget.BabyMonitor.ActionBar" parent="android:Widget.Material.ActionBar.Solid">
+        <item name="android:background">@color/surface</item>
+        <item name="android:titleTextStyle">@style/TextAppearance.BabyMonitor.ActionBarTitle</item>
+    </style>
+
+    <style name="TextAppearance.BabyMonitor.ActionBarTitle" parent="android:TextAppearance.Material.Widget.ActionBar.Title">
+        <item name="android:textColor">@color/on_surface</item>
+    </style>
+</resources>

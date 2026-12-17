@@ -18,6 +18,7 @@ public sealed class BabyMonitorApplication : global::Android.App.Application, IM
     private const string LogTag = "BabyMonitor.Updates";
 
     private IMonitoringMediaSessionFactory? _mediaSessions;
+    private AudioDetectionSettingsStore? _audioDetectionSettings;
     private UpdateComposition? _updates;
 
     /// <summary>Активационный конструктор .NET for Android.</summary>
@@ -31,6 +32,13 @@ public sealed class BabyMonitorApplication : global::Android.App.Application, IM
     /// <summary>Composition root обновлений (009); null до <see cref="OnCreate"/>.</summary>
     internal UpdateComposition? Updates => _updates;
 
+    /// <summary>
+    /// Единое хранилище настроек детектора громкости и ИИ-детектора плача Parent (D13/D14); null
+    /// до <see cref="OnCreate"/>. Экран мониторинга и media-сессия читают один и тот же экземпляр,
+    /// поэтому изменения UI применяются к активному сеансу на лету.
+    /// </summary>
+    internal AudioDetectionSettingsStore? AudioDetectionSettings => _audioDetectionSettings;
+
     /// <summary>Фабрика media-сеансов приложения.</summary>
     /// <exception cref="InvalidOperationException">Application ещё не инициализирован.</exception>
     public IMonitoringMediaSessionFactory MediaSessions =>
@@ -40,7 +48,9 @@ public sealed class BabyMonitorApplication : global::Android.App.Application, IM
     public override void OnCreate()
     {
         base.OnCreate();
-        _mediaSessions = new MediaSessionFactory(this);
+        var audioDetectionSettings = new AudioDetectionSettingsStore(this);
+        _audioDetectionSettings = audioDetectionSettings;
+        _mediaSessions = new MediaSessionFactory(this, audioDetectionSettings, audioDetectionSettings);
         try
         {
             _updates = new UpdateComposition(this);

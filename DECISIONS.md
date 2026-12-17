@@ -1,0 +1,463 @@
+# Решения
+
+> Только дописывается. Принятое решение не редактируется: передумали — новый пункт
+> со ссылкой на старый.
+
+## Формат
+
+```
+## ГГГГ-ММ-ДД — <название>
+
+**Что решили:** ...
+**Почему:** причина, которая перевешивает остальные.
+**Как реализовали:** файлы, классы, миграции.
+**Что теперь нельзя:** чего это решение лишает.
+```
+
+---
+
+## 2026-11-23 — Сценарии вынесены в отдельные бланки
+
+**Что решили:** четыре бланка `TASK.md` — корневой (обычная правка) и по одному на сценарий:
+разобраться, с нуля, приёмка. Общие файлы остаются в корне.
+
+**Почему:** требования у сценариев разные. Разбор запрещает правки, задача с нуля требует вопросов
+и спеки, приёмка — сначала выяснить состояние. Один общий бланк заставлял вычёркивать лишние поля
+и провоцировал агента работать по инерции.
+
+**Как реализовали:** ядро (цель, «что нельзя», прогресс, открытые вопросы) продублировано в каждом
+бланке и заморожено — так человек заполняет один файл сверху вниз, а агент читает один файл.
+Первая строка каждого бланка — `Сценарий:`, активен ровно один.
+
+**Что теперь нельзя:** добавлять пятый сценарий, не убрав один из существующих.
+Выносить общее ядро в отдельный файл — проверено, хуже: два открытых файла или ручное копирование.
+
+---
+
+## Пример
+
+## 2026-11-20 — Схема на модуль вместо отдельной БД
+
+**Что решили:** одна база, у каждого модуля своя схема. Между схемами не обращаемся.
+
+**Почему:** Express ограничен 10 ГБ на базу, MSDTC нет. При этом модули должны выделяться в сервисы.
+
+**Как реализовали:** свой `DbContext` на модуль, свои миграции, обращение к соседям только через Contracts.
+
+**Что теперь нельзя:** делать JOIN между модулями и читать чужие таблицы напрямую.
+
+---
+
+## 2026-12-14 — Код ошибки отделён от пользовательского текста
+
+**Что решили:** основной UI показывает только человеческое сообщение; технический код
+остаётся на экране диагностики. Форматирование централизовано в
+`BabyMonitor.Application.Results.UserErrorFormatter`.
+
+**Почему:** строки вида `pairing.invalid_qr: QR повреждён` пугают пользователя и не помогают
+ему; код нужен поддержке, а не родителю ночью. Это также убирает дублирование формата в
+четырёх Activity.
+
+**Как реализовали:** `ForUser` возвращает message/fallback без кода, `ForDiagnostics` —
+`code: message`; строки `*_error_format` удалены, Activities переведены на форматтер.
+
+**Что теперь нельзя:** добавлять в основной UI префикс технического кода или новую копию
+формата ошибки в Activity.
+
+---
+
+## 2026-12-14 — Процессные документы хранятся в Git
+
+**Что решили:** `AGENTS.md` — короткий процессный контракт («шесть триггеров»), подробный
+гайд — `AGENTS_baby_monitor.md`; `backend.md`, `prompts.md`, `DECISIONS.md` и бланки
+`01-разобраться`/`02-с-нуля`/`03-приёмка` коммитятся в репозиторий.
+
+**Почему:** работу нужно продолжать на другой машине без потери правил, плана и одобрений.
+Architecture-тест документации теперь проверяет маркеры процесса в `AGENTS.md` и ключевые
+разделы в `AGENTS_baby_monitor.md`.
+
+**Как реализовали:** файлы добавлены в Git; `AgentsDocumentationTests` обновлён под новую
+структуру без ослабления проверок.
+
+**Что теперь нельзя:** держать правила/план/одобрения только в локальной рабочей копии или
+удалять подробный гайд без переноса его разделов.
+
+---
+
+## 2026-12-14 — Диагностика для поддержки без PII
+
+**Что решили:** кнопка «Скопировать диагностику» собирает plain-text отчёт на устройстве и
+кладёт в буфер обмена. Отчёт содержит роль, версию, состояние foreground/media, ошибку,
+health, telemetry и число доверенных устройств; fingerprint, IP, sessionId, аудио и секреты
+не включаются. Копирование доступно только после построенного snapshot.
+
+**Почему:** без экспорта поддержка не может разобрать проблему по словам пользователя; при этом
+диагностика не должна превращаться в канал утечки.
+
+**Как реализовали:** `BabyMonitor.Application.Diagnostics.DiagnosticsReportBuilder` (чистый
+текст, тесты), `DiagnosticsActivity` + `ClipboardManager`; guard на null snapshot.
+
+**Что теперь нельзя:** добавлять в отчёт идентификаторы peer/IP/аудио или копировать заглушку до
+первого Refresh.
+
+---
+
+## 2026-12-14 — Энергосбережение без нового permission
+
+**Что решили:** карточка на экране мониторинга открывает системный экран
+`IGNORE_BATTERY_OPTIMIZATION_SETTINGS`, при недоступности — карточку приложения. Новый
+`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` не запрашиваем.
+
+**Почему:** на Huawei/Xiaomi foreground service может быть убит OEM-оптимизацией; пользователю
+нужен путь в настройки, но dangerous/Play-sensitive permission ради этого не оправдан.
+
+**Как реализовали:** `MonitoringActivity` + fallback `ACTION_APPLICATION_DETAILS_SETTINGS`;
+при permission denied показывается кнопка «Открыть настройки приложения».
+
+**Что теперь нельзя:** добавлять новые permission для battery guidance без отдельного ADR и
+device-проверки.
+
+---
+
+## 2026-12-15 — Правила кода мобильного проекта в MOBILE.md
+
+**Что решили:** правила кода и проверок для этого репозитория — `MOBILE.md`, основанный на
+`AGENTS_baby_monitor.md` и `.specify/memory/constitution.md`. `AGENTS.md` ссылается на
+`MOBILE.md`; `backend.md` остаётся историческим шаблоном микросервиса и не применяется.
+
+**Почему:** `backend.md` описывает SQL Server/T-SQL, EF Core, IIS, Razor/WPF и Docker,
+которых в Android-приложении нет. Его правила про nullable, `sealed`, async и тесты полезны,
+но мобильные правила (жизненный цикл Android, permissions, foreground service, TalkBack,
+приватность аудио) должны быть основным источником.
+
+**Как реализовали:** создан `MOBILE.md`; обновлены `AGENTS.md`, `AgentsDocumentationTests`,
+README; `backend.md` не изменялся и помечен как неприменимый в `AGENTS.md`.
+
+**Что теперь нельзя:** требовать от агента чтения `backend.md` как обязательного правила кода
+или переносить в проект SQL Server/EF/IIS/Razor/WPF-требования из него.
+
+---
+
+## 2026-12-15 — Встроенные анализаторы без AnalysisLevel=latest-recommended
+
+**Что решили:** включить `EnableNETAnalyzers=true` и `EnforceCodeStyleInBuild=true`, но не
+включать `AnalysisLevel=latest-recommended`; в CI и release добавить
+`dotnet format BabyMonitor.slnx --verify-no-changes --no-restore`.
+
+**Почему:** пробный build с `AnalysisLevel=latest-recommended` дал 58 ошибок (warnings as
+errors), большинство из которых — ложные для конвенций проекта: CA1707 на русские имена
+тестов с `_`, CA1716/CA1711/CA1000 на существующие `Error`/`*Permission`/`Result<T>`,
+CA1068 на приватные методы с несколькими CancellationToken. Включать их без пользы для
+мобильного качества нельзя. `EnforceCodeStyleInBuild` на текущем коде проходит чисто и
+ловит расхождения `.editorconfig`.
+
+**Как реализовали:** `Directory.Build.props` (+2 свойства), `ci.yml` и `release.yml`
+(шаг `Check formatting` после Build), нормализованы BOM и порядок `using`.
+
+**Что теперь нельзя:** включать `AnalysisLevel=latest-recommended` или отключать
+`TreatWarningsAsErrors` без отдельного разбора и точечных исключений в `.editorconfig`.
+
+---
+
+## 2026-12-15 — Phase 2: границы инженерного стандарта
+
+**Что решили:** Phase 2 не меняет поведение и не дробит крупные device-tested классы
+(`MonitoringMediaCoordinator`, `QrCameraScanner`, `MonitoringForegroundService`,
+`PairingActivity`); миграция `xunit 2.x → v3` и полная замена реальных `Task.Delay` в
+таймерных тестах остаются отдельным техдолгом.
+
+**Почему:** эти классы прошли device-проверки media/audio и требуют отдельного плана и
+реального прогона; миграция тестового фреймворка не должна смешиваться с гигиеной сборки.
+В Phase 2 важнее закрепить мобильные правила, включить format/анализаторы, убрать мёртвый
+код и reflection из тестов, добавить guard'ы.
+
+**Как реализовали:** 2.1 (правила/quality gates), 2.2 (код-гигиена), 2.3 (тесты/guard'ы),
+2.4 (документы); build Release 0/0, 789 тестов, format clean, vuln scan чистый.
+
+**Что теперь нельзя:** выдавать Phase 2 за разрешение менять media transport, pairing,
+пороги attention или делать крупный рефакторинг ядра без отдельной спеки/плана и
+device-прогона.
+
+---
+
+## 2026-12-16 — Актуальное число тестов (795/795) после Phase 3
+
+**Что решили:** актуальное число тестов — **795/795**: +6 `StoreReadinessTests` (Phase 3),
+Architecture — 110; Domain 48, Application 405, Infrastructure 232. Запись о 789 тестах
+(2026-12-15, Phase 2) — историческая на момент Phase 2; она не переписывается.
+
+**Почему:** добавление guard-тестов `StoreReadinessTests` увеличило общее число тестов с 789 до
+795; актуальный gate — `dotnet build BabyMonitor.slnx -c Release` 0/0 и
+`dotnet test --no-build -c Release` 795/795.
+
+**Как реализовали:** guard-тесты `StoreReadinessTests` (6) и правки аудита соответствия
+(`docs/superpowers/specs/2026-12-16-compliance-audit-fixes-design.md`,
+`docs/superpowers/plans/2026-12-16-compliance-audit-fixes.md`).
+
+**Что теперь нельзя:** ссылаться на 789 как на актуальное число тестов; переписывать историческую
+запись Phase 2.
+---
+
+## 2026-12-16 — исправление находок ревью (feature/gold-standard)
+
+**Что решили:** целевая ветка исправлений — feature/gold-standard (содержит fix/call-ducking
+как предка 49477b2); hotfix для v0.6.x при отдельном требовании владельца — cherry-pick.
+Восстанавливаем QuietThresholdDb (−38 dBFS) и гистерезис детектора поверх текущего
+LevelPercent; AudioLevelOptions отвергает NaN/±Infinity/порог > 0 (ранее зафиксированный
+контракт −Infinity признан ошибочным). Для вибрации тревоги Parent добавляем
+android.permission.VIBRATE в манифест и expected-список guard-теста (осознанное расширение).
+Строки UI/уведомлений по возможности передаём из ресурсов App; платформенное ограничение
+Platform.Android (доступ к ресурсам App) фиксируем явно, если не решается без протаскивания
+Android-контекста в Application. Ошибки best-effort очистки координатора наблюдаем через
+необязательный cleanupFailureObserver без изменения исхода сессии.
+
+**Почему:** исправляем блокеры восстановления playback/фокуса и watchdog-контракты, найденные
+ревью; ошибочный контракт −Infinity и отсутствие порога выхода противоречат спеке §2.2;
+вибрация канала тревоги без VIBRATE не работает.
+
+**Как реализовали:** см. docs/superpowers/specs/2026-12-16-review-fixes-design.md и
+docs/superpowers/plans/2026-12-16-review-fixes.md.
+
+**Что теперь нельзя:** молча менять пороги attention/контракты тестов без записи в DECISIONS;
+добавлять permissions без обновления guard-теста и обоснования.
+**Дополнение 2026-12-16 (реализация):** строки уведомлений/тревоги MonitoringForegroundService
+остаются константами в Platform.Android — у сервиса нет доступа к Resources/values/strings.xml
+проекта App без протаскивания Android-контекста/ресурсов в Application; платформенное ограничение
+зафиксировано здесь, пользовательские строки App/Activity — в strings.xml. Все тесты после
+исправлений: 810/810 (Domain 48, Architecture 110, Infrastructure 232, Application 420).
+
+
+**Дополнение 2026-12-16 (финализация после повторного ревью):** по замечаниям ревью доработаны:
+stale-завершения `RunMediaSessionAsync` (проверка поколения перед публикацией Failed/Running,
+освобождение созданного сеанса в catch/failure через `ReleaseOwnedSessionAsync`, ожидание
+предыдущей `_mediaLifetime` перед новым стартом); `AcknowledgeParentAlarm` при `None` в
+живом foreground-сервисе не трогает звук/уведомление, а на не-foreground сервисе снимает stale
+alarm-уведомление, звук и вызывает `StopSelf(startId)`; запись `AudioTrack` переведена на
+`WriteMode.NonBlocking` с коротким `_trackGate` на вызов и паузой 5 мс при заполненном
+буфере; не-recoverable ошибки `ReadAsync` capture и `WriteAsync` playback дают терминальный
+`Failed`. Добавлены тесты: non-recoverable ReadAsync/WriteAsync → terminal Failed (2) и
+stale/повторный ack политики (2). Актуальный прогон: build Release 0/0, тесты **814/814**
+(Domain 48, Architecture 110, Infrastructure 232, Application 424); `dotnet format
+--verify-no-changes` на копии без `global.json` — exit 0; `dotnet list package --vulnerable
+--include-transitive` — уязвимых пакетов нет.
+
+## 2026-12-16 — «Семейный продукт» и разделение с Store-этапом
+
+**Что решили:** по решению владельца («давай разделим, сейчас реализуем и фиксируем везде
+реализацию "Семейный продукт", а затем уже стор») сначала закрываем семейные инженерные и
+UI/UX-находки аудита `store-readiness-audit-2026-12-16.md` (разделы 1–2), а Store-находки
+(раздел 3) выносим в отдельный следующий этап. Реализовано: ack тревоги Parent на экране
+через `IForegroundSessionHost.AcknowledgeParentAlarmAsync` → action сервиса; диалог
+подтверждения Stop; assertive live-region тревоги; статус `IsIgnoringBatteryOptimizations`
+без новых permissions; KeepScreenOn в `SharedPreferences` `babymonitor_ui/keep_screen_on`;
+WindowInsets helper для API 30+ (на 35+ edge-to-edge принудительный, вызов
+`SetDecorFitsSystemWindows` не нужен) и `windowLightNavigationBar` через values-v27/night-v27;
+пошаговые подсказки Pairing; человекочитаемые ошибки диагностики; русские строки;
+NSD bounded Stop/Dispose и общий executor; QR throttle 10 Гц; AudioRecord zero-read pause/fault;
+AudioTrack adaptive backoff; откат частичной регистрации connectivity; host disposed guard;
+cleanup observer для `MonitoringMediaSession`; удаление APK обновления на всех путях; строки
+App-сообщений в `strings.xml`.
+
+**Почему:** семейный продукт должен быть предсказуемым в ночном использовании и не оставлять
+пользователя один на один с тревогой/остановом/настройками батареи; инженерные правки снижают
+риск зависаний, busy-spin, утечек ресурсов и лишнего расхода батареи до выхода в Store.
+
+**Как реализовали:** `docs/superpowers/specs/2026-12-16-family-product-design.md`,
+`docs/superpowers/plans/2026-12-16-family-product.md`; тесты Application/Architecture
+(836/836 на 2026-12-16), platform-only изменения проверены сборкой и вынесены в device-checklist §G.
+Ревью-доработки 2026-12-16: ack через binder/`EnsureBoundAsync` (не `StartService` из фона),
+локальный ack-снимок в `MonitoringScreenModel` (`ForegroundSessionSnapshot` получил `init`-свойства
+для `with`), bounded NSD Stop с повторным ожиданием lock, освобождение `NsdServiceInfo`,
+Connectivity-флаги под `_gate`, один IME-отступ (`AdjustNothing` на API 30+ при `AdjustResize` для
+API < 30), `installNotCompletedMessage` обязателен, частичное освобождение ресурсов в
+`MediaSessionFactory`.
+
+**Что теперь нельзя:** смешивать Store-документы/флейвор/листинг с семейным этапом и объявлять
+Store-готовность; менять пороги attention, роли, transport/pairing или добавлять permissions
+без отдельного решения; заявлять device-прогон новых функций без реального прогона.
+
+**Отложено осознанно:** крупный рефакторинг `MonitoringMediaCoordinator`; изменение
+`ReconnectPolicy.MaxAttempts`; смена audio source/адаптивный Opus без device-замеров; выбор
+нескольких trusted peer и локальный индикатор Child; английская локализация; все Store-пункты
+раздела 3 аудита (выбор магазина, store-флейвор без `REQUEST_INSTALL_PACKAGES`/updater,
+юридические документы/URL/контакты, ассеты, Play-декларации, closed testing, 16 KB/bundletool,
+лицензия SIPSorcery, полная device-матрица).
+
+---
+
+## 2026-12-16 — Оффлайн-нейродетектор плача: OnnxRuntime 1.22.1 и модель YAMNet INT8
+
+**Что решили:** встроить в APK оффлайн-модель YAMNet (Apache-2.0) в ONNX, квантованную в INT8
+(cry_yamnet_int8.onnx, 4 981 490 байт, SHA-256 dfd1982cc29ca31248493185f070b096aa3e913e2f1b2fd3bbd99758b7c399d0),
+и таблицу меток AudioSet (cry_labels.txt, 521 класс, индекс Baby cry, infant cry = 20, берётся из
+меток). Инференс — Microsoft.ML.OnnxRuntime 1.22.1 (MIT, единственный разрешённый D12/D14 пакет),
+нативные библиотеки Android/win-x64 входят в пакет; в 1.22.1 исправлено выравнивание 16 КБ
+libonnxruntime4j_jni.so (в 1.20.1 — XA0141). Проверка dotnet list ... package --vulnerable
+--include-transitive — уязвимостей нет. Модель загружается из asset через AssetManager без сети;
+PCM 48 кГц → 16 кГц (FIR, децимация 3:1), анализ раз в 200 мс в фоновой задаче; пороги подтверждения
+по пресетам чувствительности; при ошибке/выключенном тумблере — DSP-fallback.
+
+**Почему:** прямое требование владельца (D14) снизить ложные ducking от ТВ/речи/шума, сохранив
+работу в авиарежиме без облака и записи звука.
+
+**Как реализовали:** docs/product/cry-model-card.md, THIRD-PARTY-NOTICES.md,
+src/BabyMonitor.App/Composition/CryModelAssets.cs, MediaSessionFactory.cs,
+src/BabyMonitor.Infrastructure/Audio/OnnxCryClassifier.cs (OnnxCryModelContract),
+src/BabyMonitor.Application/Media/{CryAttentionPolicy,CryDetector,Pcm48kTo16kResampler}.cs,
+MonitoringMediaCoordinator.cs, AudioSensitivityPreset.cs (GetCryThresholds), тесты
+Cry*Tests, OnnxCryClassifierTests, CryModelAssetTests.
+
+**Что теперь нельзя:** загружать модель из сети или из файловой системы вне APK; логировать или
+сохранять PCM; менять контракт модели без обновления SHA-256 в CryModelAssets и модели-карты;
+менять версию OnnxRuntime без повторной проверки лицензии/уязвимостей/16 КБ.
+
+**Ограничение:** метрики на отложенном наборе (recall ≥ 0.85, ложные ≤ 5% окон) в окружении
+сборки не измерены — санити-проверки в модели-карте; включение по умолчанию и калибровка — за
+владельцем.
+
+---
+
+## 2026-12-16 — Конфигурируемый audio source захвата (F09)
+
+**Что решили:** ввести в Application enum `AudioCaptureProfile { VoiceCommunication = 0,
+Microphone = 1 }` и свойство `AudioCaptureOptions.Profile` (параметр конструктора `profile`,
+по умолчанию `VoiceCommunication`); невалидное значение enum отклоняется
+`ArgumentOutOfRangeException`. `Platform.Android.AndroidAudioCapture` при `StartAsync` выводит
+`AudioSource` из `options.Profile` (`VoiceCommunication` → `AudioSource.VoiceCommunication`,
+`Microphone` → `AudioSource.Mic` — имя члена в Android-биндах), сохраняя явный override
+`AudioSource? audioSourceOverride = null` в конструкторе для тестов и будущего.
+
+**Почему:** аудит F09 — VoiceCommunication включает AEC/NS/AGC на части устройств, но не был
+сравнен с Microphone/UNPROCESSED; по D12 смена audio source без device-замеров запрещена.
+Конфигурация делает профиль измеряемой настройкой без изменения поведения по умолчанию.
+
+**Как реализовали:** `src/BabyMonitor.Application/Abstractions/Audio/AudioCaptureProfile.cs`,
+`AudioCaptureOptions.cs`, `AndroidAudioCapture.cs`; тесты `AudioCaptureOptionsTests`
+(Application), запись F09 в `docs/operations/device-test-checklist-v0.3.0.md` §H.
+
+**Что теперь нельзя:** менять профиль по умолчанию (`VoiceCommunication`) без device-замеров и
+решения владельца; логировать или сохранять PCM; добавлять в Application Android-типы.
+
+**Ограничение:** device-сравнение профилей не выполнялось — замер в чеклисте, статус not run.
+
+---
+
+## 2026-12-16 — Тестируемость Android-адаптеров без раннера (D12)
+
+**Что решили:** чистую логику Android-обвязки выносим в тестируемые helper-классы
+Application/Infrastructure и покрываем unit-тестами; Android-раннеры тестов и новые NuGet
+(кроме разрешённого D14 `Microsoft.ML.OnnxRuntime`) не добавляем. В Task 11 thottling
+декодирования QR вынесен из `QrCameraScanner` в `BabyMonitor.Application.Pairing.DecodeThrottle`
+(`DecodeThrottle(TimeSpan minInterval)`, `bool TryAcquire(long nowMilliseconds)`, `void Reset()`;
+первый вызов `true`, далее `true` только если `now - last >= interval`, `Reset` сбрасывает),
+состояние — через `Interlocked`. `QrCameraScanner` сохраняет `DecodeThrottleMilliseconds = 100`
+как значение интервала и вызывает helper; поле `_lastDecodeAtMilliseconds`/метод `ShouldDecodeNow`
+удалены. Architecture-тесты покрывают расположение helper-класса и его теста и то, что сканер
+использует helper (без инлайн-throttling).
+
+**Почему:** аудит F05 — Android-адаптеры без раннера не тестировались; раннер/эмулятор и новые
+пакеты в CI дороже и хрупче, чем вынос чистой логики в тестируемый слой. Throttling — чистая
+политика по времени, unit-тесты дают детерминированное покрытие без камеры.
+
+**Как реализовали:** `src/BabyMonitor.Application/Pairing/DecodeThrottle.cs`,
+`tests/BabyMonitor.Application.Tests/Pairing/DecodeThrottleTests.cs`,
+`src/BabyMonitor.Platform.Android/Qr/QrCameraScanner.cs`,
+`tests/BabyMonitor.Architecture.Tests/SolutionStructureTests.cs`; запись в спеку
+`2026-12-16-family-product-gold-audit.md` (D12).
+
+**Что теперь нельзя:** возвращать инлайн-throttling в `QrCameraScanner`; добавлять Android-раннер
+тестов или NuGet-пакеты без отдельного решения владельца (кроме разрешённого D14).
+
+---
+
+## 2026-12-17 — «Семейный продукт — золотой стандарт»: решения D1–D14 (сводка по аудиту F01–F43)
+
+**Что решили:** по итогам аудита `family-product-audit-2026-12-16.md` приняты и реализованы
+решения D1–D14 (полный текст — `docs/superpowers/specs/2026-12-16-family-product-gold-audit.md`
+§3; частично уже записаны выше — D12, D14, F09). Сводка для трассировки:
+
+- **D1 (F11, F12).** Установленная сессия отличена от первичного старта:
+  `established = MediaFlowing || (connectedThisRun && SessionLost)`. Для установленной сессии
+  потеря сети/heartbeat/media даёт `Degraded`/`Reconnecting` и бесконечные повторные попытки
+  с backoff и cap 30 с до явного `Stop`; ожидание LAN-сети не ограничено 60 с и не расходует
+  `MaxNetworkLossRetries`. Первичный старт сохраняет `MaxAttempts` и fast-fail.
+  `ReconnectPolicy.GetReconnectDelay(int attempt)` считает задержку с `Math.Min(attempt, MaxAttempts)`
+  без верхнего предела числа попыток; `CanAttempt`/`GetDelay` не изменились.
+- **D2 (F03).** Первый медиакадр: первичная попытка — `MediaTimeout` (2 с), reconnect —
+  `ReconnectFirstFrameTimeout` (8 с); отсчёт от `PublishConnected()` соответствующей попытки
+  (`MediaSessionWatchdog`).
+- **D3 (F02).** `AudioRecoveryBackoff` (500 мс → 1 → 2 → 4 → 5 с cap), сброс после успешного старта
+  capture/playback; больше не пересоздаёт `AudioRecord`/`AudioTrack` 2 раза в секунду во время
+  звонка.
+- **D4 (F07, F08).** Attention — по RMS-окну `AttackFrames` кадров (по умолчанию 10 = 200 мс) в dBFS;
+  `LevelPercent` остаётся сглаженным peak-индикатором. Пороги по умолчанию −30/−38 dBFS
+  (гистерезис 8 дБ); выход — только после `HoldFrames` (75 = 1.5 с) подряд кадров ниже quiet;
+  промежуточный кадр сбрасывает счётчик.
+- **D5 (F41).** `TrustedPeerSelector.Select(devices, localRole)`: 0 подходящих → `NoTrustedPeer`,
+  >1 → `MultipleTrustedPeers` (`media.multiple_trusted_peers`), ровно 1 → успех без зависимости
+  от `PairedAt`; `MediaSessionFactory` маппит ошибку в `media_session_no_trusted_peer` /
+  `media_session_multiple_trusted_peers`. Молчаливый выбор последнего peer запрещён.
+- **D6 (F18).** Alarm-канал: `SetBypassDnd(true)` только при выданном `AccessNotificationPolicy`
+  (манифест `ACCESS_NOTIFICATION_POLICY`); full-screen intent (`USE_FULL_SCREEN_INTENT`) —
+  только при `CanUseFullScreenIntent()` (API 34+), иначе high-importance heads-up; карточки
+  Parent «Тревога в тихом режиме» и «Тревога на заблокированном экране» со статусом и кнопкой в
+  системные настройки (`AndroidNotificationPolicyAccess`). Проверка — device (API 24–36).
+- **D7 (F23).** Ночной режим — чекбокс «Ночью приглушать экран» (`dim_screen` в `babymonitor_ui`),
+  `ScreenBrightness = 0.15f`, восстановление прежней яркости в `OnPause`/`OnDestroy`.
+- **D8 (F24).** Child получает локальный `AudioLevelPercent` (тот же детектор по захваченному PCM,
+  только локальный снапшот, без передачи/записи звука) и показывает индикатор.
+- **D9 (F34).** Одноразовый диалог «Проверьте звук» после первого успешного старта (флаг
+  `sound_check_shown` в `babymonitor_ui`).
+- **D10 (F35).** Строки `MonitoringForegroundService` и `AndroidForegroundSessionHost` — в
+  `strings.xml` (`ForegroundStringKeys` + `AndroidStringResources.GetRequired` с резолвом по
+  имени ресурса); Architecture-тест проверяет наличие всех ключей и отсутствие кириллических
+  литералов в сервисе/хосте. Платформенное ограничение доступа сервиса к ресурсам App снято
+  через `Resources.GetIdentifier(name, "string", PackageName)`.
+- **D11 (F16).** `ReceivedAudioFrame.LostFramesBefore` (0..8) вычисляется `RtpSequenceTracker`;
+  при разрыве RTP координатор сначала вызывает `IAudioCodec.Decode(..., decodeFec: true)`, затем
+  обычный декод; битый/слишком длинный кадр пропускается (`DroppedFrames`) без `SessionLost`;
+  `RecoveredFrames` — после успешного FEC-декода; поля добавлены в `MediaSessionTelemetry`.
+- **D12 (F05, F15).** Android-раннеры тестов/эмулятор не добавляем: чистая логика вынесена в
+  тестируемые helper-классы (`PlaybackFocusState`, `AudioRecoveryBackoff`, `DecodeThrottle`,
+  `RtpSequenceTracker`, `TrustedPeerSelector`, `MediaSessionWatchdog`,
+  `MediaSessionTelemetryState`, `PairingStepMapper`, `MainScreenModel`), Android-обвязка
+  покрыта guard-тестами ресурсов/манифеста/исходников и device-чеклистом. В CI добавлен порог
+  покрытия 60 % по строкам (ReportGenerator TextSummary, `dotnet tool`, не NuGet-пакет).
+- **D13 (F07/F08/F10).** Пять пресетов чувствительности Parent (`Очень низкая` −24, `Низкая`
+  −27, `Средняя` −30 по умолчанию, `Высокая` −33, `Очень высокая` −36 dBFS; quiet = loud − 8)
+  и переключатель «Подстраиваться под фоновый шум» (по умолчанию включён): EMA фона по кадрам вне
+  attention с шагом 0.02, `effectiveLoud = max(пресет, фон + 12 дБ)`, фон ограничен −60…−20 dBFS,
+  сброс при новом старте, во время attention не обучается. Настройки — `babymonitor_ui`
+  (`audio_sensitivity`, `audio_auto_calibrate`), применяются на лету через
+  `IAudioDetectionSettings`/`UpdateOptions`.
+- **D14 (оффлайн-нейродетектор плача).** Модель YAMNet INT8 ONNX (`cry_yamnet_int8.onnx`,
+  4 981 490 байт, SHA-256 `dfd1982c…c399d0`, Apache-2.0) и карта меток AudioSet (`cry_labels.txt`,
+  521 класс, `Baby cry, infant cry` = 20) вшиты в APK как assets; загрузка из локального asset-потока,
+  без сети/облака/аккаунта; PCM обрабатывается только в RAM. Пакет `Microsoft.ML.OnnxRuntime` 1.22.1
+  (MIT) — единственный новый NuGet, разрешённый владельцем (прямое указание отменило ограничение D12
+  только для него; в 1.22.1 исправлено выравнивание 16 КБ `libonnxruntime4j_jni.so`). Вход — 0.975 с
+  (15 600 сэмплов 16 кГц mono float32) после ресемплера 48→16 кГц (FIR, децимация 3:1); анализ — раз в
+  200 мс в фоновой задаче; подтверждение плача — `CryAttentionPolicy` (2 инференса подряд ≥ enter,
+  выход < exit; пороги по пресету VeryLow 0.75/0.55 … VeryHigh 0.35/0.20); attention Parent —
+  `dspLoud && cryConfirmed` при готовом и включённом ИИ, иначе DSP-fallback (warm-up, ошибка загрузки/
+  инференса, выключенный тумблер «Распознавать плач (ИИ)»); после ошибки — повтор через 5 с.
+  Модель, лицензия, SHA-256, метрики и ограничения — `docs/product/cry-model-card.md` и
+  `THIRD-PARTY-NOTICES.md`. Метрики на отложенном наборе (recall ≥ 0.85, ложные ≤ 5 % окон)
+  **не измерены**; включение по умолчанию/калибровка — за владельцем после device-проверки (Task 24).
+
+**Почему:** закрыть все 43 находки аудита с предсказуемым ночным поведением и без заявления
+неподтверждённых device-результатов.
+
+**Как реализовали:** задачи 1–23 плана `docs/superpowers/plans/2026-12-16-family-product-gold.md`
+(коммиты `d0e3602..HEAD`), отчёты — `.superpowers/sdd/2026-12-16-family-product-gold/task-*-report.md`;
+статусы находок — `D:\Harness\Work-1\family-product-audit-2026-12-16.md` (§8).
+
+**Что теперь нельзя:** возвращать terminal Failed для установленной сессии до явного Stop;
+снимать внешнюю фокусную паузу при завершении attention; молча выбирать peer при нескольких
+доверенных устройствах; загружать модель плача из сети или из файловой системы вне APK; логировать
+или сохранять PCM; менять пресет/пороги чувствительности или audio source по умолчанию без
+device-замеров; заявлять device-PASS без реального прогона владельцем; добавлять новые NuGet/
+Android-раннеры без отдельного решения владельца (кроме разрешённого D14).
+
+**Ограничение:** device-сценарии (F06, F10, F36–F40 и замеры F09/F42/D13/D14) не выполнялись —
+пункты §F–§H `docs/operations/device-test-checklist-v0.3.0.md` ждут владельца (Task 24).

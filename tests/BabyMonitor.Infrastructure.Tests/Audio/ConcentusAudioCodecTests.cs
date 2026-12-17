@@ -116,6 +116,17 @@ public sealed class ConcentusAudioCodecTests
     }
 
     [Fact]
+    public void Decode_слишком_длинный_кадр_бросает_ArgumentException_без_падения()
+    {
+        using var codec = new ConcentusAudioCodec();
+        var destination = new byte[FrameBytes];
+        var tooLong = new byte[codec.MaxEncodedBytes + 1];
+
+        Assert.Throws<ArgumentException>(() => codec.Decode(tooLong, destination));
+        Assert.Throws<ArgumentException>(() => codec.Decode(tooLong, destination, decodeFec: true));
+    }
+
+    [Fact]
     public void После_Dispose_кодек_бросает_ObjectDisposedException()
     {
         var codec = new ConcentusAudioCodec();
@@ -123,6 +134,27 @@ public sealed class ConcentusAudioCodecTests
 
         Assert.Throws<ObjectDisposedException>(() => codec.Encode(new byte[FrameBytes], new byte[codec.MaxEncodedBytes]));
         Assert.Throws<ObjectDisposedException>(() => codec.Decode(new byte[] { 1, 2, 3 }, new byte[FrameBytes]));
+    }
+
+    [Fact]
+    public void Пресет_Constrained_валиден_и_кодирует_roundtrip()
+    {
+        Assert.Equal(16_000, OpusCodecOptions.Constrained.Bitrate);
+        Assert.Equal(3, OpusCodecOptions.Constrained.Complexity);
+        Assert.True(OpusCodecOptions.Constrained.UseInbandFec);
+        Assert.Equal(15, OpusCodecOptions.Constrained.PacketLossPercent);
+
+        using var codec = new ConcentusAudioCodec(OpusCodecOptions.Constrained);
+        var encoded = new byte[codec.MaxEncodedBytes];
+        var decoded = new byte[codec.Format.Frame20MsBytes];
+        var pcm = CreateSineFrame(660);
+
+        var encodedBytes = codec.Encode(pcm, encoded);
+        Assert.InRange(encodedBytes, 1, codec.MaxEncodedBytes);
+
+        var decodedBytes = codec.Decode(encoded.AsSpan(0, encodedBytes), decoded);
+        Assert.Equal(FrameBytes, decodedBytes);
+        Assert.True(HasSignal(decoded), "Декодированный PCM не должен быть тишиной для синусоиды.");
     }
 
     [Fact]

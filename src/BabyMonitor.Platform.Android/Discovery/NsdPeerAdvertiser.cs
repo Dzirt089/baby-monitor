@@ -76,11 +76,13 @@ internal sealed class NsdPeerAdvertiserSession : IPeerAdvertiserSession
 {
     private const string LogTag = "BabyMonitor.Nsd";
     private static readonly TimeSpan RegistrationTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan StopTimeout = TimeSpan.FromSeconds(5);
 
     private readonly Context _context;
     private readonly NsdManager _nsd;
     private readonly PeerAdvertisement _advertisement;
     private readonly TaskCompletionSource<Error?> _registration = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly SemaphoreSlim _stopGate = new(1, 1);
     private readonly MulticastLockScope _multicastLock;
     private int _state = (int)PeerAdvertisementState.Starting;
     private RegistrationListener? _listener;
@@ -100,6 +102,10 @@ internal sealed class NsdPeerAdvertiserSession : IPeerAdvertiserSession
 
     public PeerAdvertisementState State => (PeerAdvertisementState)Volatile.Read(ref _state);
 
+    /// <summary>
+    /// Последняя типизированная ошибка сессии. При переходе Failed → Stopped сохраняется
+    /// осознанно: остановка не стирает причину сбоя, чтобы диагностика оставалась доступной.
+    /// </summary>
     public Error? LastError { get; private set; }
 
     public event EventHandler<PeerAdvertisementStateChangedEventArgs>? StateChanged;
@@ -130,43 +136,73 @@ internal sealed class NsdPeerAdvertiserSession : IPeerAdvertiserSession
         }
     }
 
-    public Task StopAsync(CancellationToken cancellationToken)
+    public async Task StopAsync(CancellationToken cancellationToken)
     {
-        if (Interlocked.Exchange(ref _stopped, 1) == 1)
-        {
-            return Task.CompletedTask;
-        }
-
+        var lockAcquired = false;
         try
         {
-            // UnregisterService вызывается всегда, если регистрация была запрошена: NSD может
-            // подтвердить её позже, уже после отмены/таймаута StartAsync.
-            if (_listener is not null && _registrationRequested)
+            // Отмена ограничивает ожидание, но контракт сессии требует освободить ресурсы и
+            // вернуться в Stopped даже при отменённом токене (StopAsync не бросает OCE).
+            try
             {
-                try
+                lockAcquired = await _stopGate.WaitAsync(StopTimeout, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                lockAcquired = false;
+            }
+
+            if (!lockAcquired)
+            {
+                // Другой Stop мог удерживать gate дольше StopTimeout (например, из-за отменённого
+                // токена). Не возвращаемся с незавершённой остановкой: сам Stop ограничен
+                // StopTimeout, поэтому дожидаемся освобождения gate с CancellationToken.None и
+                // обеспечиваем переход в Stopped.
+                await _stopGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+                lockAcquired = true;
+            }
+
+            if (Interlocked.Exchange(ref _stopped, 1) == 1)
+            {
+                return;
+            }
+
+            try
+            {
+                // UnregisterService вызывается всегда, если регистрация была запрошена: NSD может
+                // подтвердить её позже, уже после отмены/таймаута StartAsync.
+                if (_listener is not null && _registrationRequested)
                 {
-                    _nsd.UnregisterService(_listener);
+                    try
+                    {
+                        _nsd.UnregisterService(_listener);
+                    }
+                    catch (Exception exception)
+                    {
+                        Log.Warn(LogTag, "NSD UnregisterService failed: " + exception.GetType().Name);
+                    }
                 }
-                catch (Exception exception)
-                {
-                    Log.Warn(LogTag, "NSD UnregisterService failed: " + exception.GetType().Name);
-                }
+            }
+            finally
+            {
+                _multicastLock.Dispose();
+                _registration.TrySetResult(null);
+                Volatile.Write(ref _state, (int)PeerAdvertisementState.Stopped);
+                StateChanged?.Invoke(this, new PeerAdvertisementStateChangedEventArgs(PeerAdvertisementState.Stopped));
             }
         }
         finally
         {
-            _multicastLock.Dispose();
-            _registration.TrySetResult(null);
-            Volatile.Write(ref _state, (int)PeerAdvertisementState.Stopped);
-            StateChanged?.Invoke(this, new PeerAdvertisementStateChangedEventArgs(PeerAdvertisementState.Stopped));
+            if (lockAcquired)
+            {
+                _stopGate.Release();
+            }
         }
-
-        return Task.CompletedTask;
     }
 
     public async ValueTask DisposeAsync()
     {
-        await StopAsync(CancellationToken.None);
+        await StopAsync(CancellationToken.None).ConfigureAwait(false);
     }
 
     private NsdServiceInfo CreateServiceInfo()

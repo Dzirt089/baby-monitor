@@ -14,13 +14,14 @@
             android:id="@+id/monitoring_status"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="@string/monitoring_status_initial"
-            android:textSize="24sp"
-            android:textStyle="bold" />
+            android:accessibilityLiveRegion="polite"
+            android:text="@string/monitoring_state_initial"
+            android:textAppearance="@style/TextAppearance.BabyMonitor.Headline" />
 
         <ProgressBar
             android:id="@+id/monitoring_progress"
             style="?android:attr/progressBarStyleHorizontal"
+            android:contentDescription="@string/monitoring_progress_cd"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
@@ -32,51 +33,341 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
+            android:accessibilityLiveRegion="polite"
+            android:textAppearance="@style/TextAppearance.BabyMonitor.Body"
             android:textColor="@color/monitoring_error_color"
-            android:textSize="14sp"
             android:visibility="gone" />
+
+        <!-- F25: при активной сессии другой роли Start заблокирован — показываем понятное пояснение. -->
+        <TextView
+            android:id="@+id/monitoring_notice"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:accessibilityLiveRegion="polite"
+            android:textAppearance="@style/TextAppearance.BabyMonitor.Body"
+            android:visibility="gone" />
+
+        <!-- Parent подтверждает тревогу без шторки уведомлений: кнопка видна только при активной тревоге. -->
+        <Button
+            android:id="@+id/monitoring_acknowledge_alarm"
+            style="@style/Widget.BabyMonitor.Button.Primary"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:contentDescription="@string/cd_monitoring_acknowledge_alarm"
+            android:text="@string/monitoring_acknowledge_alarm"
+            android:visibility="gone" />
+
+        <!-- Путь из тупика при запрещённом разрешении: показывается только при permission denied. -->
+        <Button
+            android:id="@+id/monitoring_permission_settings"
+            style="@style/Widget.BabyMonitor.Button.Secondary"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:contentDescription="@string/cd_monitoring_open_settings"
+            android:text="@string/monitoring_open_settings"
+            android:visibility="gone" />
+
+        <!-- Индикатор уровня звука (Phase 1.2, D8/F24): Parent — уровень воспроизводимого звука, Child — локальный уровень захвата. -->
+        <LinearLayout
+            android:id="@+id/monitoring_audio_level_section"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:background="@drawable/bg_card"
+            android:orientation="vertical"
+            android:padding="@dimen/card_padding"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/monitoring_audio_level_label"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/monitoring_audio_level_label"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Body" />
+
+            <ProgressBar
+                android:id="@+id/monitoring_audio_level"
+                style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="match_parent"
+                android:layout_height="@dimen/level_meter_height"
+                android:layout_marginTop="8dp"
+                android:importantForAccessibility="no"
+                android:indeterminate="false"
+                android:max="100"
+                android:maxHeight="@dimen/level_meter_height"
+                android:minHeight="0dp"
+                android:padding="0dp"
+                android:progress="0"
+                android:progressDrawable="@drawable/level_meter" />
+        </LinearLayout>
+
+        <!-- D13: чувствительность детектора громкости Parent. Секция видна только роли Parent. -->
+        <LinearLayout
+            android:id="@+id/monitoring_sensitivity_section"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:background="@drawable/bg_card"
+            android:orientation="vertical"
+            android:padding="@dimen/card_padding"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/monitoring_sensitivity_title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/monitoring_sensitivity_title"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Title" />
+
+            <SeekBar
+                android:id="@+id/monitoring_sensitivity"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:contentDescription="@string/cd_monitoring_sensitivity"
+                android:max="4"
+                android:minHeight="48dp"
+                android:progress="2" />
+
+            <TextView
+                android:id="@+id/monitoring_sensitivity_value"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:accessibilityLiveRegion="polite"
+                android:text="@string/monitoring_sensitivity_value_format"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Body" />
+
+            <TextView
+                android:id="@+id/monitoring_sensitivity_note"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="@string/monitoring_sensitivity_note"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Caption" />
+
+            <CheckBox
+                android:id="@+id/monitoring_auto_calibrate"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:minHeight="48dp"
+                android:text="@string/monitoring_auto_calibrate"
+                android:textSize="15sp" />
+
+            <CheckBox
+                android:id="@+id/monitoring_cry_ai"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:minHeight="48dp"
+                android:text="@string/monitoring_cry_ai"
+                android:textSize="15sp" />
+        </LinearLayout>
 
         <TextView
             android:id="@+id/monitoring_diagnostics_text"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
-            android:textSize="13sp" />
+            android:textAppearance="@style/TextAppearance.BabyMonitor.Caption" />
 
         <Button
             android:id="@+id/monitoring_start"
+            style="@style/Widget.BabyMonitor.Button.Primary"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="24dp"
-            android:minHeight="56dp"
             android:contentDescription="@string/cd_monitoring_start"
             android:text="@string/monitoring_start" />
 
         <Button
             android:id="@+id/monitoring_stop"
+            style="@style/Widget.BabyMonitor.Button.Secondary"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
-            android:minHeight="56dp"
             android:contentDescription="@string/cd_monitoring_stop"
             android:text="@string/monitoring_stop" />
 
         <Button
             android:id="@+id/monitoring_diagnostics"
+            style="@style/Widget.BabyMonitor.Button.Secondary"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="24dp"
             android:contentDescription="@string/monitoring_diagnostics_button"
-            android:minHeight="56dp"
             android:text="@string/monitoring_diagnostics_button" />
 
-        <Button
-            android:id="@+id/monitoring_back"
+        <!-- Карточка энергосбережения: без нового разрешения, ведёт на системный экран батареи. -->
+        <LinearLayout
+            android:id="@+id/monitoring_battery_card"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="24dp"
-            android:contentDescription="@string/cd_monitoring_back"
-            android:text="@string/monitoring_back" />
+            android:background="@drawable/bg_info_card"
+            android:orientation="vertical"
+            android:padding="@dimen/card_padding">
+
+            <TextView
+                android:id="@+id/monitoring_battery_title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/monitoring_battery_title"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Title"
+                android:textColor="@color/on_primary_container" />
+
+            <TextView
+                android:id="@+id/monitoring_battery_body"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:lineSpacingMultiplier="1.1"
+                android:text="@string/monitoring_battery_body"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Body"
+                android:textColor="@color/on_primary_container" />
+
+            <TextView
+                android:id="@+id/monitoring_battery_status"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:accessibilityLiveRegion="polite"
+                android:text="@string/monitoring_battery_status_restricted"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Body"
+                android:textColor="@color/on_primary_container"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/monitoring_battery_settings"
+                style="@style/Widget.BabyMonitor.Button.Secondary"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:contentDescription="@string/cd_monitoring_battery_settings"
+                android:text="@string/monitoring_battery_open" />
+        </LinearLayout>
+
+        <!-- F18/D6: тревога Parent в тихом режиме (DND). Карточка видна только для роли Parent. -->
+        <LinearLayout
+            android:id="@+id/monitoring_dnd_card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:background="@drawable/bg_info_card"
+            android:orientation="vertical"
+            android:padding="@dimen/card_padding"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/monitoring_dnd_title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/monitoring_dnd_title"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Title"
+                android:textColor="@color/on_primary_container" />
+
+            <TextView
+                android:id="@+id/monitoring_dnd_body"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:lineSpacingMultiplier="1.1"
+                android:text="@string/monitoring_dnd_body"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Body"
+                android:textColor="@color/on_primary_container" />
+
+            <TextView
+                android:id="@+id/monitoring_dnd_status"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:accessibilityLiveRegion="polite"
+                android:text="@string/monitoring_dnd_status_not_granted"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Body"
+                android:textColor="@color/on_primary_container"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/monitoring_dnd_settings"
+                style="@style/Widget.BabyMonitor.Button.Secondary"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:contentDescription="@string/cd_monitoring_dnd_settings"
+                android:text="@string/monitoring_dnd_button" />
+        </LinearLayout>
+
+        <!-- Review I-1: на Android 14+ full-screen intent требует special access. Карточка только для Parent. -->
+        <LinearLayout
+            android:id="@+id/monitoring_full_screen_card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:background="@drawable/bg_info_card"
+            android:orientation="vertical"
+            android:padding="@dimen/card_padding"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/monitoring_full_screen_title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/monitoring_full_screen_title"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Title"
+                android:textColor="@color/on_primary_container" />
+
+            <TextView
+                android:id="@+id/monitoring_full_screen_body"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:lineSpacingMultiplier="1.1"
+                android:text="@string/monitoring_full_screen_body"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Body"
+                android:textColor="@color/on_primary_container" />
+
+            <TextView
+                android:id="@+id/monitoring_full_screen_status"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:accessibilityLiveRegion="polite"
+                android:text="@string/monitoring_full_screen_status_not_granted"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Body"
+                android:textColor="@color/on_primary_container"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/monitoring_full_screen_settings"
+                style="@style/Widget.BabyMonitor.Button.Secondary"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:contentDescription="@string/cd_monitoring_full_screen_settings"
+                android:text="@string/monitoring_full_screen_button" />
+        </LinearLayout>
+
+        <!-- Ночной режим: экран мониторинга не гаснет по выбору пользователя (сохраняется в SharedPreferences). -->
+        <CheckBox
+            android:id="@+id/monitoring_keep_screen_on"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:minHeight="48dp"
+            android:text="@string/monitoring_keep_screen_on"
+            android:textSize="15sp" />
+
+        <!-- D7/F23: ночью экран приглушается (ScreenBrightness = 0.15f), яркость восстанавливается при уходе с экрана. -->
+        <CheckBox
+            android:id="@+id/monitoring_dim_screen"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:minHeight="48dp"
+            android:text="@string/monitoring_dim_screen"
+            android:textSize="15sp" />
 
         <TextView
             android:id="@+id/monitoring_media_note"
@@ -85,6 +376,6 @@
             android:layout_marginTop="24dp"
             android:gravity="center"
             android:text="@string/monitoring_media_note"
-            android:textSize="13sp" />
+            android:textAppearance="@style/TextAppearance.BabyMonitor.Caption" />
     </LinearLayout>
 </ScrollView>

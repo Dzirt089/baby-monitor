@@ -3,6 +3,7 @@ using Android.App;
 using Android.Content;
 using Android.Content.PM;
 using Android.OS;
+using Android.Util;
 using Android.Views;
 using Android.Widget;
 using BabyMonitor.App.Composition;
@@ -11,6 +12,7 @@ using BabyMonitor.Application.Abstractions.Monitoring;
 using BabyMonitor.Application.Diagnostics;
 using BabyMonitor.Application.Media;
 using BabyMonitor.Application.Pairing;
+using BabyMonitor.Application.Results;
 using BabyMonitor.Domain.Devices;
 using BabyMonitor.Platform.Android.ForegroundServices;
 using OperationCanceledException = System.OperationCanceledException;
@@ -32,6 +34,7 @@ public sealed class DiagnosticsActivity : PermissionActivity
     private readonly CancellationTokenSource _lifetime = new();
     private AndroidForegroundSessionHost? _host;
     private DiagnosticsScreenModel? _model;
+    private Task? _initialization;
     private DeviceRole _role;
     private bool _destroyed;
 
@@ -46,7 +49,7 @@ public sealed class DiagnosticsActivity : PermissionActivity
     private LinearLayout? _trustedList;
     private TextView? _trustedEmpty;
     private Button? _refresh;
-    private Button? _back;
+    private Button? _copy;
 
     /// <summary>Создаёт Activity.</summary>
     public DiagnosticsActivity()
@@ -72,7 +75,10 @@ public sealed class DiagnosticsActivity : PermissionActivity
         }
 
         SetContentView(Resource.Layout.activity_diagnostics);
+        EdgeToEdgeInsets.Apply(this);
         Title = GetString(Resource.String.diagnostics_title);
+        ActionBar?.SetDisplayHomeAsUpEnabled(true);
+        ActionBar?.SetHomeActionContentDescription(Resource.String.diagnostics_back);
 
         _roleText = FindViewById<TextView>(Resource.Id.diagnostics_role);
         _foregroundText = FindViewById<TextView>(Resource.Id.diagnostics_foreground);
@@ -85,7 +91,7 @@ public sealed class DiagnosticsActivity : PermissionActivity
         _trustedList = FindViewById<LinearLayout>(Resource.Id.diagnostics_trusted_list);
         _trustedEmpty = FindViewById<TextView>(Resource.Id.diagnostics_trusted_empty);
         _refresh = FindViewById<Button>(Resource.Id.diagnostics_refresh);
-        _back = FindViewById<Button>(Resource.Id.diagnostics_back);
+        _copy = FindViewById<Button>(Resource.Id.diagnostics_copy);
 
         var composition = DiagnosticsComposition.Create(this, _role);
         _host = composition.Host;
@@ -93,7 +99,7 @@ public sealed class DiagnosticsActivity : PermissionActivity
         _model.Changed += _modelChangedHandler;
 
         _refresh!.Click += async (_, _) => await RefreshAsync();
-        _back!.Click += (_, _) => Finish();
+        _copy!.Click += (_, _) => CopyDiagnosticsReport();
 
         _appVersionText!.Text = string.Format(
             CultureInfo.CurrentCulture,
@@ -101,10 +107,21 @@ public sealed class DiagnosticsActivity : PermissionActivity
             GetAppVersion());
 
         Render();
-        InitializeAsync();
+        _initialization = InitializeAsync();
     }
 
-    private async void InitializeAsync()
+    /// <inheritdoc />
+    public override bool OnOptionsItemSelected(IMenuItem item)
+    {
+        if (item.ItemId == Android.Resource.Id.Home)
+        {
+            Finish();
+            return true;
+        }
+
+        return base.OnOptionsItemSelected(item);
+    }
+    private async Task InitializeAsync()
     {
         try
         {
@@ -117,12 +134,7 @@ public sealed class DiagnosticsActivity : PermissionActivity
         catch (Exception exception)
         {
             // InitializeAsync — UI entry point: ошибка уже отображена через RefreshScreenAsync.
-            _errorText!.Visibility = ViewStates.Visible;
-            _errorText.Text = string.Format(
-                CultureInfo.CurrentCulture,
-                GetString(Resource.String.diagnostics_error_format),
-                "diagnostics.failed." + exception.GetType().Name,
-                GetString(Resource.String.diagnostics_unexpected_error));
+            ShowDiagnosticsError("diagnostics.failed." + exception.GetType().Name, null);
         }
     }
 
@@ -162,12 +174,7 @@ public sealed class DiagnosticsActivity : PermissionActivity
         catch (Exception exception)
         {
             // Экран диагностики не должен падать: ошибка уже отображается через модель.
-            _errorText!.Visibility = ViewStates.Visible;
-            _errorText.Text = string.Format(
-                CultureInfo.CurrentCulture,
-                GetString(Resource.String.diagnostics_error_format),
-                "diagnostics.failed." + exception.GetType().Name,
-                GetString(Resource.String.diagnostics_unexpected_error));
+            ShowDiagnosticsError("diagnostics.failed." + exception.GetType().Name, null);
         }
         finally
         {
@@ -183,6 +190,63 @@ public sealed class DiagnosticsActivity : PermissionActivity
         }
 
         await RefreshScreenAsync();
+    }
+
+    /// <summary>
+    /// Копирует отчёт диагностики в буфер обмена. Отказ буфера (OEM/политика/нет сервиса)
+    /// не должен ронять экран: пользователь получает Toast и может повторить или скопировать вручную.
+    /// </summary>
+    private void CopyDiagnosticsReport()
+    {
+        if (_destroyed)
+        {
+            return;
+        }
+
+        // Контракт: копируем только после первого Refresh. До него snapshot не построен, и отчёт
+        // с одними «нет» ввёл бы поддержку в заблуждение — это маскировка отказа, а не диагностика.
+        if (_model?.Snapshot is not { } snapshot)
+        {
+            ShowToast(Resource.String.diagnostics_copy_unavailable);
+            return;
+        }
+
+        try
+        {
+            var report = DiagnosticsReportBuilder.Build(
+                _role,
+                snapshot.Foreground,
+                snapshot.TrustedDevices.Count,
+                GetAppVersion());
+            if (string.IsNullOrWhiteSpace(report))
+            {
+                ShowToast(Resource.String.diagnostics_copy_unavailable);
+                return;
+            }
+
+            var clipboard = (ClipboardManager?)GetSystemService(ClipboardService);
+            if (clipboard is null)
+            {
+                ShowToast(Resource.String.diagnostics_copy_unavailable);
+                return;
+            }
+
+            clipboard.PrimaryClip = ClipData.NewPlainText(
+                GetString(Resource.String.diagnostics_copy_label),
+                report);
+            ShowToast(Resource.String.diagnostics_copied);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            // Копирование — вспомогательное действие: ошибка показывается Toast, а не роняет Activity.
+            ShowToast(Resource.String.diagnostics_copy_unavailable);
+            Log.Warn(nameof(DiagnosticsActivity), "Diagnostics copy failed: " + exception.GetType().Name);
+        }
+    }
+
+    private void ShowToast(int messageResource)
+    {
+        Toast.MakeText(this, messageResource, ToastLength.Short)?.Show();
     }
 
     private void Render()
@@ -208,6 +272,13 @@ public sealed class DiagnosticsActivity : PermissionActivity
                 ? GetString(Resource.String.diagnostics_foreground_none)
                 : GetString(MapForegroundState(foreground.State)));
 
+        var mediaState = foreground?.Media?.State;
+        _mediaText!.Text = string.Format(
+            CultureInfo.CurrentCulture,
+            GetString(Resource.String.diagnostics_media_format),
+            GetString(mediaState is null
+                ? Resource.String.monitoring_media_state_idle
+                : MediaStateLabels.ToResourceId(mediaState.Value)));
         var telemetry = foreground?.Media?.Telemetry;
         _telemetryText!.Text = telemetry is null
             ? GetString(Resource.String.diagnostics_telemetry_none)
@@ -222,22 +293,37 @@ public sealed class DiagnosticsActivity : PermissionActivity
         _lastErrorText!.Text = string.Format(
             CultureInfo.CurrentCulture,
             GetString(Resource.String.diagnostics_last_error_format),
-            foreground?.Error?.Code ?? GetString(Resource.String.diagnostics_last_error_none));
+            foreground?.Error is { } lastError
+                ? UserErrorFormatter.ForUser(
+                    lastError.Code,
+                    lastError.Message,
+                    GetString(Resource.String.diagnostics_unexpected_error))
+                : GetString(Resource.String.diagnostics_last_error_none));
 
         _progress!.Visibility = _model.IsBusy ? ViewStates.Visible : ViewStates.Gone;
         _refresh!.Enabled = !_model.IsBusy;
+        _copy!.Enabled = !_model.IsBusy && snapshot is not null;
 
         _errorText!.Visibility = string.IsNullOrWhiteSpace(_model.ErrorCode) ? ViewStates.Gone : ViewStates.Visible;
         if (!string.IsNullOrWhiteSpace(_model.ErrorCode))
         {
-            _errorText.Text = string.Format(
-                CultureInfo.CurrentCulture,
-                GetString(Resource.String.diagnostics_error_format),
-                _model.ErrorCode,
-                _model.ErrorMessage);
+            ShowDiagnosticsError(_model.ErrorCode, _model.ErrorMessage);
         }
 
         RenderTrustedDevices(snapshot?.TrustedDevices ?? Array.Empty<PairedDeviceSummary>());
+    }
+
+    /// <summary>
+    /// В UI и TalkBack выводится только человекочитаемое сообщение: сырой код остаётся в
+    /// копируемом отчёте DiagnosticsReportBuilder, где он нужен поддержке.
+    /// </summary>
+    private void ShowDiagnosticsError(string? code, string? message)
+    {
+        _errorText!.Visibility = ViewStates.Visible;
+        _errorText.Text = UserErrorFormatter.ForUser(
+            code,
+            message,
+            GetString(Resource.String.diagnostics_unexpected_error));
     }
 
     private void RenderTrustedDevices(IReadOnlyList<PairedDeviceSummary> devices)

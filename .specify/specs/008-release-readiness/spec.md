@@ -2,7 +2,9 @@
 
 **Feature branch**: `008-release-readiness` (планируется)
 **Status**: **In Progress** (private side-load цепочка работает: v0.2.0/v0.3.0/v0.3.1 GitHub Releases;
-остались signing-chain runbook/rotation, license/privacy/disclaimer, distribution decision — owner-gated)
+Phase 3: privacy/disclaimer/store-доки, store-release-runbook, AAB-workflow и exit report готовы;
+остались signing-chain runbook/rotation, license decision, distribution decision/Play/major —
+owner-gated/внешние проверки; T010/T011 и AC-006/AC-009 открыты)
 **Created**: 2026-11-08
 **Зависит от**: 000 (CI/release-by-tag), 007 (device hardening), ADR-0008 (side-load), ADR-0009
 (versioning)
@@ -69,8 +71,14 @@ store/дистрибуция, публичность, обновления, ин
 - [ ] AC-006: Signing chain описан, keystore вне репозитория, secrets rotation procedure — готово к
   передаче владельцу; проверка ротации — только владелец.
 - [ ] AC-007: THIRD-PARTY-NOTICES/лицензия проекта/privacy statement актуализированы для публичного
-  распространения (если владелец решит публиковать).
-- [ ] AC-008: Release runbook/incident response/rollback задокументированы.
+  распространения (если владелец решит публиковать). **Частично/по факту:** privacy statement
+  (`docs/legal/privacy-policy-ru.md`), terms/disclaimer (`docs/legal/terms-and-disclaimer-ru.md`),
+  store-досье (`docs/store/`) и THIRD-PARTY-NOTICES обновлены; решение по лицензии проекта (T006) и
+  юридическая проверка владельцем/юристом — owner-gated.
+- [ ] AC-008: Release runbook/incident response/rollback задокументированы. **Частично/по факту:**
+  release-runbook и store-release-runbook готовы (`docs/operations/release-runbook.md`,
+  `docs/operations/store-release-runbook.md`, `docs/operations/008-exit-report.md`); полный incident
+  runbook (T014) и финальный release checklist (T015) — открыты (owner-gated/черновик).
 - [ ] AC-009: Решение владельца по публичности/Play/major-версии зафиксировано (или явно отложено).
 - [x] AC-010: Приложение не заявляется рабочей радионяней без owner sound confirmation; для v0.3.1
   подтверждение получено (Huawei pair), ограничения матрицы документированы.

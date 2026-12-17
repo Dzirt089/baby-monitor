@@ -8,6 +8,8 @@
     <!-- Media/signaling stack (005 phase 2, ADR-0005/ADR-0007): WebRTC audio-only, DTLS-SRTP,
          Opus; пакет изолирован в Infrastructure (Application/Domain его не видят). -->
     <PackageReference Include="SIPSorcery" />
+    <!-- Оффлайн-инференс классификатора плача (D14, MIT); изолирован в Infrastructure. -->
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" />
   </ItemGroup>
 
   <ItemGroup>

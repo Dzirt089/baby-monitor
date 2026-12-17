@@ -6,6 +6,231 @@
 
 ## [Unreleased]
 
+### Added
+
+- **«Семейный продукт — золотой стандарт» (2026-12-17, аудит `family-product-audit-2026-12-16.md`, задачи 1–23)**:
+  - **Надёжность ночного сеанса (D1/D2/D3):** установленная сессия мониторинга не уходит в terminal
+    Failed при длительной потере Wi‑Fi/heartbeat/media — публикует `Degraded`/`Reconnecting` и
+    повторяет попытки бесконечно с backoff до 30 с до явного Stop (`ReconnectPolicy.GetReconnectDelay`
+    без верхнего предела попыток; первичный старт сохраняет fast-fail и `MaxAttempts`);
+    grace-таймаут первого кадра на reconnect — 8 с от `PublishConnected` вместо 2 с; backoff
+    переоткрытия аудиоустройства во время звонка 500 мс → 1 → 2 → 4 → 5 с (`AudioRecoveryBackoff`);
+    per-instance jitter seed (`ReconnectPolicy(jitterSeed)`); 100-цикловый reconnect stress-тест.
+  - **Детектор громкости/плача (D4, D13):** RMS-окно последних 200 мс (10 кадров) вместо peak-only;
+    промежуточный кадр сбрасывает счётчик выхода; гистерезис −30/−38 dBFS, удержание 1.5 с;
+    5 пресетов чувствительности `Очень низкая…Очень высокая` (−24…−36 dBFS) и авто-калибровка фона
+    (EMA, порог `max(пресет, фон+12 дБ)`), применение на лету.
+  - **Оффлайн-нейродетектор плача (D14):** YAMNet INT8 в ONNX вшит в APK
+    (`assets/cry_yamnet_int8.onnx`, `cry_labels.txt`), инференс через `Microsoft.ML.OnnxRuntime`
+    1.22.1 (MIT, единственный разрешённый владельцем новый пакет), ресемплер 48→16 кГц,
+    `CryAttentionPolicy` с порогами по пресету, анализ раз в 200 мс в фоновой задаче, DSP-fallback
+    при недоступной модели/ошибке inference, тумблер «Распознавать плач (ИИ)»; модель, SHA-256,
+    лицензия и ограничения — `docs/product/cry-model-card.md`, `THIRD-PARTY-NOTICES.md`.
+  - **Opus-кодек (F16/F42):** валидация длины кадра, пропуск битого кадра без `SessionLost`,
+    FEC-декод по разрыву RTP (`RtpSequenceTracker`, `ReceivedAudioFrame.LostFramesBefore`),
+    счётчики `DroppedFrames`/`RecoveredFrames` в `MediaSessionTelemetry`, пресет
+    `OpusCodecOptions.Constrained` (16 kbps, in-band FEC) — активным остаётся `Default` до
+    device-замеров.
+  - **Тревога и DND (D6):** `ACCESS_NOTIFICATION_POLICY` и `USE_FULL_SCREEN_INTENT`; alarm-канал
+    получает `SetBypassDnd(true)` только при выданном доступе; full-screen intent на API 34+
+    только при `CanUseFullScreenIntent()`, иначе high-importance fallback; карточки Parent
+    «Тревога в тихом режиме» и «Тревога на заблокированном экране» со статусом и кнопкой в
+    системные настройки (`AndroidNotificationPolicyAccess`).
+  - **Возврат в активную сессию (F19/F20/F25):** contentIntent постоянного уведомления ведёт в
+    `MonitoringActivity` с ролью (`MonitoringIntentKeys.Role`); главный экран показывает баннер
+    «Мониторинг идёт · Открыть» (`MainScreenModel`); при активной сессии другой роли Start
+    заблокирован с понятным пояснением.
+  - **Pairing (F21/F22/F32):** системный/predictive Back guard `IsBusy()` → `CancelPairingAndFinish`;
+    шаги «Шаг 1 из 2»/«Шаг 2 из 2» по `PairingStepMapper`; убрана мёртвая ветка подсказки Completed.
+  - **Ночной режим, Child-индикатор, проверка звука (D7/D8/D9):** чекбокс «Ночью приглушать экран»
+    (`dim_screen`, `ScreenBrightness = 0.15f`, восстановление в `OnPause`/`OnDestroy`); локальный
+    индикатор уровня Child по захваченному PCM (только локально, без передачи); одноразовый диалог
+    «Проверьте звук» после первого успешного старта (`sound_check_shown`).
+  - **UI/доступность (F26–F31/F33):** insets применяются к `DecorView` (ActionBar не заезжает под
+    status bar/вырез); карточки ролей читаются TalkBack с заголовком и пояснением; убраны стрелки
+    `↑↓` и англицизмы из диагностики, дубль hint поля вставки, дубль `monitoring_status_initial`;
+    onboarding сообщает «без аккаунта и облака, звук не записывается»; прогресс обновления
+    озвучивается на вехах 25/50/75/100 %; строки `MonitoringForegroundService` и
+    `AndroidForegroundSessionHost` вынесены в `strings.xml` через `AndroidStringResources` с
+    guard-тестом (`ForegroundStringKeys`).
+  - **Тестируемость и инженерия (F05/F13/F15):** `DecodeThrottle` вынесен в Application;
+    координатор разбит на partial-части и `MediaSessionWatchdog`/`MediaSessionTelemetryState`;
+    guard-тесты ресурсов/манифеста/исходников; порог покрытия 60 % по строкам в CI
+    (ReportGenerator TextSummary); без Android-раннеров (D12).
+  - **Несколько доверенных устройств (D5/F41):** `TrustedPeerSelector` возвращает typed ошибку
+    `media.multiple_trusted_peers` вместо молчаливого выбора последнего peer; строка-подсказка в
+    `strings.xml`.
+  - **Конфигурируемый audio source захвата (F09):** `AudioCaptureProfile { VoiceCommunication,
+    Microphone }` в `AudioCaptureOptions`; профиль по умолчанию не изменён до device-замеров.
+- **Семейный продукт (2026-12-16)**: доведение радионяни для семьи перед Store-этапом.
+  - Monitoring (Parent): кнопка «Понял» на экране для активной неподтверждённой тревоги
+    (команда идёт через `IForegroundSessionHost` в сервис и работает без шторки уведомлений);
+    диалог подтверждения «Остановить»; assertive live-region для тревоги; статус фактической
+    оптимизации батареи (`PowerManager.IsIgnoringBatteryOptimizations`) с перепроверкой в OnResume;
+    опция «Не гасить экран» (KeepScreenOn) с сохранением в `SharedPreferences`.
+  - Pairing: пошаговые подсказки по `PairingFlowState` и индикатор «Шаг N из 3»; live-region
+    статуса/ошибки; корректный hint поля вставки QR (маскирование сохранено); scrim подсказки камеры.
+  - Diagnostics/Updates: человекочитаемая ошибка в UI вместо сырого кода (код остаётся в копируемом
+    отчёте); русские подписи вместо `Foreground/Media/reconnect/uptime/Peer`; live-region статусов
+    и ошибок; числовой процент загрузки обновления.
+  - UI/темы: явная обработка WindowInsets (systemBars/displayCutout/IME) на API 30+ и
+    forced edge-to-edge Android 15+; `windowLightNavigationBar` для светлой/тёмной темы API 27+;
+    `roundIcon` в манифесте.
+  - Надёжность: NSD Stop/Dispose — bounded-ожидание и корректный отказ от параллельного
+    освобождения ресурсов, переиспользуемый executor resolve на API 34+; QR-сканер декодирует
+    не чаще ~10 Гц; при `AudioRecord.Read==0` пауза и bounded typed fault; адаптивный backoff
+    `AudioTrack` при `written==0`; откат частичной регистрации NetworkCallback; guard `_disposed`
+    в foreground host; cleanup observer для `MonitoringMediaSession`; удаление скачанного APK
+    обновления на всех путях ошибки/отмены; строки `MediaSessionFactory`/`UpdateViewModel` в
+    `strings.xml`; русские строки media-ошибок в ресурсах.
+  - Ревью-доработки (2026-12-16): ack тревоги через привязанный сервис (`EnsureBoundAsync` +
+    binder) вместо `StartService`, binder-ack не вызывает `StopSelf` на привязанном сервисе без
+    foreground-сессии; локальный ack-снимок в `MonitoringScreenModel` с guard от перезаписи
+    нового/терминального снимка; освобождение `NsdServiceInfo`, включая остатки очереди при
+    остановке; `LastError` сохраняется после Stopped; флаги Connectivity под `_gate`;
+    `EdgeToEdgeInsets` отключает системный `AdjustResize` на API 30+ (один IME-отступ);
+    Stop-диалог без необработанных `async void`; нейтральный статус батареи при пустом
+    `PackageName`; обязательный `installNotCompletedMessage`; освобождение частично созданных
+    ресурсов в `MediaSessionFactory`.
+- **Point-and-safety Phase 0**: понятный первый запуск, человеческие сообщения об ошибках,
+  экспорт диагностики для поддержки и энергосбережение.
+  - Карточка онбординга на главном экране: объяснение сценария «два телефона / одна Wi‑Fi»,
+    ролей Child/Parent и что делать при первом запуске.
+  - `UserErrorFormatter`: технические коды ошибок скрыты из основного UI и остаются только
+    в диагностике; строки-сообщения очищены от кодов.
+  - Удалён тупик «продолжить без сопряжения»; отмена сопряжения работает корректно.
+  - Карточка энергосбережения с fallback-текстом и кнопка перехода в системные настройки
+    при `permission denied`.
+  - Экспорт диагностики (`DiagnosticsReportBuilder`, кнопка «Скопировать диагностику»):
+    роль, состояние foreground-сессии, Media, последняя безопасная ошибка, Health, телеметрия,
+    доверенные устройства и версия приложения — без аудио, секретов и PII.
+  - Тревога Parent: ongoing high-importance уведомление, действие «Понял» (Acknowledge),
+    повторяющийся alarm-Ringtone (API 28+ looping, API 24–27 повтор через Handler) и
+    live region для TalkBack.
+  - Кнопка «Открыть настройки» при отказе в разрешении, включая `AudioErrorCodes.CapturePermissionDenied`.
+- **Gold-standard Phase 1 (тема, редизайн и индикатор звука)**: платформенная тема `Theme.BabyMonitor`
+  со светлой и тёмной палитрой (`values/`, `values-night/`), токены, стили кнопок
+  Primary/Secondary/Text с disabled-состояниями, карточки, поля ввода и drawable индикатора
+  уровня без `Xamarin.Google.Android.Material`.
+  - Редизайн пяти экранов: кликабельные карточки ролей Child/Parent с акцентными контейнерами,
+    карточки Pairing/Diagnostics/Updates, моноширинный код подтверждения, стилизованные кнопки
+    и поле ввода, ActionBar up на внутренних экранах и удаление нижних кнопок «Назад»
+    у Monitoring/Diagnostics/Updates.
+  - Русские подписи состояний media на Monitoring и Diagnostics вместо сырых имён enum.
+  - Живой индикатор уровня звука ребёнка на экране Monitoring для Parent: сглаженный
+    `AudioLevelDetector.LevelPercent` (0..100, шкала −60..0 dBFS, быстрая атака/медленный спад),
+    `MediaSessionSnapshot.AudioLevelPercent`; для Child секция скрыта. Attention-пороги не менялись.
+- **Gold-standard Phase 3 (подготовка к публикации в сторе)**: юридические документы,
+  store-досье и AAB-сборка в release workflow без публикации и без секретов.
+  - Политика конфиденциальности и условия/дисклеймер (`docs/legal/privacy-policy-ru.md`,
+    `docs/legal/terms-and-disclaimer-ru.md`), store-досье (`docs/store/`): листинг, Data Safety,
+    чек-лист ассетов; runbook подготовки к стору (`docs/operations/store-release-runbook.md`)
+    и exit report 008 (`docs/operations/008-exit-report.md`) — черновики с owner-gated пунктами.
+  - `release.yml`: dry-run AAB (`workflow_dispatch`, artifact `release-dry-run-aab`) и
+    signed store AAB (Environment `release`, `jarsigner -verify`, `unzip` manifest,
+    `app-release.aab.sha256`, artifact `store-aab`); AAB не добавляется в GitHub Release,
+    APK/update-manifest не изменены.
+  - Guard-тесты `StoreReadinessTests` (6) на обязательные документы, маркеры privacy/Data Safety,
+    ссылки README и честный owner-gated статус 008; 008 tasks/spec закрыты только по факту,
+    T010/T011 и AC-006/AC-009 остаются открытыми.
+  - README, `docs/operations/release-runbook.md` и `THIRD-PARTY-NOTICES.md` (сверка версий,
+    пометка SIPSorcery Additional Use Restriction) актуализированы.
+
+### Changed
+
+- **Gold-standard Phase 2 (инженерный стандарт мобильного проекта)**: правила кода
+  закреплены в `MOBILE.md`; `AGENTS.md` ссылается на него, `backend.md` помечен как
+  неприменимый шаблон микросервиса.
+  - Включены `EnableNETAnalyzers` и `EnforceCodeStyleInBuild`; в CI и release добавлен
+    gate `dotnet format BabyMonitor.slnx --verify-no-changes --no-restore`.
+  - `MonitoringActivity` логирует ошибки инициализации/команд без PII; `InitializeAsync`
+    в Pairing/Diagnostics переведён с `async void` на `async Task`; в MainActivity убран
+    лишний `Task.Run`; удалены мёртвые строки уведомлений; `QuietThresholdDb` позже возвращён
+    для гистерезиса (см. Fixed 2026-12-16).
+  - Тесты переведены с reflection на публичные API; добавлены `AudioLevelOptionsTests`,
+    проверки `DiagnosticsReportBuilder`/`UserErrorFormatter`, регрессии `AudioLevelPercent`,
+    manifest guards и `MobileArchitectureGuardsTests` (включая запрет `async void` в
+    библиотечных проектах и полноту таблицы состояний).
+
+### Changed
+
+- **«Семейный продукт — золотой стандарт» (2026-12-17):** `AndroidAudioPlaybackSession` использует
+  чистый `PlaybackFocusState` (F01: внешний `Loss` не снимается при окончании attention; вывод не
+  возобновляется до `Gain`/окончания звонка); запись `AudioTrack` вынесена из-под общего
+  `_trackGate` в отдельный `_writeGate` (F17); Diagnostic-строки и строки сервиса — в `strings.xml`;
+  Camera QR не декодирует чаще `DecodeThrottle` (10 Гц); обновлены `DECISIONS.md` (D1–D14),
+  `docs/product/roadmap.md`, `docs/product/vision.md`, `device-test-checklist-v0.3.0.md` (§F–§I) и
+  внешний файл аудита (статусы F01–F43). Device-пункты не заявлены PASS.
+
+### Fixed
+
+- **Исправления по золотому стандарту 2026-12-17**: терминальный отказ попытки не маскируется
+  отменой/ошибкой `DisposeAsync` (F04: отменяется только receive-подписка, не `mediaCts`);
+  битый/слишком длинный Opus-кадр не превращается в `SessionLost` (F16); `SetAttention(false)` не
+  снимает внешнюю фокусную паузу (F01); backoff аудиовосстановления не churn'ит устройства во время
+  звонка (F02); `TrustedPeerSelector` не выбирает молча второй peer (F41).
+- **Исправления по ревью 2026-12-16 (call/ducking/gold-standard)**:
+  - MonitoringMediaCoordinator: один переиспользуемый retry-таймер playback (восстановление
+    работает при непрерывном потоке кадров 20 мс), терминальный Failed для не-recoverable
+    ошибок StartAsync, ReadAsync (capture) и WriteAsync (playback) в циклах восстановления,
+    очистка pendingReleases, наблюдатель ошибок best-effort очистки (cleanupFailureObserver),
+    throttled-публикация AudioLevelPercent (~10 Гц) без 1-секундной задержки.
+  - AudioLevelOptions/AudioLevelDetector: восстановлен QuietThresholdDb (−38 dBFS) и
+    гистерезис; пороги отвергают NaN/±Infinity; LevelPercent сохранён.
+  - AndroidAudioPlaybackSession: SetAttention — идемпотентное желаемое состояние с
+    повторным запросом focus (rate-limit 1 с), LossTransientCanDuck приглушает собственный
+    вывод вместо полной паузы, SetWillPauseWhenDucked(false), сброс _focusLost при
+    освобождении focus/звонке, focus-callback без блокировки на _trackGate, duck-громкость
+    и возобновление в writer loop, запись через WriteMode.NonBlocking короткими вызовами
+    под _trackGate без удержания lock на время ожидания устройства.
+  - MonitoringForegroundService: идемпотентное подтверждение тревоги после перезапуска
+    сервиса (снимает stale standalone alarm и вызывает StopSelf(startId)), атомарная защита
+    старта media-сеанса, владение CTS в задаче старта, проверка поколения перед публикацией
+    результата старта, освобождение созданного сеанса при отмене/ошибке старта и ожидание
+    предыдущей _mediaLifetime перед новым стартом, публикация/уведомления/Ringtone на
+    main Looper, защита подписчиков SnapshotChanged, ParentAlarmAcknowledged в снимке/UI
+    и постоянном уведомлении, VIBRATE в манифесте и guard-тесте.
+  - MonitoringActivity: OperationCanceledException не вылетает из async-команд при
+    OnDestroy; DiagnosticsReportBuilder выводит роль по-русски; спека/отчёт ревью
+    docs/superpowers/specs/2026-12-16-review-fixes-design.md.
+- **Гонка старт/стоп звука тревоги**: `StartParentAlarmSound`/`StopParentAlarmSound`
+  используют generation token и атомарный захват под `_sync` — два одновременных вызова
+  не создают два Ringtone/Handler, а остановка не оставляет запущенный звук.
+- **Запоздалый «Понял» не глушит новую тревогу**: `AcknowledgeParentAlarm` при `Cancel`
+  останавливает звук и снимает alarm-уведомление, при `None` в живом foreground-сервисе
+  ничего не трогает, а на не-foreground сервисе идемпотентно снимает stale alarm-уведомление,
+  останавливает звук и вызывает `StopSelf(startId)`.
+- **Копирование пустой диагностики**: `DiagnosticsActivity` проверяет отчёт на
+  `IsNullOrWhiteSpace` и показывает `diagnostics_copy_unavailable`; кнопка копирования
+  отключена во время загрузки и до первого снимка.
+- **Уникальные подписи**: `diagnostics_copy_label` больше не дублирует `diagnostics_copy`
+  (метка буфера — «Диагностика радионяни»).
+
+### Verification
+
+- **«Семейный продукт — золотой стандарт» (2026-12-17):** build Release — 0 warnings/0 errors;
+  `dotnet test --no-build -c Release` — Domain 48, Architecture 142, Infrastructure 244,
+  Application 584, всего **1018/1018**; `dotnet format --verify-no-changes --no-restore` на
+  временной копии без `global.json` — exit 0 (после исправления 9 FINALNEWLINE и порядка using в
+  `QrCameraScanner.cs`); `git diff --check` — чисто;
+  `dotnet list package --vulnerable --include-transitive` — уязвимых пакетов нет (exit 0).
+  Device-прогон новых функций (звонки/ducking/ИИ/DND/ночной режим/Back/Child/TalkBack/OnnxRuntime
+  в APK, 100 циклов/8h soak/battery) **не выполнялся** и не заявляется PASS: пункты §F–§I чеклиста
+  ожидают владельца (Task 24).
+- Build Release: 0 warnings, 0 errors. Тесты (прогон после «Семейного продукта» и ревью-доработок):
+  Domain 48, Architecture 119, Application 437, Infrastructure 232 — всего **836/836**;
+  `dotnet format --verify-no-changes --no-restore` на временной копии без `global.json` —
+  exit 0; `dotnet list package --vulnerable --include-transitive` — уязвимых пакетов нет.
+- Device-проверки Phase 1/2/3 и новых семейных функций (не заявлены как выполненные):
+  светлая/тёмная тема и контраст, Android 15/16 edge-to-edge и WindowInsets, TalkBack/live-region,
+  индикатор уровня звука на реальном плаче/шуме, OEM-шрифты, кнопка «Понял» на экране, диалог
+  Stop, KeepScreenOn, статус батареи, шаги сопряжения, прогресс обновления, roundIcon;
+  локальный `dotnet format` требует SDK 10.0.400 из `global.json`, штатный gate — в CI.
+  Android/AAB publish, YAML/release workflow, GitHub Actions, реальные скриншоты/устройства,
+  стор-ревью и юридическая проверка privacy/terms — на другой машине/владельцем.
+  Store-этап (раздел 3 аудита: флейвор без auto-update, legal/URL/контакты, ассеты, Play-декларации,
+  closed testing, 16 KB/bundletool) отложен по решению владельца.
+
 _Следующая версия._
 
 ## [0.6.0] - 2026-12-14

@@ -31,4 +31,17 @@ public interface IAudioCodec
     /// <returns>Количество записанных PCM-байт.</returns>
     /// <exception cref="ArgumentException">Неверный размер буфера.</exception>
     int Decode(ReadOnlySpan<byte> encoded, Span<byte> pcmDestination);
+
+    /// <summary>
+    /// Декодирует один Opus-кадр с явным выбором FEC: при <paramref name="decodeFec"/> = true
+    /// восстанавливает потерю предыдущего кадра из встроенного in-band FEC текущего.
+    /// Реализации могут не поддерживать FEC — тогда выполняется обычный декод.
+    /// </summary>
+    /// <param name="encoded">Opus-кадр.</param>
+    /// <param name="pcmDestination">Буфер назначения не меньше <see cref="AudioFormat.Frame20MsBytes"/>.</param>
+    /// <param name="decodeFec">Использовать ли in-band FEC для восстановления предыдущего кадра.</param>
+    /// <returns>Количество записанных PCM-байт.</returns>
+    /// <exception cref="ArgumentException">Неверный размер буфера или кадр повреждён.</exception>
+    int Decode(ReadOnlySpan<byte> encoded, Span<byte> pcmDestination, bool decodeFec) =>
+        Decode(encoded, pcmDestination);
 }

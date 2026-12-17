@@ -11,12 +11,20 @@ namespace BabyMonitor.Application.Media;
 public interface IMonitoringMediaSessionFactory
 {
     /// <summary>
-    /// Создаёт media-сеанс для роли. Если для роли нет доверенного peer — typed
-    /// <see cref="MediaSessionErrorCodes.NoTrustedPeer"/>.
+    /// Создаёт media-сеанс для роли. Ожидаемые исходы выбора доверенного peer:
+    /// для роли нет подходящего устройства (0) — typed
+    /// <see cref="MediaSessionErrorCodes.NoTrustedPeer"/>; для роли сопряжено несколько устройств
+    /// (&gt;1) — typed <see cref="MediaSessionErrorCodes.MultipleTrustedPeers"/> (F41: пользователь
+    /// должен оставить одно устройство в разделе «Сопряжение»); ровно одно — сеанс для него.
     /// </summary>
     /// <param name="role">Роль локального устройства: Child или Parent.</param>
     /// <param name="cancellationToken">Отмена создания (trusted store/identity).</param>
-    /// <returns>Сеанс либо типизированная ошибка.</returns>
+    /// <returns>
+    /// Сеанс либо типизированная ошибка: <see cref="MediaSessionErrorCodes.InvalidState"/> для
+    /// недопустимой роли, <see cref="MediaSessionErrorCodes.TrustedStoreFailed"/> при ошибке
+    /// чтения trusted store, <see cref="MediaSessionErrorCodes.NoTrustedPeer"/>,
+    /// <see cref="MediaSessionErrorCodes.MultipleTrustedPeers"/>.
+    /// </returns>
     /// <exception cref="OperationCanceledException">Создание отменено.</exception>
     Task<Result<MonitoringMediaSession>> CreateAsync(DeviceRole role, CancellationToken cancellationToken);
 }

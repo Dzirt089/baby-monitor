@@ -12,8 +12,23 @@ namespace BabyMonitor.Infrastructure.Audio;
 /// </summary>
 public sealed record OpusCodecOptions
 {
-    /// <summary>Профиль по умолчанию для audio-only MVP.</summary>
+    /// <summary>
+    /// Профиль по умолчанию для audio-only MVP: 32 kbps, complexity 5, in-band FEC и оценка потерь 10%.
+    /// </summary>
     public static OpusCodecOptions Default { get; } = new();
+
+    /// <summary>
+    /// Строгий профиль для стабильной сети с ограниченной полосой: 16 kbps, complexity 3,
+    /// in-band FEC и оценка потерь 15%. Выбор активного пресета остаётся <see cref="Default"/>
+    /// до device-замеров; решение о переходе фиксируется в DECISIONS.md по результатам Task 24.
+    /// </summary>
+    public static OpusCodecOptions Constrained { get; } = new()
+    {
+        Bitrate = 16_000,
+        Complexity = 3,
+        UseInbandFec = true,
+        PacketLossPercent = 15,
+    };
 
     /// <summary>Целевой битрейт Opus, бит/с (6000..510000).</summary>
     public int Bitrate { get; init; } = 32_000;
@@ -111,12 +126,23 @@ public sealed class ConcentusAudioCodec : IAudioCodec, IDisposable
     }
 
     /// <inheritdoc />
-    public int Decode(ReadOnlySpan<byte> encoded, Span<byte> pcmDestination)
+    public int Decode(ReadOnlySpan<byte> encoded, Span<byte> pcmDestination) =>
+        Decode(encoded, pcmDestination, decodeFec: false);
+
+    /// <inheritdoc />
+    public int Decode(ReadOnlySpan<byte> encoded, Span<byte> pcmDestination, bool decodeFec)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (encoded.IsEmpty)
         {
             throw new ArgumentException("Opus-кадр не может быть пустым.", nameof(encoded));
+        }
+
+        if (encoded.Length > MaxEncodedBytesValue)
+        {
+            throw new ArgumentException(
+                "Opus-кадр длиннее максимального размера (1275 байт).",
+                nameof(encoded));
         }
 
         if (pcmDestination.Length < FrameBytes)
@@ -130,7 +156,7 @@ public sealed class ConcentusAudioCodec : IAudioCodec, IDisposable
         int decodedSamples;
         try
         {
-            decodedSamples = _decoder.Decode(encoded, samples, FrameSamples);
+            decodedSamples = _decoder.Decode(encoded, samples, FrameSamples, decodeFec);
         }
         catch (OpusException exception)
         {

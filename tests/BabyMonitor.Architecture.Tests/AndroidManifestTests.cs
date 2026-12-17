@@ -24,6 +24,9 @@ public sealed class AndroidManifestTests
         "android.permission.RECORD_AUDIO",
         "android.permission.CAMERA",
         "android.permission.REQUEST_INSTALL_PACKAGES",
+        "android.permission.VIBRATE",
+        "android.permission.ACCESS_NOTIFICATION_POLICY",
+        "android.permission.USE_FULL_SCREEN_INTENT",
     ];
 
     private static readonly string[] ForbiddenPermissions =
@@ -160,6 +163,16 @@ public sealed class AndroidManifestTests
     }
 
     [Fact]
+    public void Manifest_объявляет_icon_и_roundIcon()
+    {
+        var manifest = LoadManifest();
+        var application = manifest.Root?.Elements().SingleOrDefault(element => element.Name.LocalName == "application");
+        Assert.NotNull(application);
+        Assert.Equal("@mipmap/appicon", (string?)application!.Attribute(AndroidNamespace + "icon"));
+        Assert.Equal("@mipmap/appicon", (string?)application.Attribute(AndroidNamespace + "roundIcon"));
+    }
+
+    [Fact]
     public void Manifest_запрещает_backup_пользовательских_данных()
     {
         var manifest = LoadManifest();
@@ -167,6 +180,102 @@ public sealed class AndroidManifestTests
 
         Assert.NotNull(application);
         Assert.Equal("false", (string?)application!.Attribute(AndroidNamespace + "allowBackup"));
+    }
+
+    [Fact]
+    public void Merged_manifest_внутренние_activity_service_receiver_exported_false()
+    {
+        var merged = LoadMergedManifest();
+        var violations = new List<string>();
+
+        foreach (var element in merged.Descendants().Where(element => element.Name.LocalName is "activity" or "service" or "receiver"))
+        {
+            var name = (string?)element.Attribute(AndroidNamespace + "name") ?? "<без name>";
+            if (name.EndsWith("MainActivity", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var exported = (string?)element.Attribute(AndroidNamespace + "exported");
+            if (!string.Equals(exported, "false", StringComparison.Ordinal))
+            {
+                violations.Add($"{element.Name.LocalName} {name}: exported={exported ?? "<нет>"}");
+            }
+        }
+
+        Assert.True(
+            violations.Count == 0,
+            "Внутренние activity/service/receiver должны иметь exported=false: " +
+            ArchitectureTestSupport.FormatList(violations));
+    }
+
+    [Fact]
+    public void Merged_manifest_MainActivity_exported_true_и_launcher_intent_filter()
+    {
+        var merged = LoadMergedManifest();
+        var mainActivity = merged.Descendants()
+            .SingleOrDefault(element => element.Name.LocalName == "activity"
+                && ((string?)element.Attribute(AndroidNamespace + "name"))?.EndsWith("MainActivity", StringComparison.Ordinal) == true);
+
+        Assert.NotNull(mainActivity);
+        Assert.Equal("true", (string?)mainActivity!.Attribute(AndroidNamespace + "exported"));
+        var intentFilter = mainActivity.Elements().SingleOrDefault(element => element.Name.LocalName == "intent-filter");
+        Assert.NotNull(intentFilter);
+        Assert.Contains(
+            intentFilter!.Elements(),
+            element => element.Name.LocalName == "action"
+                && string.Equals((string?)element.Attribute(AndroidNamespace + "name"), "android.intent.action.MAIN", StringComparison.Ordinal));
+        Assert.Contains(
+            intentFilter.Elements(),
+            element => element.Name.LocalName == "category"
+                && string.Equals((string?)element.Attribute(AndroidNamespace + "name"), "android.intent.category.LAUNCHER", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Merged_manifest_usesCleartextTraffic_не_включён()
+    {
+        var merged = LoadMergedManifest();
+        var application = merged.Root?.Elements().SingleOrDefault(element => element.Name.LocalName == "application");
+
+        Assert.NotNull(application);
+        // Атрибут отсутствует — допустимо; присутствует — обязан быть не true.
+        Assert.NotEqual("true", (string?)application!.Attribute(AndroidNamespace + "usesCleartextTraffic"));
+    }
+
+    [Fact]
+    public void Merged_manifest_targetSdkVersion_присутствует_и_согласован()
+    {
+        var merged = LoadMergedManifest();
+        var usesSdk = merged.Root?.Elements().SingleOrDefault(element => element.Name.LocalName == "uses-sdk");
+
+        Assert.NotNull(usesSdk);
+        var targetSdkText = (string?)usesSdk!.Attribute(AndroidNamespace + "targetSdkVersion");
+        Assert.False(string.IsNullOrWhiteSpace(targetSdkText), "Merged manifest не содержит targetSdkVersion.");
+        Assert.True(int.TryParse(targetSdkText, out var targetSdk), $"targetSdkVersion не число: '{targetSdkText}'.");
+
+        // .NET for Android ([TargetFramework] net10.0-android) выставляет targetSdk 36.
+        Assert.True(targetSdk >= 36, $"Ожидался targetSdkVersion >= 36, фактически {targetSdk}.");
+
+        var minSdkText = (string?)usesSdk.Attribute(AndroidNamespace + "minSdkVersion");
+        Assert.Equal("24", minSdkText);
+    }
+
+    private static XDocument LoadMergedManifest()
+    {
+        var candidates = new[]
+        {
+            "src/BabyMonitor.App/obj/Debug/net10.0-android/AndroidManifest.xml",
+            "src/BabyMonitor.App/obj/Release/net10.0-android/AndroidManifest.xml",
+        }
+        .Select(relative => ArchitectureTestSupport.GetPathFromRoot(relative))
+        .Where(File.Exists)
+        .ToArray();
+        Assert.True(candidates.Length > 0, "Merged AndroidManifest.xml не найден: architecture test требует предварительного build.");
+
+        // Предпочитаем Release, если он есть; иначе Debug.
+        var preferred = candidates.FirstOrDefault(path => path.Contains($"{Path.DirectorySeparatorChar}Release{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
+            ?? candidates[0];
+        return XDocument.Load(preferred);
     }
 
     private static XDocument LoadManifest() =>

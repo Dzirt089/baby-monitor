@@ -73,6 +73,32 @@ internal sealed class FakeForegroundSessionHost : IForegroundSessionHost
             : Task.FromResult(Result<ForegroundSessionSnapshot>.Success(_current));
     }
 
+    public Task<Result> AcknowledgeParentAlarmAsync(CancellationToken cancellationToken)
+    {
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.FromCanceled<Result>(cancellationToken);
+        }
+
+        if (_current is null || _current.State is not MonitoringForegroundState.Running)
+        {
+            return Task.FromResult(Result.Failure(
+                new Error(ForegroundSessionErrorCodes.ServiceUnavailable, "Foreground service недоступен.")));
+        }
+
+        if (_current.Role is not DeviceRole.Parent)
+        {
+            return Task.FromResult(Result.Failure(
+                new Error(ForegroundSessionErrorCodes.InvalidRole, "Тревога Parent подтверждается только для Parent.")));
+        }
+
+        Publish(new ForegroundSessionSnapshot(
+            _current.Role,
+            _current.State,
+            parentAlarmAcknowledged: true));
+        return Task.FromResult(Result.Success());
+    }
+
     /// <summary>Перевести сессию в Failed (для error-path contract tests).</summary>
     public void Fail(Error error)
     {

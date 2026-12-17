@@ -4,6 +4,7 @@ using BabyMonitor.Application.Abstractions.Audio;
 using BabyMonitor.Application.Abstractions.Connectivity;
 using BabyMonitor.Application.Abstractions.Discovery;
 using BabyMonitor.Application.Abstractions.Realtime;
+using BabyMonitor.Application.Media;
 using BabyMonitor.Application.Results;
 using BabyMonitor.Domain.Devices;
 
@@ -468,14 +469,14 @@ internal sealed class FakeRealtimeTransportSession : IRealtimeTransportSession
         return ValueTask.CompletedTask;
     }
 
-    public void PushEncodedFrame(byte[] encoded)
+    public void PushEncodedFrame(byte[] encoded, int lostFramesBefore = 0)
     {
         if (encoded.Length == 0)
         {
             throw new ArgumentException("Opus-кадр не может быть пустым.", nameof(encoded));
         }
 
-        _received.Writer.TryWrite(new ReceivedAudioFrame(encoded));
+        _received.Writer.TryWrite(new ReceivedAudioFrame(encoded, lostFramesBefore));
     }
 
     public void Fail(Error error)
@@ -710,6 +711,9 @@ internal sealed class FakeAudioCaptureSession : IAudioCaptureSession
 
     public int DisposeCalls { get; private set; }
 
+    /// <summary>Исключение, возникающее при StopAsync (проверка наблюдателя очистки).</summary>
+    public Exception? StopException { get; set; }
+
     public void PushPcm(params byte[][] frames)
     {
         foreach (var frame in frames)
@@ -751,6 +755,11 @@ internal sealed class FakeAudioCaptureSession : IAudioCaptureSession
     {
         StopCalls++;
         _frames.Writer.TryComplete();
+        if (StopException is { } failure)
+        {
+            throw failure;
+        }
+
         return Task.CompletedTask;
     }
 
@@ -880,6 +889,7 @@ internal sealed class FakeAudioCodec : IAudioCodec, IDisposable
     private readonly object _sync = new();
     private readonly List<int> _encodedPcmLengths = new();
     private readonly List<int> _decodedFrameLengths = new();
+    private readonly List<bool> _decodeFecFlags = new();
 
     public AudioFormat Format => AudioFormat.Default;
 
@@ -890,6 +900,9 @@ internal sealed class FakeAudioCodec : IAudioCodec, IDisposable
     public byte[] EncodedPayload { get; set; } = [0xAA, 0xBB];
 
     public byte[] DecodedPayloadFill { get; set; } = [0x55];
+
+    /// <summary>Очередь исключений Decode: непустая — следующий вызов Decode бросает его.</summary>
+    public Queue<Exception> DecodeFailures { get; } = new();
 
     public IReadOnlyList<int> GetEncodedPcmLengths()
     {
@@ -904,6 +917,15 @@ internal sealed class FakeAudioCodec : IAudioCodec, IDisposable
         lock (_sync)
         {
             return _decodedFrameLengths.ToArray();
+        }
+    }
+
+    /// <summary>Флаги decodeFec в порядке вызовов Decode (false — обычный декод, true — FEC).</summary>
+    public IReadOnlyList<bool> GetDecodeFecFlags()
+    {
+        lock (_sync)
+        {
+            return _decodeFecFlags.ToArray();
         }
     }
 
@@ -925,17 +947,102 @@ internal sealed class FakeAudioCodec : IAudioCodec, IDisposable
 
     public void Dispose() => DisposeCalls++;
 
-    public int Decode(ReadOnlySpan<byte> encoded, Span<byte> pcmDestination)
+    public int Decode(ReadOnlySpan<byte> encoded, Span<byte> pcmDestination) =>
+        Decode(encoded, pcmDestination, decodeFec: false);
+
+    public int Decode(ReadOnlySpan<byte> encoded, Span<byte> pcmDestination, bool decodeFec)
     {
+        Exception? failure;
         lock (_sync)
         {
             _decodedFrameLengths.Add(encoded.Length);
+            _decodeFecFlags.Add(decodeFec);
+            failure = DecodeFailures.Count > 0 ? DecodeFailures.Dequeue() : null;
+        }
+
+        if (failure is not null)
+        {
+            throw failure;
         }
 
         var length = Math.Min(Format.Frame20MsBytes, pcmDestination.Length);
         pcmDestination[..length].Fill(DecodedPayloadFill[0]);
         return length;
     }
+}
+
+/// <summary>
+/// Fake IAudioDetectionSettings: тест заменяет ссылку Current (новая immutable запись), а
+/// координатор применяет настройки детектору на лету по сравнению ссылок.
+/// </summary>
+internal sealed class FakeAudioDetectionSettings : IAudioDetectionSettings
+{
+    public AudioLevelOptions Current { get; set; } = new();
+}
+
+/// <summary>
+/// Fake ICryClassifier: отдаёт заранее заданную вероятность или очередь типизированных
+/// результатов и считает вызовы/длины окна.
+/// </summary>
+internal sealed class FakeCryClassifier : ICryClassifier
+{
+    private readonly object _sync = new();
+    private readonly Queue<Result<float>> _results = new();
+    private readonly List<int> _sampleLengths = new();
+    private float _probability = 0.9f;
+
+    public bool IsAvailable { get; set; } = true;
+
+    /// <summary>Все вызовы возвращают типизированную ошибку инференса.</summary>
+    public bool AlwaysFail { get; set; }
+
+    public int CallCount { get; private set; }
+
+    public int DisposeCalls { get; private set; }
+
+    public IReadOnlyList<int> SampleLengths
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _sampleLengths.ToArray();
+            }
+        }
+    }
+
+    public void SetProbability(float probability) => _probability = probability;
+
+    public void Enqueue(Result<float> result)
+    {
+        lock (_sync)
+        {
+            _results.Enqueue(result);
+        }
+    }
+
+    public Result<float> ClassifyCry(ReadOnlySpan<float> samples16k)
+    {
+        lock (_sync)
+        {
+            CallCount++;
+            _sampleLengths.Add(samples16k.Length);
+            if (AlwaysFail)
+            {
+                return Result<float>.Failure(new Error("audio.cry.inference_failed", "Ошибка инференса."));
+            }
+
+            return _results.Count > 0 ? _results.Dequeue() : Result<float>.Success(_probability);
+        }
+    }
+
+    public void Dispose() => DisposeCalls++;
+}
+
+/// <summary>Fake ICryDetectionSettings: тумблер «Распознавать плач (ИИ)».</summary>
+internal sealed class FakeCryDetectionSettings : ICryDetectionSettings
+{
+    public bool CryAiEnabled { get; set; } = true;
 }
 
 /// <summary>Fake IConnectivityMonitor: тест поднимает NetworkChanged вручную.</summary>

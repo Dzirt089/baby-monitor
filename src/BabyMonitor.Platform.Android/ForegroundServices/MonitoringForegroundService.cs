@@ -8,8 +8,11 @@ using Android.OS;
 using Android.Util;
 using BabyMonitor.Application.Abstractions.Monitoring;
 using BabyMonitor.Application.Media;
+using BabyMonitor.Application.Monitoring;
 using BabyMonitor.Application.Results;
 using BabyMonitor.Domain.Devices;
+using BabyMonitor.Platform.Android.Notifications;
+using BabyMonitor.Platform.Android.Resources;
 using OperationCanceledException = System.OperationCanceledException;
 
 namespace BabyMonitor.Platform.Android.ForegroundServices;
@@ -33,6 +36,9 @@ public sealed class MonitoringForegroundService : Service
     /// <summary>Действие остановки foreground-сессии (из уведомления или host).</summary>
     public const string ActionStop = "BabyMonitor.ForegroundServices.action.STOP";
 
+    /// <summary>Действие подтверждения тревоги Parent («Понял») из alarm-уведомления.</summary>
+    public const string ActionAlarmAcknowledge = "BabyMonitor.ForegroundServices.action.ALARM_ACKNOWLEDGE";
+
     /// <summary>Дополнительный параметр роли при запуске.</summary>
     public const string ExtraRole = "BabyMonitor.ForegroundServices.extra.ROLE";
 
@@ -41,40 +47,62 @@ public sealed class MonitoringForegroundService : Service
     private const int StopRequestCode = 1002;
     private const int OpenRequestCode = 1003;
     private const string ChannelId = "babymonitor_monitoring";
-    private const string ChannelName = "Мониторинг";
-    private const string ChannelDescription = "Постоянное уведомление о работе радионяни";
-    private const string TitleChild = "Радионяня: ребёнок";
-    private const string TitleParent = "Радионяня: родитель";
-    private const string TextRunning = "Мониторинг активен";
-    private const string TextConnecting = "Подключение…";
-    private const string TextMediaFlowing = "Звук передаётся";
-    private const string TextDegraded = "Связь ухудшилась…";
-    private const string TextReconnecting = "Переподключение…";
-    private const string TextStopped = "Мониторинг остановлен";
-    private const string ActionStopLabel = "Остановить";
-    private const string MediaFailureMessage = "Media-сеанс завершился ошибкой.";
-    private const string TextParentAlarm = "Связь потеряна!";
-    private const string AlarmChannelId = "babymonitor_parent_alarm";
-    private const string AlarmChannelName = "Тревога связи";
-    private const string AlarmChannelDescription = "Локальная тревога при потере связи с детским устройством";
-    private const string AlarmTitle = "Радионяня: связь потеряна";
-    private const string AlarmText = "Нет связи с детским устройством. Проверьте соединение.";
+    private const string AlarmChannelId = "babymonitor_parent_alarm_v2";
     private const int AlarmNotificationId = 1004;
     private const int AlarmOpenRequestCode = 1005;
+    private const int AlarmAcknowledgeRequestCode = 1006;
+    private const int AlarmRepeatIntervalMs = 5000;
     private const string NoMediaState = "none";
 
     private readonly object _sync = new();
     private readonly LocalBinder _binder;
+    private string _channelName = string.Empty;
+    private string _channelDescription = string.Empty;
+    private string _titleChild = string.Empty;
+    private string _titleParent = string.Empty;
+    private string _textRunning = string.Empty;
+    private string _textConnecting = string.Empty;
+    private string _textMediaFlowing = string.Empty;
+    private string _textDegraded = string.Empty;
+    private string _textReconnecting = string.Empty;
+    private string _textStopped = string.Empty;
+    private string _textParentAlarm = string.Empty;
+    private string _actionStopLabel = string.Empty;
+    private string _mediaFailureMessage = string.Empty;
+    private string _alarmChannelName = string.Empty;
+    private string _alarmChannelDescription = string.Empty;
+    private string _alarmTitle = string.Empty;
+    private string _alarmText = string.Empty;
+    private string _alarmAcknowledgeLabel = string.Empty;
+    private string _errorStartUnavailable = string.Empty;
+    private string _errorMediaAdapterFailure = string.Empty;
+    private Handler? _mainHandler;
+    private int _destroyed;
     private ForegroundSessionSnapshot? _snapshot;
     private MonitoringMediaSession? _mediaSession;
     private CancellationTokenSource? _mediaCts;
     private Task? _mediaLifetime;
+    private bool _mediaStarting;
     private int _mediaGeneration;
-    private bool _parentAlarmActive;
+    private readonly ParentAlarmNotificationPolicy _parentAlarmPolicy = new();
     private bool _keepParentAlarmOnStop;
     private string? _lastNotificationFingerprint;
+    private global::Android.Media.Ringtone? _alarmRingtone;
+    private global::Android.OS.Handler? _alarmRepeatHandler;
+    private Action? _alarmRepeatAction;
+    private bool _alarmSoundStarting;
+    // Поколение запуска звука: Start/Stop под _sync инкрементируют его, чтобы старт,
+    // начатый до Stop, не мог присвоить/запустить Ringtone или запланировать повтор после остановки.
+    private long _alarmSoundGeneration;
+    // F18/D6: доступ к политике уведомлений (DND) для канала тревоги; сам сервис — Context.
+    private AndroidNotificationPolicyAccess? _notificationPolicyAccess;
 
-    /// <summary>Создаёт сервис; Android создаёт его без зависимостей приложения.</summary>
+    /// <summary>
+    /// Создаёт сервис; Android создаёт его без зависимостей приложения. Адаптер DND создаётся
+    /// лениво в <see cref="OnCreate"/>, когда JNI-контекст сервиса уже полностью активен: обращение
+    /// к Context.GetSystemService в конструкторе приводит к NotSupportedException активации
+    /// managed-объекта на части устройств/API.
+    /// </summary>
     public MonitoringForegroundService()
     {
         _binder = new LocalBinder(this);
@@ -102,10 +130,42 @@ public sealed class MonitoringForegroundService : Service
     public override void OnCreate()
     {
         base.OnCreate();
+        _notificationPolicyAccess = new AndroidNotificationPolicyAccess(this);
+        LoadStrings();
+        _mainHandler = new Handler(Looper.MainLooper!);
         if (OperatingSystem.IsAndroidVersionAtLeast(26))
         {
             CreateNotificationChannelApi26();
         }
+    }
+
+    /// <summary>
+    /// Резолвит строки уведомлений и сообщений из <c>strings.xml</c> по именам из
+    /// <see cref="ForegroundStringKeys"/>. Выполняется один раз в <see cref="OnCreate"/>: к этому
+    /// моменту <c>Context</c> сервиса уже привязан и ресурсы доступны.
+    /// </summary>
+    private void LoadStrings()
+    {
+        _channelName = AndroidStringResources.GetRequired(this, ForegroundStringKeys.ChannelName);
+        _channelDescription = AndroidStringResources.GetRequired(this, ForegroundStringKeys.ChannelDescription);
+        _titleChild = AndroidStringResources.GetRequired(this, ForegroundStringKeys.TitleChild);
+        _titleParent = AndroidStringResources.GetRequired(this, ForegroundStringKeys.TitleParent);
+        _textRunning = AndroidStringResources.GetRequired(this, ForegroundStringKeys.TextRunning);
+        _textConnecting = AndroidStringResources.GetRequired(this, ForegroundStringKeys.TextConnecting);
+        _textMediaFlowing = AndroidStringResources.GetRequired(this, ForegroundStringKeys.TextMediaFlowing);
+        _textDegraded = AndroidStringResources.GetRequired(this, ForegroundStringKeys.TextDegraded);
+        _textReconnecting = AndroidStringResources.GetRequired(this, ForegroundStringKeys.TextReconnecting);
+        _textStopped = AndroidStringResources.GetRequired(this, ForegroundStringKeys.TextStopped);
+        _textParentAlarm = AndroidStringResources.GetRequired(this, ForegroundStringKeys.TextParentAlarm);
+        _actionStopLabel = AndroidStringResources.GetRequired(this, ForegroundStringKeys.ActionStopLabel);
+        _mediaFailureMessage = AndroidStringResources.GetRequired(this, ForegroundStringKeys.MediaFailureMessage);
+        _alarmChannelName = AndroidStringResources.GetRequired(this, ForegroundStringKeys.AlarmChannelName);
+        _alarmChannelDescription = AndroidStringResources.GetRequired(this, ForegroundStringKeys.AlarmChannelDescription);
+        _alarmTitle = AndroidStringResources.GetRequired(this, ForegroundStringKeys.AlarmTitle);
+        _alarmText = AndroidStringResources.GetRequired(this, ForegroundStringKeys.AlarmText);
+        _alarmAcknowledgeLabel = AndroidStringResources.GetRequired(this, ForegroundStringKeys.AlarmAcknowledgeLabel);
+        _errorStartUnavailable = AndroidStringResources.GetRequired(this, ForegroundStringKeys.ErrorStartUnavailable);
+        _errorMediaAdapterFailure = AndroidStringResources.GetRequired(this, ForegroundStringKeys.ErrorMediaAdapterFailure);
     }
 
     /// <inheritdoc />
@@ -124,6 +184,9 @@ public sealed class MonitoringForegroundService : Service
             case ActionStop:
                 StopSession();
                 break;
+            case ActionAlarmAcknowledge:
+                AcknowledgeParentAlarm(startId);
+                break;
         }
 
         return StartCommandResult.NotSticky;
@@ -132,6 +195,9 @@ public sealed class MonitoringForegroundService : Service
     /// <inheritdoc />
     public override void OnDestroy()
     {
+        Volatile.Write(ref _destroyed, 1);
+        _mainHandler?.RemoveCallbacksAndMessages(null);
+        _mainHandler = null;
         try
         {
             StopForeground(StopForegroundFlags.Remove);
@@ -143,6 +209,7 @@ public sealed class MonitoringForegroundService : Service
 
         PublishTerminalIfNeeded();
         DismissParentAlarmOnStop();
+        StopParentAlarmSound();
         ResetNotificationFingerprint();
         StopMediaSession();
         base.OnDestroy();
@@ -199,60 +266,76 @@ public sealed class MonitoringForegroundService : Service
             Publish(new ForegroundSessionSnapshot(
                 role,
                 MonitoringForegroundState.Failed,
-                new Error(ForegroundSessionErrorCodes.ServiceUnavailable, "Не удалось запустить foreground service.")));
+                new Error(ForegroundSessionErrorCodes.ServiceUnavailable, _errorStartUnavailable)));
             StopSelf();
         }
     }
 
     private void StartMediaSession(DeviceRole role)
     {
-        lock (_sync)
-        {
-            if (_mediaSession is not null)
-            {
-                // Защита от гонки повторного ActionStart: активный сеанс не осиротеваем.
-                return;
-            }
-        }
-
         if (Application is not IMonitoringMediaSessionFactoryProvider provider)
         {
             PublishMediaFailure(role, new Error(
                 MediaSessionErrorCodes.AdapterFailure,
-                "Media-сеанс недоступен: composition root не инициализирован."));
+                _errorMediaAdapterFailure));
             return;
         }
 
-        var generation = Interlocked.Increment(ref _mediaGeneration);
-        var cts = new CancellationTokenSource();
+        CancellationTokenSource cts;
+        int generation;
+        Task? previous;
         lock (_sync)
         {
+            if (_mediaSession is not null || _mediaStarting)
+            {
+                // Защита от гонки повторного ActionStart, пока идёт CreateAsync: второй старт
+                // не создаёт осиротевший сеанс и не перезаписывает CTS.
+                return;
+            }
+
+            _mediaStarting = true;
+            generation = ++_mediaGeneration;
+            cts = new CancellationTokenSource();
             _mediaCts = cts;
+            previous = _mediaLifetime;
         }
 
-        _mediaLifetime = RunMediaSessionAsync(provider, role, generation, cts.Token);
+        _mediaLifetime = RunMediaSessionAsync(provider, role, generation, cts, previous);
     }
 
     private async Task RunMediaSessionAsync(
         IMonitoringMediaSessionFactoryProvider provider,
         DeviceRole role,
         int generation,
-        CancellationToken cancellationToken)
+        CancellationTokenSource cts,
+        Task? previous)
     {
+        var cancellationToken = cts.Token;
+        MonitoringMediaSession? session = null;
         try
         {
+            // Предыдущая остановка/освобождение должна завершиться раньше нового старта,
+            // чтобы два сеанса не конкурировали за аудиоустройство и transport.
+            await AwaitPreviousLifetimeAsync(previous).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+
             var created = await provider.MediaSessions.CreateAsync(role, cancellationToken).ConfigureAwait(false);
             if (!created.IsSuccess)
             {
-                PublishMediaFailure(role, created.Error!);
+                if (IsCurrentGeneration(generation))
+                {
+                    var error = created.Error!;
+                    PostToMain(() => PublishMediaFailureIfCurrent(role, generation, error));
+                }
+
                 return;
             }
 
-            var session = created.Value;
+            session = created.Value;
             bool stale;
             lock (_sync)
             {
-                stale = generation != _mediaGeneration;
+                stale = generation != _mediaGeneration || cancellationToken.IsCancellationRequested;
                 if (!stale)
                 {
                     _mediaSession = session;
@@ -263,6 +346,7 @@ public sealed class MonitoringForegroundService : Service
             {
                 // Сеанс остановлен/перезапущен, пока шло создание: освобождаем результат.
                 await DisposeMediaSessionAsync(session).ConfigureAwait(false);
+                session = null;
                 return;
             }
 
@@ -270,39 +354,168 @@ public sealed class MonitoringForegroundService : Service
             var started = await session.Coordinator.StartAsync(cancellationToken).ConfigureAwait(false);
             if (!started.IsSuccess)
             {
-                PublishMediaFailure(role, started.Error!);
+                var error = started.Error!;
+                await ReleaseOwnedSessionAsync(session).ConfigureAwait(false);
+                session = null;
+                PostToMain(() => PublishMediaFailureIfCurrent(role, generation, error));
                 return;
             }
 
-            PublishComposed(role, MonitoringForegroundState.Running, error: null, started.Value);
+            PostToMain(() =>
+            {
+                if (IsCurrentGeneration(generation))
+                {
+                    PublishComposed(role, MonitoringForegroundState.Running, error: null, started.Value);
+                }
+            });
         }
         catch (OperationCanceledException)
         {
-            // Штатная остановка сервиса/сеанса.
+            // Штатная остановка сервиса/сеанса: отмена во время старта media-сеанса не ошибка.
+            // Если сеанс уже успел стать текущим (StopMediaSession не забирал его), освобождаем
+            // его здесь, иначе он навсегда заблокирует следующий StartMediaSession.
+            await ReleaseOwnedSessionAsync(session).ConfigureAwait(false);
+            session = null;
+            Log.Info(LogTag, "Media session start cancelled.");
         }
         catch (Exception exception)
         {
+            await ReleaseOwnedSessionAsync(session).ConfigureAwait(false);
+            session = null;
             Log.Warn(LogTag, "Media session start failed: " + exception.GetType().Name);
-            PublishMediaFailure(role, new Error(MediaSessionErrorCodes.AdapterFailure, MediaFailureMessage));
+            PostToMain(() => PublishMediaFailureIfCurrent(
+                role,
+                generation,
+                new Error(MediaSessionErrorCodes.AdapterFailure, _mediaFailureMessage)));
         }
+        finally
+        {
+            lock (_sync)
+            {
+                if (generation == _mediaGeneration)
+                {
+                    _mediaStarting = false;
+                }
+
+                if (ReferenceEquals(_mediaCts, cts))
+                {
+                    _mediaCts = null;
+                }
+            }
+
+            cts.Dispose();
+        }
+    }
+
+    private static async Task AwaitPreviousLifetimeAsync(Task? previous)
+    {
+        if (previous is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await previous.ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            // Задачи старта/освобождения уже логируют свои ошибки и не должны ронять новую сессию.
+            Log.Warn(LogTag, "Previous media lifetime failed: " + exception.GetType().Name);
+        }
+    }
+
+    private bool IsCurrentGeneration(int generation)
+    {
+        lock (_sync)
+        {
+            return generation == _mediaGeneration;
+        }
+    }
+
+    private void PublishMediaFailureIfCurrent(DeviceRole role, int generation, Error error)
+    {
+        if (!IsCurrentGeneration(generation))
+        {
+            // Старт устаревшего поколения не должен завершать/портить текущую новую сессию.
+            return;
+        }
+
+        PublishMediaFailure(role, error);
+    }
+
+    /// <summary>
+    /// Освобождает сеанс, если он всё ещё принадлежит этому запуску (не был забран
+    /// StopMediaSession). StopMediaSession, забравший сеанс, освобождает его сам через
+    /// _mediaLifetime, поэтому повторный Dispose здесь не допускается.
+    /// </summary>
+    private async Task ReleaseOwnedSessionAsync(MonitoringMediaSession? session)
+    {
+        if (session is null)
+        {
+            return;
+        }
+
+        bool owned;
+        lock (_sync)
+        {
+            owned = ReferenceEquals(_mediaSession, session);
+            if (owned)
+            {
+                _mediaSession = null;
+            }
+        }
+
+        if (!owned)
+        {
+            return;
+        }
+
+        session.Coordinator.SnapshotChanged -= OnMediaSnapshotChanged;
+        await DisposeMediaSessionAsync(session).ConfigureAwait(false);
     }
 
     private void OnMediaSnapshotChanged(object? sender, MediaSessionSnapshot media)
     {
-        try
+        PostToMain(() =>
         {
-            if (media.State is MediaSessionState.Failed)
+            try
             {
-                PublishFailedMedia(media);
-                return;
-            }
+                if (media.State is MediaSessionState.Failed)
+                {
+                    PublishFailedMedia(media);
+                    return;
+                }
 
-            PublishComposed(media.Role, MonitoringForegroundState.Running, error: null, media);
-        }
-        catch (Exception exception)
+                PublishComposed(media.Role, MonitoringForegroundState.Running, error: null, media);
+            }
+            catch (Exception exception)
+            {
+                Log.Warn(LogTag, "Media snapshot handling failed: " + exception.GetType().Name);
+            }
+        });
+    }
+
+    private void PostToMain(Action action)
+    {
+        if (Volatile.Read(ref _destroyed) == 1)
         {
-            Log.Warn(LogTag, "Media snapshot handling failed: " + exception.GetType().Name);
+            return;
         }
+
+        var handler = _mainHandler;
+        if (handler is null)
+        {
+            return;
+        }
+
+        if (Looper.MyLooper() == Looper.MainLooper)
+        {
+            action();
+            return;
+        }
+
+        handler.Post(action);
     }
 
     private void PublishComposed(
@@ -311,7 +524,12 @@ public sealed class MonitoringForegroundService : Service
         Error? error,
         MediaSessionSnapshot? media)
     {
-        var snapshot = new ForegroundSessionSnapshot(role, state, error, media);
+        var snapshot = new ForegroundSessionSnapshot(
+            role,
+            state,
+            error,
+            media,
+            _parentAlarmPolicy.IsAcknowledged);
         Publish(snapshot);
     }
 
@@ -327,7 +545,7 @@ public sealed class MonitoringForegroundService : Service
     /// </summary>
     private void PublishFailedMedia(MediaSessionSnapshot media)
     {
-        var error = media.Error ?? new Error(MediaSessionErrorCodes.AdapterFailure, MediaFailureMessage);
+        var error = media.Error ?? new Error(MediaSessionErrorCodes.AdapterFailure, _mediaFailureMessage);
         Publish(new ForegroundSessionSnapshot(media.Role, MonitoringForegroundState.Failed, error, media));
 
         if (media.Role is DeviceRole.Parent && media.ParentAlarmActive)
@@ -386,41 +604,59 @@ public sealed class MonitoringForegroundService : Service
             _mediaSession = null;
             cts = _mediaCts;
             _mediaCts = null;
+            _mediaStarting = false;
         }
 
         if (session is not null)
         {
             session.Coordinator.SnapshotChanged -= OnMediaSnapshotChanged;
-            _mediaLifetime = DisposeMediaSessionAsync(session);
+            _mediaLifetime = DisposeMediaSessionAsync(session, _mediaLifetime);
+        }
+
+        if (cts is null)
+        {
+            return;
         }
 
         try
         {
-            cts?.Cancel();
+            cts.Cancel();
         }
-        catch (ObjectDisposedException)
+        catch (ObjectDisposedException exception)
         {
-            // Уже отменён/освобождён — штатно.
+            // CTS уже отменён/освобождён параллельной остановкой — штатно, повторная отмена не нужна.
+            Log.Warn(LogTag, "Media cancellation source already disposed: " + exception.GetType().Name);
         }
-        finally
-        {
-            cts?.Dispose();
-        }
+        // Освобождает CTS владелец — finally в RunMediaSessionAsync после завершения старта.
     }
 
     /// <summary>
     /// Освобождает media-сеанс best-effort: сбой Dispose не должен подменять исход сеанса и
-    /// блокировать освобождение остальных ресурсов (Application без logging).
+    /// блокировать освобождение остальных ресурсов (Application без logging). Предыдущая
+    /// операция освобождения наблюдается, чтобы задача не терялась.
     /// </summary>
-    private static async Task DisposeMediaSessionAsync(MonitoringMediaSession session)
+    private static async Task DisposeMediaSessionAsync(MonitoringMediaSession session, Task? previous = null)
     {
+        if (previous is not null)
+        {
+            try
+            {
+                await previous.ConfigureAwait(false);
+            }
+            catch (Exception exception)
+            {
+                Log.Warn(LogTag, "Previous media dispose failed: " + exception.GetType().Name);
+            }
+        }
+
         try
         {
             await session.DisposeAsync().ConfigureAwait(false);
         }
-        catch (Exception)
+        catch (Exception exception)
         {
-            // Best effort: см. XML-doc.
+            // Best effort: см. XML-doc. Логируем только тип, без секретов/PII/аудио.
+            Log.Warn(LogTag, "Media session dispose failed: " + exception.GetType().Name);
         }
     }
 
@@ -448,7 +684,15 @@ public sealed class MonitoringForegroundService : Service
         }
 
         UpdateParentLossAlarm(snapshot);
-        SnapshotChanged?.Invoke(this, snapshot);
+        try
+        {
+            SnapshotChanged?.Invoke(this, snapshot);
+        }
+        catch (Exception exception)
+        {
+            // Подписчик не должен ронять сервис/поток координатора; логируем только тип.
+            Log.Warn(LogTag, "Snapshot subscriber failed: " + exception.GetType().Name);
+        }
     }
 
     private void UpdateNotification(ForegroundSessionSnapshot snapshot)
@@ -465,7 +709,11 @@ public sealed class MonitoringForegroundService : Service
 
         try
         {
-            var notification = BuildNotification(snapshot.Role, snapshot.State, snapshot.Media);
+            var notification = BuildNotification(
+                snapshot.Role,
+                snapshot.State,
+                snapshot.Media,
+                snapshot.ParentAlarmAcknowledged);
             var manager = (NotificationManager?)GetSystemService(NotificationService);
             if (manager is null)
             {
@@ -486,12 +734,13 @@ public sealed class MonitoringForegroundService : Service
 
     /// <summary>
     /// Безопасный fingerprint постоянного уведомления: роль, foreground-состояние, media-состояние,
-    /// флаг alarm Parent и код ошибки media. Не содержит секретов, аудио, сообщений ошибок и PII.
+    /// флаг alarm/ack Parent и код ошибки media. Не содержит секретов, аудио, сообщений ошибок и PII.
     /// </summary>
     private static string BuildNotificationFingerprint(ForegroundSessionSnapshot snapshot)
     {
         var mediaState = snapshot.Media?.State.ToString() ?? NoMediaState;
         var parentAlarm = snapshot.Media?.ParentAlarmActive == true ? "alarm" : "no-alarm";
+        var parentAlarmAck = snapshot.ParentAlarmAcknowledged ? "ack" : "no-ack";
         var errorCode = snapshot.Media?.Error?.Code ?? string.Empty;
         return string.Concat(
             snapshot.Role.ToString(),
@@ -501,6 +750,8 @@ public sealed class MonitoringForegroundService : Service
             mediaState,
             "|",
             parentAlarm,
+            "|",
+            parentAlarmAck,
             "|",
             errorCode);
     }
@@ -523,21 +774,23 @@ public sealed class MonitoringForegroundService : Service
             return;
         }
 
-        var channel = new NotificationChannel(ChannelId, ChannelName, NotificationImportance.Low)
+        var channel = new NotificationChannel(ChannelId, _channelName, NotificationImportance.Low)
         {
-            Description = ChannelDescription
+            Description = _channelDescription
         };
         channel.SetShowBadge(false);
         manager.CreateNotificationChannel(channel);
     }
 
     /// <summary>
-    /// Создаёт отдельный high-importance канал тревоги (звук/вибрация по умолчанию) только для
-    /// Parent. Best-effort: отсутствие права на звук/вибрацию не должно ломать foreground service.
+    /// Создаёт отдельный high-importance канал тревоги (вибрация, БЕЗ звука) только для Parent:
+    /// звук проигрывает сам сервис, чтобы не было двойного звука канала и Ringtone.
+    /// Best-effort: отсутствие права на вибрацию не должно ломать foreground service.
     /// </summary>
     /// <remarks>
-    /// Device-only: звук/вибрация/DND канала не покрыты unit-тестами Platform.Android;
-    /// manifest/VIBRATE не меняются. Для API 24–25 каналов нет — используется legacy builder.
+    /// Device-only: вибрация/DND канала не покрыты unit-тестами Platform.Android;
+    /// android.permission.VIBRATE объявлен в манифесте и проверяется AndroidManifestTests.
+    /// Для API 24–25 каналов нет — используется legacy builder.
     /// </remarks>
     private void CreateAlarmNotificationChannel()
     {
@@ -567,28 +820,21 @@ public sealed class MonitoringForegroundService : Service
 
         var channel = new NotificationChannel(
             AlarmChannelId,
-            AlarmChannelName,
+            _alarmChannelName,
             NotificationImportance.High)
         {
-            Description = AlarmChannelDescription
+            Description = _alarmChannelDescription
         };
         channel.EnableVibration(true);
+        channel.EnableLights(true);
         channel.SetShowBadge(true);
-
-        var sound = RingtoneManager.GetDefaultUri(RingtoneType.Notification);
-        if (sound is not null)
+        // Без звука канала: Ringtone/повтор играем сами, иначе звук наложится дважды.
+        channel.SetSound(null, null);
+        // F18/D6: обход Do Not Disturb — только при выданном пользователем доступе к политике
+        // уведомлений. Иначе не вызываем SetBypassDnd: alarm остаётся high-importance (fallback).
+        if (_notificationPolicyAccess?.IsGranted() == true)
         {
-            var attributesBuilder = new AudioAttributes.Builder();
-            attributesBuilder.SetUsage(AudioUsageKind.Notification);
-            attributesBuilder.SetContentType(AudioContentType.Sonification);
-            var attributes = attributesBuilder.Build();
-            if (attributes is not null)
-            {
-                channel.SetSound(sound, attributes);
-                attributes.Dispose();
-            }
-
-            attributesBuilder.Dispose();
+            channel.SetBypassDnd(true);
         }
 
         manager.CreateNotificationChannel(channel);
@@ -602,41 +848,31 @@ public sealed class MonitoringForegroundService : Service
     /// </summary>
     /// <remarks>
     /// Device-only: путь уведомлений Platform.Android не покрыт unit-тестами (нет test infra);
-    /// звук, вибрация, heads-up и Do Not Disturb проверяются на устройстве. Manifest/VIBRATE не
-    /// меняются; без права вибрации уведомление деградирует best-effort.
+    /// звук, вибрация, heads-up и Do Not Disturb проверяются на устройстве. android.permission.VIBRATE
+    /// объявлен в манифесте; без системного права уведомление деградирует best-effort.
     /// </remarks>
     private void UpdateParentLossAlarm(ForegroundSessionSnapshot snapshot)
     {
         var isActive = snapshot.Role is DeviceRole.Parent && snapshot.Media?.ParentAlarmActive is true;
 
-        bool raise;
-        bool cancel;
+        ParentAlarmNotificationAction action;
         lock (_sync)
         {
-            if (isActive == _parentAlarmActive)
+            action = _parentAlarmPolicy.Update(isActive);
+            if (action is ParentAlarmNotificationAction.Cancel && snapshot.State is MonitoringForegroundState.Running)
             {
-                raise = false;
-                cancel = false;
-            }
-            else
-            {
-                _parentAlarmActive = isActive;
-                raise = isActive;
-                cancel = !isActive;
-                if (!isActive && snapshot.State is MonitoringForegroundState.Running)
-                {
-                    // Успешное восстановление: отложенное сохранение alarm больше не нужно.
-                    _keepParentAlarmOnStop = false;
-                }
+                // Успешное восстановление: отложенное сохранение alarm больше не нужно.
+                _keepParentAlarmOnStop = false;
             }
         }
 
-        if (raise)
+        if (action is ParentAlarmNotificationAction.Raise)
         {
             ShowParentAlarmNotification();
         }
-        else if (cancel)
+        else if (action is ParentAlarmNotificationAction.Cancel)
         {
+            StopParentAlarmSound();
             bool keep;
             lock (_sync)
             {
@@ -650,7 +886,74 @@ public sealed class MonitoringForegroundService : Service
         }
     }
 
-    /// <summary>Показывает alarm-уведомление best-effort: отказ в notifications/звуке не роняет сервис.</summary>
+    /// <summary>
+    /// Подтверждение тревоги Parent через binder (host вызывает привязанный сервис, не
+    /// <c>StartService</c>, чтобы не запускать сервис из фона на Android 8+). Идемпотентно;
+    /// привязанный сервис не останавливаем через <c>StopSelf()</c> — его жизненным циклом
+    /// управляет привязка host, а вызов StopSelf на сервисе, созданном только bind'ом
+    /// (AutoCreate) без foreground-сессии, недопустим на Android 8+.
+    /// </summary>
+    public void AcknowledgeParentAlarm()
+    {
+        AcknowledgeParentAlarmCore(stopSelf: null);
+    }
+
+    /// <summary>
+    /// Пользователь подтвердил тревогу «Понял»: останавливает звук, снимает alarm-уведомление
+    /// и фиксирует подтверждение в политике, чтобы та же тревога не переподнималась до false→true/Reset.
+    /// Идемпотентно для standalone alarm после перезапуска сервиса (политика пуста — снимаем
+    /// stale-уведомление и останавливаем сервис, поднятый только этим action).
+    /// </summary>
+    private void AcknowledgeParentAlarm(int startId)
+    {
+        AcknowledgeParentAlarmCore(stopSelf: () => StopSelf(startId));
+    }
+
+    private void AcknowledgeParentAlarmCore(Action? stopSelf)
+    {
+        ParentAlarmNotificationAction action;
+        ForegroundSessionSnapshot? acknowledgedSnapshot = null;
+        bool foregroundRunning;
+        lock (_sync)
+        {
+            action = _parentAlarmPolicy.Acknowledge();
+            _keepParentAlarmOnStop = false;
+            foregroundRunning = _snapshot is { State: MonitoringForegroundState.Running };
+            if (foregroundRunning
+                && _parentAlarmPolicy.IsAcknowledged
+                && _snapshot is { } current)
+            {
+                acknowledgedSnapshot = new ForegroundSessionSnapshot(
+                    current.Role,
+                    current.State,
+                    current.Error,
+                    current.Media,
+                    parentAlarmAcknowledged: true);
+            }
+        }
+
+        // Cancel — активная тревога закрыта «Понял». None при живом foreground-сервисе —
+        // тревога уже подтверждена или её нет: ничего не трогаем, чтобы не задеть новую
+        // тревогу/звук. None на не-foreground сервисе — stale standalone alarm после StopSelf
+        // или action на уже остановленной сессии: снимаем уведомление и звук.
+        if (action is ParentAlarmNotificationAction.Cancel || !foregroundRunning)
+        {
+            StopParentAlarmSound();
+            CancelAlarmNotificationOnly();
+        }
+
+        if (acknowledgedSnapshot is not null)
+        {
+            Publish(acknowledgedSnapshot);
+        }
+
+        if (!foregroundRunning)
+        {
+            stopSelf?.Invoke();
+        }
+    }
+
+    /// <summary>Показывает alarm-уведомление и запускает повторяющийся звук best-effort.</summary>
     private void ShowParentAlarmNotification()
     {
         try
@@ -662,6 +965,8 @@ public sealed class MonitoringForegroundService : Service
         {
             Log.Warn(LogTag, "Parent alarm notification failed: " + exception.GetType().Name);
         }
+
+        StartParentAlarmSound();
     }
 
     /// <summary>Снимает alarm-уведомление и сбрасывает флаг; идемпотентно.</summary>
@@ -669,15 +974,17 @@ public sealed class MonitoringForegroundService : Service
     {
         lock (_sync)
         {
-            _parentAlarmActive = false;
+            _parentAlarmPolicy.Reset();
         }
 
+        StopParentAlarmSound();
         CancelAlarmNotificationOnly();
     }
 
     /// <summary>
     /// Остановка сервиса: standalone alarm терминального Failed Parent сохраняется (AutoCancel
-    /// снимет его по тапу пользователя); в остальных случаях уведомление снимается.
+    /// снимет его по тапу пользователя), но звук останавливается всегда — после OnDestroy
+    /// сервиса играть его некому, звук прекращается при уничтожении сервиса (это допустимо).
     /// </summary>
     private void DismissParentAlarmOnStop()
     {
@@ -685,9 +992,10 @@ public sealed class MonitoringForegroundService : Service
         lock (_sync)
         {
             keep = _keepParentAlarmOnStop;
-            _parentAlarmActive = false;
         }
 
+        StopParentAlarmSound();
+        _parentAlarmPolicy.Reset();
         if (keep)
         {
             return;
@@ -701,11 +1009,292 @@ public sealed class MonitoringForegroundService : Service
     {
         lock (_sync)
         {
-            _parentAlarmActive = false;
             _keepParentAlarmOnStop = false;
         }
 
+        StopParentAlarmSound();
+        _parentAlarmPolicy.Reset();
         CancelAlarmNotificationOnly();
+    }
+
+    /// <summary>
+    /// Запускает повторяющийся звук тревоги: Alarm-сигнал (fallback Notification) с USAGE_ALARM.
+    /// API 28+ использует встроенный looping Ringtone; API 24–27 перезапускает его по Handler
+    /// каждые 5 секунд. Повторный вызов не плодит несколько Ringtone.
+    /// </summary>
+    private void StartParentAlarmSound()
+    {
+        long generation;
+        lock (_sync)
+        {
+            // Атомарная проверка-и-захват под _sync: два одновременных вызова не должны
+            // создать два Ringtone/Handler; второй выходит сразу, не дожидаясь конца старта.
+            if (_alarmSoundStarting || _alarmRingtone is not null || _alarmRepeatHandler is not null)
+            {
+                return;
+            }
+
+            _alarmSoundStarting = true;
+            generation = ++_alarmSoundGeneration;
+        }
+
+        try
+        {
+            // API 28+: Ringtone.IsLooping зацикливает сам сигнал; на 24–27 его нет — повтор через Handler.
+            if (OperatingSystem.IsAndroidVersionAtLeast(28))
+            {
+                var ringtone = ResolveAlarmRingtone();
+                if (ringtone is null)
+                {
+                    Log.Warn(LogTag, "Parent alarm ringtone unavailable.");
+                    return;
+                }
+
+                try
+                {
+                    var attributes = CreateAlarmAudioAttributes();
+                    if (attributes is not null)
+                    {
+                        ringtone.AudioAttributes = attributes;
+                    }
+                    ringtone.Looping = true;
+
+                    // Присваивание и Play() атомарны под _sync и сверяются с поколением:
+                    // если Stop успел между захватом и этим блоком, ringtone не запускается.
+                    bool stale;
+                    lock (_sync)
+                    {
+                        stale = _alarmSoundGeneration != generation || _alarmRingtone is not null;
+                        if (!stale)
+                        {
+                            _alarmRingtone = ringtone;
+                            ringtone.Play();
+                        }
+                    }
+
+                    if (stale)
+                    {
+                        ringtone.Stop();
+                        ringtone.Dispose();
+                    }
+                }
+                catch
+                {
+                    try
+                    {
+                        ringtone.Stop();
+                        ringtone.Dispose();
+                    }
+                    catch (Exception exception)
+                    {
+                        Log.Warn(LogTag, "Parent alarm ringtone cleanup failed: " + exception.GetType().Name);
+                    }
+                    throw;
+                }
+
+                return;
+            }
+
+            var legacyRingtone = ResolveAlarmRingtone();
+            if (legacyRingtone is null)
+            {
+                Log.Warn(LogTag, "Parent alarm ringtone unavailable.");
+                return;
+            }
+
+            try
+            {
+                var legacyAttributes = CreateAlarmAudioAttributes();
+                if (legacyAttributes is not null)
+                {
+                    legacyRingtone.AudioAttributes = legacyAttributes;
+                }
+
+                bool stale;
+                lock (_sync)
+                {
+                    stale = _alarmSoundGeneration != generation || _alarmRingtone is not null;
+                    if (!stale)
+                    {
+                        _alarmRingtone = legacyRingtone;
+                        legacyRingtone.Play();
+                    }
+                }
+
+                if (stale)
+                {
+                    legacyRingtone.Stop();
+                    legacyRingtone.Dispose();
+                    return;
+                }
+            }
+            catch
+            {
+                try
+                {
+                    legacyRingtone.Stop();
+                    legacyRingtone.Dispose();
+                }
+                catch (Exception exception)
+                {
+                    Log.Warn(LogTag, "Parent alarm ringtone cleanup failed: " + exception.GetType().Name);
+                }
+                throw;
+            }
+
+            var handler = new global::Android.OS.Handler(global::Android.OS.Looper.MainLooper!);
+            Action? repeat = null;
+            repeat = () =>
+            {
+                global::Android.Media.Ringtone? current;
+                lock (_sync)
+                {
+                    current = _alarmSoundGeneration == generation && ReferenceEquals(_alarmRepeatAction, repeat)
+                        ? _alarmRingtone
+                        : null;
+                }
+
+                if (current is null)
+                {
+                    return;
+                }
+
+                var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+                try
+                {
+                    current.Stop();
+                    current.Play();
+
+                    // Перепланирование: Handler.PostDelayed с measured delay держит ~5 с между сигналами.
+                    // PostDelayed снова под _sync: если Stop успел раньше, повтор не останется запланированным.
+                    lock (_sync)
+                    {
+                        if (_alarmSoundGeneration == generation && ReferenceEquals(_alarmRepeatAction, repeat))
+                        {
+                            handler.PostDelayed(repeat!, Math.Max(0, AlarmRepeatIntervalMs - (int)stopwatch.ElapsedMilliseconds));
+                        }
+                    }
+                }
+                catch (Exception exception)
+                {
+                    Log.Warn(LogTag, "Parent alarm sound repeat failed: " + exception.GetType().Name);
+                }
+            };
+
+            bool cancelledBeforeSchedule;
+            lock (_sync)
+            {
+                cancelledBeforeSchedule = _alarmSoundGeneration != generation;
+                if (!cancelledBeforeSchedule)
+                {
+                    _alarmRepeatHandler = handler;
+                    _alarmRepeatAction = repeat;
+                }
+            }
+
+            if (!cancelledBeforeSchedule)
+            {
+                // PostDelayed только когда handler/action уже видимы Stop под _sync:
+                // иначе Stop не снимет запланированный повтор.
+                handler.PostDelayed(repeat, AlarmRepeatIntervalMs);
+            }
+        }
+        catch (Exception exception)
+        {
+            Log.Warn(LogTag, "Parent alarm sound start failed: " + exception.GetType().Name);
+            StopParentAlarmSound();
+        }
+        finally
+        {
+            lock (_sync)
+            {
+                // Сбрасываем флаг старта только для своего поколения, не затирая новый старт.
+                if (_alarmSoundGeneration == generation)
+                {
+                    _alarmSoundStarting = false;
+                }
+            }
+        }
+    }
+
+    /// <summary>Останавливает и освобождает звук тревоги и повтор; идемпотентно.</summary>
+    private void StopParentAlarmSound()
+    {
+        global::Android.Media.Ringtone? ringtone;
+        global::Android.OS.Handler? handler;
+        Action? repeat;
+        lock (_sync)
+        {
+            ringtone = _alarmRingtone;
+            _alarmRingtone = null;
+            handler = _alarmRepeatHandler;
+            _alarmRepeatHandler = null;
+            repeat = _alarmRepeatAction;
+            _alarmRepeatAction = null;
+            _alarmSoundStarting = false;
+            // Инвалидируем текущий старт: его Ringtone/Handler не будут присвоены после этой остановки.
+            _alarmSoundGeneration++;
+        }
+
+        if (handler is not null && repeat is not null)
+        {
+            try
+            {
+                handler.RemoveCallbacks(repeat);
+            }
+            catch (Exception exception)
+            {
+                Log.Warn(LogTag, "Parent alarm sound timer stop failed: " + exception.GetType().Name);
+            }
+        }
+
+        if (ringtone is null)
+        {
+            return;
+        }
+
+        try
+        {
+            if (ringtone.IsPlaying)
+            {
+                ringtone.Stop();
+            }
+        }
+        catch (Exception exception)
+        {
+            Log.Warn(LogTag, "Parent alarm ringtone stop failed: " + exception.GetType().Name);
+        }
+
+        try
+        {
+            ringtone.Dispose();
+        }
+        catch (Exception exception)
+        {
+            Log.Warn(LogTag, "Parent alarm ringtone dispose failed: " + exception.GetType().Name);
+        }
+    }
+
+    private global::Android.Media.Ringtone? ResolveAlarmRingtone()
+    {
+        var uri = RingtoneManager.GetDefaultUri(RingtoneType.Alarm)
+            ?? RingtoneManager.GetDefaultUri(RingtoneType.Notification);
+        if (uri is null)
+        {
+            return null;
+        }
+
+        return RingtoneManager.GetRingtone(this, uri);
+    }
+
+    private AudioAttributes? CreateAlarmAudioAttributes()
+    {
+        var builder = new AudioAttributes.Builder();
+        builder.SetUsage(AudioUsageKind.Alarm);
+        builder.SetContentType(AudioContentType.Sonification);
+        var attributes = builder.Build();
+        builder.Dispose();
+        return attributes;
     }
 
     private void CancelAlarmNotificationOnly()
@@ -739,7 +1328,8 @@ public sealed class MonitoringForegroundService : Service
     {
 #pragma warning disable CA1422 // Legacy builder нужен для API 24–25 (minSdk 24).
         var builder = new Notification.Builder(this);
-        builder.SetDefaults(NotificationDefaults.Sound | NotificationDefaults.Vibrate);
+        // Только вибрация: звук играем сами через Ringtone, иначе был бы двойной сигнал.
+        builder.SetDefaults(NotificationDefaults.Vibrate);
         builder.SetPriority((int)NotificationPriority.High);
 #pragma warning restore CA1422
         return PopulateParentAlarmNotification(builder);
@@ -750,20 +1340,45 @@ public sealed class MonitoringForegroundService : Service
         var openAppIntent = PackageManager?.GetLaunchIntentForPackage(PackageName ?? string.Empty);
         if (openAppIntent is not null)
         {
-            builder.SetContentIntent(PendingIntent.GetActivity(
+            var openPendingIntent = PendingIntent.GetActivity(
                 this,
                 AlarmOpenRequestCode,
                 openAppIntent,
-                PendingIntentFlags.Immutable | PendingIntentFlags.UpdateCurrent));
+                PendingIntentFlags.Immutable | PendingIntentFlags.UpdateCurrent);
+            builder.SetContentIntent(openPendingIntent);
+            // F18/D6 / review I-1: на Android 14+ (API 34+) USE_FULL_SCREEN_INTENT — special access.
+            // Без выданного доступа не считаем full-screen доступным и не вызываем SetFullScreenIntent:
+            // alarm остаётся high-importance heads-up, сервис не падает.
+            if (_notificationPolicyAccess?.CanUseFullScreenIntent() != false)
+            {
+                builder.SetFullScreenIntent(openPendingIntent, true);
+            }
+            else
+            {
+                Log.Warn(LogTag, "Full-screen intent access not granted; alarm stays heads-up.");
+            }
         }
 
+        var acknowledgeIntent = new Intent(this, typeof(MonitoringForegroundService))
+            .SetAction(ActionAlarmAcknowledge);
+        var acknowledgePendingIntent = PendingIntent.GetService(
+            this,
+            AlarmAcknowledgeRequestCode,
+            acknowledgeIntent,
+            PendingIntentFlags.Immutable | PendingIntentFlags.UpdateCurrent);
+
         builder
-            .SetContentTitle(AlarmTitle)
-            .SetContentText(AlarmText)
+            .SetContentTitle(_alarmTitle)
+            .SetContentText(_alarmText)
             .SetSmallIcon(global::Android.Resource.Drawable.IcDialogAlert)
-            .SetAutoCancel(true)
-            .SetOngoing(false)
-            .SetCategory(Notification.CategoryError);
+            .SetAutoCancel(false)
+            .SetOngoing(true)
+            .SetCategory(Notification.CategoryAlarm);
+
+        builder.AddAction(new Notification.Action.Builder(
+            Icon.CreateWithResource(this, global::Android.Resource.Drawable.IcDialogAlert),
+            _alarmAcknowledgeLabel,
+            acknowledgePendingIntent).Build());
 
         return builder.Build();
     }
@@ -771,70 +1386,81 @@ public sealed class MonitoringForegroundService : Service
     private Notification BuildNotification(
         DeviceRole role,
         MonitoringForegroundState state,
-        MediaSessionSnapshot? media)
+        MediaSessionSnapshot? media,
+        bool parentAlarmAcknowledged = false)
     {
         if (OperatingSystem.IsAndroidVersionAtLeast(26))
         {
-            return BuildNotificationApi26(role, state, media);
+            return BuildNotificationApi26(role, state, media, parentAlarmAcknowledged);
         }
 
-        return BuildNotificationLegacy(role, state, media);
+        return BuildNotificationLegacy(role, state, media, parentAlarmAcknowledged);
     }
 
     [SupportedOSPlatform("android26.0")]
     private Notification BuildNotificationApi26(
         DeviceRole role,
         MonitoringForegroundState state,
-        MediaSessionSnapshot? media) =>
-        PopulateNotification(new Notification.Builder(this, ChannelId), role, state, media);
+        MediaSessionSnapshot? media,
+        bool parentAlarmAcknowledged) =>
+        PopulateNotification(new Notification.Builder(this, ChannelId), role, state, media, parentAlarmAcknowledged);
 
     private Notification BuildNotificationLegacy(
         DeviceRole role,
         MonitoringForegroundState state,
-        MediaSessionSnapshot? media)
+        MediaSessionSnapshot? media,
+        bool parentAlarmAcknowledged)
     {
 #pragma warning disable CA1422 // Legacy builder нужен для API 24–25 (minSdk 24).
-        return PopulateNotification(new Notification.Builder(this), role, state, media);
+        return PopulateNotification(new Notification.Builder(this), role, state, media, parentAlarmAcknowledged);
 #pragma warning restore CA1422
     }
 
-    private static string GetNotificationText(MonitoringForegroundState state, MediaSessionSnapshot? media)
+    private string GetNotificationText(
+        MonitoringForegroundState state,
+        MediaSessionSnapshot? media,
+        bool parentAlarmAcknowledged)
     {
         if (media is not null)
         {
-            if (media.Role is DeviceRole.Parent && media.ParentAlarmActive)
+            if (media.Role is DeviceRole.Parent && media.ParentAlarmActive && !parentAlarmAcknowledged)
             {
-                return TextParentAlarm;
+                return _textParentAlarm;
             }
 
             return media.State switch
             {
-                MediaSessionState.MediaFlowing => TextMediaFlowing,
-                MediaSessionState.Degraded => TextDegraded,
-                MediaSessionState.Reconnecting => TextReconnecting,
-                MediaSessionState.Failed => TextStopped,
-                MediaSessionState.Stopped => TextStopped,
-                MediaSessionState.Idle => state is MonitoringForegroundState.Running ? TextRunning : TextStopped,
-                _ => TextConnecting
+                MediaSessionState.MediaFlowing => _textMediaFlowing,
+                MediaSessionState.Degraded => _textDegraded,
+                MediaSessionState.Reconnecting => _textReconnecting,
+                MediaSessionState.Failed => _textStopped,
+                MediaSessionState.Stopped => _textStopped,
+                MediaSessionState.Idle => state is MonitoringForegroundState.Running ? _textRunning : _textStopped,
+                _ => _textConnecting
             };
         }
 
-        return state is MonitoringForegroundState.Running ? TextRunning : TextStopped;
+        return state is MonitoringForegroundState.Running ? _textRunning : _textStopped;
     }
 
     private Notification PopulateNotification(
         Notification.Builder builder,
         DeviceRole role,
         MonitoringForegroundState state,
-        MediaSessionSnapshot? media)
+        MediaSessionSnapshot? media,
+        bool parentAlarmAcknowledged)
     {
-        var openAppIntent = PackageManager?.GetLaunchIntentForPackage(PackageName ?? string.Empty);
-        if (openAppIntent is not null)
+        // F19: contentIntent ведёт на экран активной сессии с её ролью, а не на выбор роли.
+        // Слой Platform.Android не ссылается на App, поэтому компонент задаётся именем класса.
+        var openSessionIntent = new Intent();
+        if (!string.IsNullOrWhiteSpace(PackageName))
         {
+            openSessionIntent.SetClassName(PackageName, "BabyMonitor.App.MonitoringActivity");
+            openSessionIntent.PutExtra(MonitoringIntentKeys.Role, role.ToString());
             builder.SetContentIntent(PendingIntent.GetActivity(
                 this,
                 OpenRequestCode,
-                openAppIntent,
+                openSessionIntent,
                 PendingIntentFlags.Immutable | PendingIntentFlags.UpdateCurrent));
         }
 
@@ -846,8 +1472,8 @@ public sealed class MonitoringForegroundService : Service
             PendingIntentFlags.Immutable | PendingIntentFlags.UpdateCurrent);
 
         builder
-            .SetContentTitle(role is DeviceRole.Child ? TitleChild : TitleParent)
-            .SetContentText(GetNotificationText(state, media))
+            .SetContentTitle(role is DeviceRole.Child ? _titleChild : _titleParent)
+            .SetContentText(GetNotificationText(state, media, parentAlarmAcknowledged))
             .SetSmallIcon(global::Android.Resource.Drawable.IcDialogInfo)
             .SetOngoing(state is MonitoringForegroundState.Running)
             .SetOnlyAlertOnce(true)
@@ -861,7 +1487,7 @@ public sealed class MonitoringForegroundService : Service
 
         builder.AddAction(new Notification.Action.Builder(
             Icon.CreateWithResource(this, global::Android.Resource.Drawable.IcDialogInfo),
-            ActionStopLabel,
+            _actionStopLabel,
             stopPendingIntent).Build());
 
         return builder.Build();

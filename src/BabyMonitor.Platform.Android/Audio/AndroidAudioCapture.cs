@@ -20,9 +20,11 @@ namespace BabyMonitor.Platform.Android.Audio;
 /// RECORD_AUDIO до создания <c>AudioRecord</c>: без разрешения микрофон не открывается.
 /// <para>
 /// PCM-данные не пишутся на диск и не логируются; логируются только типы ошибок. Выбор audio
-/// source — измеряемая настройка (<see cref="DefaultAudioSource"/>), а не скрытое предположение:
+/// source — измеряемая настройка (<see cref="AudioCaptureProfile"/>), а не скрытое предположение:
 /// VOICE_COMMUNICATION может включать AEC/шумоподавление/AGC на части устройств, MIC даёт более
-/// «сырой» сигнал; выбор проверяется device-тестами.
+/// «сырой» сигнал; выбор проверяется device-тестами. Конструктор может зафиксировать источник
+/// явным <c>audioSourceOverride</c> (тесты/будущее); по умолчанию источник берётся из
+/// <see cref="AudioCaptureOptions.Profile"/>.
 /// </para>
 /// </remarks>
 public sealed class AndroidAudioCapture : IAudioCapture
@@ -30,24 +32,21 @@ public sealed class AndroidAudioCapture : IAudioCapture
     private const string LogTag = "BabyMonitor.Audio";
     private const int FrameDurationMilliseconds = 20;
 
-    /// <summary>
-    /// Audio source по умолчанию для Child. Измеряемая настройка: VOICE_COMMUNICATION даёт
-    /// типичную для речи обработку (AEC/NS/AGC) на поддерживающих устройствах; MIC — без неё.
-    /// </summary>
-    public const AudioSource DefaultAudioSource = global::Android.Media.AudioSource.VoiceCommunication;
-
     private readonly Context _context;
-    private readonly AudioSource _audioSource;
+    private readonly AudioSource? _audioSourceOverride;
 
     /// <summary>Создаёт адаптер захвата микрофона.</summary>
     /// <param name="context">Android context приложения (Activity не удерживается).</param>
-    /// <param name="audioSource">Измеряемая настройка audio source; по умолчанию <see cref="DefaultAudioSource"/>.</param>
+    /// <param name="audioSourceOverride">
+    /// Явный audio source для тестов/будущего; <see langword="null"/> — источник выбирается по
+    /// <see cref="AudioCaptureOptions.Profile"/> при старте.
+    /// </param>
     /// <exception cref="ArgumentNullException"><paramref name="context"/> равен <see langword="null"/>.</exception>
-    public AndroidAudioCapture(Context context, AudioSource audioSource = DefaultAudioSource)
+    public AndroidAudioCapture(Context context, AudioSource? audioSourceOverride = null)
     {
         ArgumentNullException.ThrowIfNull(context);
         _context = context;
-        _audioSource = audioSource;
+        _audioSourceOverride = audioSourceOverride;
     }
 
     /// <inheritdoc />
@@ -69,7 +68,8 @@ public sealed class AndroidAudioCapture : IAudioCapture
         }
 
         var capacityFrames = Math.Max(1, options.PreferredBufferMilliseconds / FrameDurationMilliseconds);
-        var record = TryCreateRecord(options.Format, capacityFrames, out var creationError);
+        var audioSource = ResolveAudioSource(options.Profile);
+        var record = TryCreateRecord(options.Format, audioSource, capacityFrames, out var creationError);
         if (creationError is not null)
         {
             ReleaseRecord(record);
@@ -113,7 +113,11 @@ public sealed class AndroidAudioCapture : IAudioCapture
         return Result<IAudioCaptureSession>.Success(session);
     }
 
-    private AudioRecord? TryCreateRecord(AppAudioFormat format, int capacityFrames, out Error? error)
+    private AudioRecord? TryCreateRecord(
+        AppAudioFormat format,
+        AudioSource audioSource,
+        int capacityFrames,
+        out Error? error)
     {
         error = null;
         AudioRecord? record = null;
@@ -150,7 +154,7 @@ public sealed class AndroidAudioCapture : IAudioCapture
             }
 
             var recordBuilder = new AudioRecord.Builder();
-            recordBuilder.SetAudioSource(_audioSource);
+            recordBuilder.SetAudioSource(audioSource);
             recordBuilder.SetAudioFormat(audioFormat);
             recordBuilder.SetBufferSizeInBytes(bufferSizeBytes);
             record = recordBuilder.Build();
@@ -180,6 +184,26 @@ public sealed class AndroidAudioCapture : IAudioCapture
                 "Не удалось открыть микрофон: устройство занято или недоступно.");
             return record;
         }
+    }
+
+    private AudioSource ResolveAudioSource(AudioCaptureProfile profile)
+    {
+        if (_audioSourceOverride is { } audioSourceOverride)
+        {
+            return audioSourceOverride;
+        }
+
+        return profile switch
+        {
+            AudioCaptureProfile.VoiceCommunication =>
+                global::Android.Media.AudioSource.VoiceCommunication,
+            AudioCaptureProfile.Microphone =>
+                global::Android.Media.AudioSource.Mic,
+            _ => throw new ArgumentOutOfRangeException(
+                nameof(profile),
+                profile,
+                "Профиль audio source должен быть VoiceCommunication или Microphone."),
+        };
     }
 
     private static void ReleaseRecord(AudioRecord? record)

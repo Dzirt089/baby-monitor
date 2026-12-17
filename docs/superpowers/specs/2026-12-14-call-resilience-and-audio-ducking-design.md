@@ -1,6 +1,7 @@
 # 2026-12-14 — Устойчивость к звонку и ducking плееров
 
-**Статус:** принято к реализации.
+**Статус:** реализовано 2026-12-14; актуализировано 2026-12-16 по итогам ревью (см.
+`docs/superpowers/specs/2026-12-16-review-fixes-design.md`).
 
 ## 1. Проблема
 
@@ -119,3 +120,60 @@ foreground service вызывает `StopSession()`. После окончани
 - Музыка/аудиокнига на Parent: тихий шум не duck-ит, плач duck-ит; после плача
   громкость плеера возвращается.
 - Наушники/Bluetooth: ducking и focus ведут себя предсказуемо.
+
+## 6. Фактическая реализация и уточнения (2026-12-16)
+
+- Позиции §2.1/§2.2 реализованы в `MonitoringMediaCoordinator`,
+  `AndroidAudioPlaybackSession`, `AudioLevelDetector`/`AudioLevelOptions`; уточнения и
+  исправления по ревью — `docs/superpowers/specs/2026-12-16-review-fixes-design.md`.
+- Гистерезис детектора: вход — не менее `AttackFrames` кадров подряд `>= LoudThresholdDb`;
+  удержание — `HoldFrames`; пока уровень `>= QuietThresholdDb`, удержание не сбрасывается;
+  выход — только после `HoldFrames` подряд ниже `QuietThresholdDb`. Пороги отвергают
+  `NaN`/`±Infinity`/значения `> 0`; `LevelPercent` не изменил семантику.
+- Attention/ducking: `SetAttention(bool)` — идемпотентное желаемое состояние; focus
+  запрашивается с `SetWillPauseWhenDucked(false)` и повторяется не чаще 1 раза в секунду;
+  `LossTransientCanDuck` снижает собственную громкость (`DuckVolume = 0.2`) вместо паузы;
+  `Loss`/`LossTransient` и телефонный звонок по `AudioManager.Mode` ставят вывод на паузу с
+  отбрасыванием устаревших кадров. Вместо программного усиления/limiter собственный вывод
+  играет на системной громкости media-потока (усиление не добавлялось).
+- Запись в `AudioTrack` — `WriteMode.NonBlocking` короткими вызовами под `_trackGate` без
+  удержания lock на время ожидания устройства: Stop/Pause/Flush и focus-callback не
+  блокируются writer-потоком.
+- Не-recoverable ошибки `StartAsync`/`ReadAsync`/`WriteAsync` в циклах восстановления дают
+  терминальный `Failed` с исходным кодом ошибки; recoverable ошибки (`CaptureUnavailable`,
+  `PlaybackUnavailable`, `AdapterFailed`) продолжают ретраиться с публикацией `Degraded`.
+- Детектор громкости (уточнение §2.2 по D4/D13, 2026-12-16): вход в attention — по RMS-энергии
+  окна последних `AttackFrames` кадров (`attentionRmsDb = 10*log10(avgMeanSquare / FullScale^2)`,
+  тишина = `-∞`; одиночные пики не набирают энергию окна); атака по умолчанию —
+  `AudioLevelOptions.DefaultAttackFrames = 10` кадров (200 мс вместо 60 мс). Выход — гистерезис на
+  уровне кадра: кадр `>= QuietThresholdDb` сбрасывает счётчик, attention снимается только после
+  `HoldFrames` кадров подряд ниже эффективного порога выхода. `LevelPercent` остаётся сглаженным
+  peak-индикатором. Пресеты чувствительности Parent (`AudioSensitivityPreset` /
+  `AudioSensitivityPresets`): пороги входа −24/−27/−30/−33/−36 dBFS (`VeryLow`…`VeryHigh`),
+  выход на 8 дБ ниже. Авто-калибровка фона (`AudioLevelOptions.AutoCalibrate`, по D13 включена по
+  умолчанию в настройках App; маржа `NoiseFloorMarginDb = 12`, допустимо 3..30 дБ): EMA с шагом
+  0.02 по кадрам вне attention, оценка `NoiseFloorDb` ограничена −60…−20 dBFS, эффективный порог
+  входа = max(порог пресета, фон + маржа), эффективный выход = эффективный вход − 8 дБ; при
+  attention фон не обучается. `AudioLevelDetector.UpdateOptions` применяет новые настройки без
+  сброса attention; координатор принимает необязательный `IAudioDetectionSettings`, сравнивает
+  ссылку `Current` на каждом кадре Parent и обновляет детектор на лету; новый детектор на старте
+  сеанса/попытки сбрасывает оценку фона.
+- Device-проверки §5 остаются ручными: чеклист
+  `docs/operations/device-test-checklist-v0.3.0.md`, раздел F; PASS на устройстве не заявлен.
+
+- **D14 (оффлайн-нейродетектор плача, 2026-12-16).** В Parent добавлен локальный ONNX-классификатор
+  плача (`ICryClassifier` / `OnnxCryClassifier`, `Microsoft.ML.OnnxRuntime` 1.22.1, MIT) с моделью
+  YAMNet INT8 в APK asset (`Assets/cry_yamnet_int8.onnx`, `Assets/cry_labels.txt`, SHA-256 и контракт
+  в `CryModelAssets`, чтение через `AssetManager` без сети). Вход модели — `waveform` float32
+  `[15 600]` (0.975 с 16 кГц), выход `output_0` `[frames, 521]`, класс `Baby cry, infant cry` берётся
+  из карты меток (индекс 20). `Pcm48kTo16kResampler` (FIR 65 отводов, срез 7 кГц, Блэкман, децимация
+  3:1) получает окно 48 кГц 46 800 сэмплов; `CryDetector` копит последние 0.975 с и раз в 200 мс в
+  фоновой задаче вызывает классификатор; `CryAttentionPolicy` подтверждает плач после 2 подряд
+  значений ≥ порога входа и снимает при < порога выхода, пороги из пресета
+  (`AudioSensitivityPresets.GetCryThresholds`: VeryLow 0.75/0.55, Low 0.65/0.45, Normal 0.55/0.35,
+  High 0.45/0.25, VeryHigh 0.35/0.20). Attention Parent = `dspLoud && cryConfirmed` при готовом и
+  доступном ИИ; иначе (warm-up, ошибка загрузки/инференса, выключенный тумблер
+  `ICryDetectionSettings.CryAiEnabled`) — DSP-fallback; после ошибки инференса повтор через 5 с.
+  Без `ICryClassifier` поведение прежнее (DSP-only). Метрики на отложенном наборе в окружении сборки
+  не измерены — см. `docs/product/cry-model-card.md` и device-чеклист раздела H; решение о
+  включении по умолчанию — за владельцем.

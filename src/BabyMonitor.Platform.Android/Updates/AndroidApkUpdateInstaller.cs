@@ -47,15 +47,15 @@ public sealed class AndroidApkUpdateInstaller : IUpdateInstaller
     public async Task<Result> InstallAsync(DownloadedUpdatePackage package, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(package);
-        cancellationToken.ThrowIfCancellationRequested();
-
-        if (!File.Exists(package.FilePath))
-        {
-            return Failure(AppUpdateErrorCodes.InstallFailed, "Файл обновления не найден.");
-        }
-
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (!File.Exists(package.FilePath))
+            {
+                return Failure(AppUpdateErrorCodes.InstallFailed, "Файл обновления не найден.");
+            }
+
             var archive = _packageManager?.GetPackageArchiveInfo(package.FilePath, GetSignatureFlags());
             if (archive is null)
             {
@@ -125,6 +125,12 @@ public sealed class AndroidApkUpdateInstaller : IUpdateInstaller
             Log.Warn(LogTag, "APK update check failed: " + exception.GetType().Name);
             return Failure(AppUpdateErrorCodes.InstallFailed, "Не удалось проверить обновление.");
         }
+        finally
+        {
+            // Скачанный APK — временный файл кэша: удаляем на любом пути выхода (успех, ранняя
+            // ошибка, отмена, исключение), чтобы данные не оставались в кэше приложения.
+            TryDeleteFile(package.FilePath);
+        }
     }
 
     private async Task<Result> StartInstallerSessionAsync(string filePath, CancellationToken cancellationToken)
@@ -177,8 +183,8 @@ public sealed class AndroidApkUpdateInstaller : IUpdateInstaller
                 session.Dispose();
             }
 
-            // Данные уже скопированы в сессию: исходный APK из кэша больше не нужен.
-            TryDeleteFile(filePath);
+            // Исходный APK из кэша удалит finally InstallAsync после возврата (данные уже
+            // скопированы в сессию).
             return Result.Success();
         }
         catch (OperationCanceledException)

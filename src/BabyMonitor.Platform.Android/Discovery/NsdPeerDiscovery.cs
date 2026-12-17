@@ -106,12 +106,14 @@ internal sealed class NsdPeerDiscoverySession : IPeerDiscoverySession
     private readonly Channel<NsdServiceInfo> _pendingResolves;
     private readonly HashSet<string> _seenServices = new(StringComparer.Ordinal);
     private readonly object _seenLock = new();
+    private readonly object _executorLock = new();
     private readonly CancellationTokenSource _stopCts = new();
     private readonly TaskCompletionSource<Error?> _discoveryStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly SemaphoreSlim _stopLock = new(1, 1);
     private int _state = (int)PeerDiscoveryState.Starting;
     private DiscoveryListener? _listener;
     private Task? _resolveLoop;
+    private Java.Util.Concurrent.IExecutorService? _resolveExecutor;
     private bool _discoveryActive;
     private int _stopped;
 
@@ -139,6 +141,10 @@ internal sealed class NsdPeerDiscoverySession : IPeerDiscoverySession
 
     public PeerDiscoveryState State => (PeerDiscoveryState)Volatile.Read(ref _state);
 
+    /// <summary>
+    /// Последняя типизированная ошибка сессии. При переходе Failed → Stopped сохраняется
+    /// осознанно: остановка не стирает причину сбоя, чтобы диагностика оставалась доступной.
+    /// </summary>
     public Error? LastError { get; private set; }
 
     public event EventHandler<PeerDiscoveryStateChangedEventArgs>? StateChanged;
@@ -189,9 +195,30 @@ internal sealed class NsdPeerDiscoverySession : IPeerDiscoverySession
 
     public async Task StopAsync(CancellationToken cancellationToken)
     {
-        await _stopLock.WaitAsync(CancellationToken.None);
+        var lockAcquired = false;
         try
         {
+            // Отмена ограничивает ожидание, но контракт сессии требует освободить ресурсы и
+            // вернуться в Stopped даже при отменённом токене (StopAsync не бросает OCE).
+            try
+            {
+                lockAcquired = await _stopLock.WaitAsync(StopTimeout, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                lockAcquired = false;
+            }
+
+            if (!lockAcquired)
+            {
+                // Другой Stop мог удерживать lock дольше StopTimeout (например, из-за отменённого
+                // токена или долгого resolve-цикла). Не возвращаемся с незавершённой остановкой:
+                // сам Stop ограничен StopTimeout, поэтому дожидаемся освобождения lock с
+                // CancellationToken.None и обеспечиваем переход в Stopped.
+                await _stopLock.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+                lockAcquired = true;
+            }
+
             if (Interlocked.Exchange(ref _stopped, 1) == 1)
             {
                 return;
@@ -199,7 +226,7 @@ internal sealed class NsdPeerDiscoverySession : IPeerDiscoverySession
 
             try
             {
-                await _stopCts.CancelAsync();
+                await _stopCts.CancelAsync().ConfigureAwait(false);
                 if (_listener is not null && _discoveryActive)
                 {
                     try
@@ -213,13 +240,21 @@ internal sealed class NsdPeerDiscoverySession : IPeerDiscoverySession
                 }
 
                 _pendingResolves.Writer.TryComplete();
+                // Освобождаем элементы, оставшиеся в очереди resolve после остановки (resolve-loop
+                // мог уже завершиться/отмениться и не вычитать их) — иначе нативные NsdServiceInfo
+                // остаются до финализации.
+                while (_pendingResolves.Reader.TryRead(out var pending))
+                {
+                    pending.Dispose();
+                }
+
                 _peers.Writer.TryComplete();
 
                 if (_resolveLoop is not null)
                 {
                     try
                     {
-                        await _resolveLoop.WaitAsync(StopTimeout, cancellationToken);
+                        await _resolveLoop.WaitAsync(StopTimeout, cancellationToken).ConfigureAwait(false);
                     }
                     catch (TimeoutException)
                     {
@@ -227,11 +262,13 @@ internal sealed class NsdPeerDiscoverySession : IPeerDiscoverySession
                     }
                     catch (OperationCanceledException)
                     {
+                        Log.Warn(LogTag, "NSD resolve loop stop was cancelled before it finished.");
                     }
                 }
             }
             finally
             {
+                ShutdownResolveExecutor();
                 _multicastLock.Dispose();
                 _stopCts.Dispose();
                 Volatile.Write(ref _state, (int)PeerDiscoveryState.Stopped);
@@ -240,13 +277,16 @@ internal sealed class NsdPeerDiscoverySession : IPeerDiscoverySession
         }
         finally
         {
-            _stopLock.Release();
+            if (lockAcquired)
+            {
+                _stopLock.Release();
+            }
         }
     }
 
     public async ValueTask DisposeAsync()
     {
-        await StopAsync(CancellationToken.None);
+        await StopAsync(CancellationToken.None).ConfigureAwait(false);
     }
 
     private async Task ResolveLoopAsync(CancellationToken cancellationToken)
@@ -255,15 +295,24 @@ internal sealed class NsdPeerDiscoverySession : IPeerDiscoverySession
         {
             await foreach (var serviceInfo in _pendingResolves.Reader.ReadAllAsync(cancellationToken))
             {
-                var peer = await TryResolveAsync(serviceInfo, cancellationToken);
-                if (peer is not null)
+                try
                 {
-                    _peers.Writer.TryWrite(peer);
+                    var peer = await TryResolveAsync(serviceInfo, cancellationToken);
+                    if (peer is not null)
+                    {
+                        _peers.Writer.TryWrite(peer);
+                    }
+                    else
+                    {
+                        // Resolve не удался: позволяем повторное обнаружение этого сервиса.
+                        ForgetService(serviceInfo.ServiceName);
+                    }
                 }
-                else
+                finally
                 {
-                    // Resolve не удался: позволяем повторное обнаружение этого сервиса.
-                    ForgetService(serviceInfo.ServiceName);
+                    // NsdServiceInfo из NSD-listener принадлежит сессии: освобождаем после
+                    // resolve (имя прочитано выше в ForgetService до Dispose).
+                    serviceInfo.Dispose();
                 }
             }
         }
@@ -292,13 +341,25 @@ internal sealed class NsdPeerDiscoverySession : IPeerDiscoverySession
     [SupportedOSPlatform("android34.0")]
     private async Task<DiscoveredPeer?> ResolveWithCallbackAsync(NsdServiceInfo serviceInfo, CancellationToken cancellationToken)
     {
-        var executor = Java.Util.Concurrent.Executors.NewSingleThreadExecutor();
-        ArgumentNullException.ThrowIfNull(executor);
+        // Один executor на сессию discovery: создание отдельного потока на каждый resolve
+        // расходует ресурсы при частом discovery; освобождается в Stop/Dispose.
+        Java.Util.Concurrent.IExecutorService executor;
+        try
+        {
+            executor = GetOrCreateResolveExecutor();
+        }
+        catch (Exception exception)
+        {
+            Log.Warn(LogTag, "NSD resolve executor unavailable: " + exception.GetType().Name);
+            return null;
+        }
+
         var callback = new ServiceInfoCallback(ResolveTimeout);
+        NsdServiceInfo? resolved = null;
         try
         {
             _nsd.RegisterServiceInfoCallback(serviceInfo, executor, callback);
-            var resolved = await callback.Result.Task.WaitAsync(ResolveTimeout, cancellationToken);
+            resolved = await callback.Result.Task.WaitAsync(ResolveTimeout, cancellationToken).ConfigureAwait(false);
             return CreatePeer(resolved);
         }
         catch (TimeoutException)
@@ -317,9 +378,61 @@ internal sealed class NsdPeerDiscoverySession : IPeerDiscoverySession
                 Log.Warn(LogTag, "NSD UnregisterServiceInfoCallback failed: " + exception.GetType().Name);
             }
 
-            executor.Shutdown();
             callback.Dispose();
-            executor.Dispose();
+
+            // NsdServiceInfo из ServiceInfoCallback — отдельный Java-объект сессии; поля уже
+            // скопированы в DiscoveredPeer внутри CreatePeer, дальше он не используется.
+            resolved?.Dispose();
+        }
+    }
+
+    private Java.Util.Concurrent.IExecutorService GetOrCreateResolveExecutor()
+    {
+        lock (_executorLock)
+        {
+            if (_resolveExecutor is null)
+            {
+                var executor = Java.Util.Concurrent.Executors.NewSingleThreadExecutor();
+                ArgumentNullException.ThrowIfNull(executor);
+                _resolveExecutor = executor;
+            }
+
+            return _resolveExecutor;
+        }
+    }
+
+    private void ShutdownResolveExecutor()
+    {
+        Java.Util.Concurrent.IExecutorService? executor;
+        lock (_executorLock)
+        {
+            executor = _resolveExecutor;
+            _resolveExecutor = null;
+        }
+
+        if (executor is null)
+        {
+            return;
+        }
+
+        try
+        {
+            executor.ShutdownNow();
+        }
+        catch (Exception exception)
+        {
+            Log.Warn(LogTag, "NSD resolve executor shutdown failed: " + exception.GetType().Name);
+        }
+        finally
+        {
+            try
+            {
+                executor.Dispose();
+            }
+            catch (Exception exception)
+            {
+                Log.Warn(LogTag, "NSD resolve executor dispose failed: " + exception.GetType().Name);
+            }
         }
     }
 
@@ -357,7 +470,15 @@ internal sealed class NsdPeerDiscoverySession : IPeerDiscoverySession
             resolver.Dispose();
         }
 
-        return CreatePeer(resolved);
+        try
+        {
+            return CreatePeer(resolved);
+        }
+        finally
+        {
+            // NsdServiceInfo из ResolveListener принадлежит сессии; поля скопированы в CreatePeer.
+            resolved?.Dispose();
+        }
     }
 
     private static DiscoveredPeer? CreatePeer(NsdServiceInfo? resolved)
@@ -446,12 +567,14 @@ internal sealed class NsdPeerDiscoverySession : IPeerDiscoverySession
     {
         if (Volatile.Read(ref _stopped) == 1)
         {
+            serviceInfo.Dispose();
             return;
         }
 
         var name = serviceInfo.ServiceName;
         if (string.IsNullOrEmpty(name))
         {
+            serviceInfo.Dispose();
             return;
         }
 
@@ -459,6 +582,7 @@ internal sealed class NsdPeerDiscoverySession : IPeerDiscoverySession
         {
             if (!_seenServices.Add(name))
             {
+                serviceInfo.Dispose();
                 return;
             }
 

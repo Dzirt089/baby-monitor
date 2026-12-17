@@ -25,9 +25,13 @@ public sealed record MediaSessionSnapshot
     /// <param name="parentAlarmActive">
     /// Локальная тревога Parent активна; true допустим только для роли Parent.
     /// </param>
+    /// <param name="audioLevelPercent">
+    /// Сглаженный индикатор уровня звука Parent в процентах (0..100); 0 — тишина.
+    /// </param>
     /// <exception cref="ArgumentException">
     /// Некорректная роль, ошибка не по состоянию, неверный формат fingerprint или тревога Parent у Child.
     /// </exception>
+    /// <exception cref="ArgumentOutOfRangeException">Уровень звука вне диапазона 0..100.</exception>
     /// <exception cref="ArgumentNullException">Для состояния Failed не передана ошибка.</exception>
     public MediaSessionSnapshot(
         DeviceRole role,
@@ -37,7 +41,8 @@ public sealed record MediaSessionSnapshot
         SessionHealth? health = null,
         string? sessionId = null,
         MediaSessionTelemetry? telemetry = null,
-        bool parentAlarmActive = false)
+        bool parentAlarmActive = false,
+        int audioLevelPercent = 0)
     {
         if (role is not (DeviceRole.Child or DeviceRole.Parent))
         {
@@ -76,6 +81,14 @@ public sealed record MediaSessionSnapshot
                 nameof(parentAlarmActive));
         }
 
+        if (audioLevelPercent is < 0 or > 100)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(audioLevelPercent),
+                audioLevelPercent,
+                "Уровень звука должен быть в диапазоне 0..100.");
+        }
+
         Role = role;
         State = state;
         Error = error;
@@ -84,6 +97,7 @@ public sealed record MediaSessionSnapshot
         SessionId = sessionId;
         Telemetry = telemetry;
         ParentAlarmActive = parentAlarmActive;
+        AudioLevelPercent = audioLevelPercent;
     }
 
     /// <summary>Роль локального устройства.</summary>
@@ -112,6 +126,13 @@ public sealed record MediaSessionSnapshot
     /// ошибкой. Для роли Child всегда false.
     /// </summary>
     public bool ParentAlarmActive { get; }
+
+    /// <summary>
+    /// Сглаженный индикатор уровня принимаемого звука Parent в процентах (0..100).
+    /// У Child ожидается 0: координатор заполняет уровень только для Parent; конструктор
+    /// валидирует лишь диапазон 0..100.
+    /// </summary>
+    public int AudioLevelPercent { get; }
 
     /// <summary>Сеанс активен (запуск, работа или остановка).</summary>
     public bool IsRunning => State is MediaSessionState.Starting or MediaSessionState.Advertising

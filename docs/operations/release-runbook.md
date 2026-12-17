@@ -5,7 +5,8 @@
 
 ## Уже настроено
 
-- Private repo `Dzirt089/baby-monitor`, default branch `main`.
+- Репозиторий `Dzirt089/baby-monitor`, default branch `main` (видимость репозитория — по решению
+  владельца; см. [store-release-runbook](store-release-runbook.md)).
 - Workflows `CI` и `Release` зарегистрированы на default branch; `Dependabot alerts` и
   `automated security fixes` включены; Actions default permissions = read.
 - Environment `release` создан.
@@ -19,7 +20,8 @@
 
 ## Ограничения плана GitHub (выявлены в bootstrap)
 
-На private-репозитории GitHub Free недоступны:
+На private-репозитории GitHub Free (на момент bootstrap; актуальная видимость репозитория —
+по решению владельца, см. [store-release-runbook](store-release-runbook.md)) недоступны:
 - branch protection / repository rulesets (ответ API: «Upgrade to GitHub Pro or make this
   repository public»);
 - required reviewers для environments («billing plan supports the required reviewers...»);
@@ -60,6 +62,11 @@
    (v0.x; теги не двигаются). Release создаёт workflow, а не агент вручную.
 4. Проверить run workflow `Release`: verify → release job (Environment release), подпись
    постоянным keystore, проверка сертификата/versionCode, SHA-256, GitHub Release с APK и checksum.
+   Дополнительно release job собирает **подписанный store AAB** (artifact `store-aab`, 14 дней)
+   и verify job (при ручном запуске) — **diagnostic unsigned AAB** (artifact `release-dry-run-aab`,
+   7 дней). AAB не прикладывается к GitHub Release и не заменяет side-load APK: он готовится
+   только для ручной публикации в магазин владельцем. Подробности — в
+   [store-release-runbook](store-release-runbook.md). Процедура APK release не меняется.
 5. Если secrets отсутствуют — release job падает до публикации (by design).
 
 ## Правила
@@ -69,3 +76,9 @@
 - Не создавать/не двигать теги из workflow; тег создаёт владелец или делегированный агент
   (v0.x по этому runbook), теги не двигаются.
 - До первого release проверить ApplicationId `io.github.dzirt089.babymonitor` (ADR-0010).
+
+## Ссылки
+
+- [store-release-runbook.md](store-release-runbook.md) — подготовка и ручная загрузка AAB в
+  магазин (owner-gated); artifacts `release-dry-run-aab` / `store-aab`.
+- [008-exit-report.md](008-exit-report.md) — статусы 008 и owner-gated риски.

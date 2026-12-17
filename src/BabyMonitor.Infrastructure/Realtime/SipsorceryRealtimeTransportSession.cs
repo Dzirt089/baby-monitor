@@ -27,6 +27,7 @@ public sealed class SipsorceryRealtimeTransportSession : IRealtimeTransportSessi
     private readonly RTCPeerConnection _peerConnection;
     private readonly Channel<byte[]> _sendQueue;
     private readonly Channel<ReceivedAudioFrame> _receiveQueue;
+    private readonly RtpSequenceTracker _rtpSequenceTracker = new();
     private readonly CancellationTokenSource _lifetimeCts = new();
     private readonly TimeProvider _timeProvider;
     private readonly TimeSpan _heartbeatInterval;
@@ -290,8 +291,11 @@ public sealed class SipsorceryRealtimeTransportSession : IRealtimeTransportSessi
             return;
         }
 
+        // Разрыв RTP-последовательности сообщается координатору для in-band FEC-восстановления.
+        var lostFramesBefore = _rtpSequenceTracker.Observe((ushort)rtpPacket.Header.SequenceNumber);
+
         // Bounded drop-oldest: при перегрузке старые кадры теряются, transport-поток не блокируется.
-        _receiveQueue.Writer.TryWrite(new ReceivedAudioFrame(payload.ToArray()));
+        _receiveQueue.Writer.TryWrite(new ReceivedAudioFrame(payload.ToArray(), lostFramesBefore));
     }
 
     private void OnConnectionStateChanged(RTCPeerConnectionState state)

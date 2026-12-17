@@ -14,20 +14,30 @@
             android:id="@+id/pairing_status"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:accessibilityLiveRegion="polite"
             android:text="@string/pairing_state_idle"
-            android:textSize="24sp"
-            android:textStyle="bold" />
+            android:textAppearance="@style/TextAppearance.BabyMonitor.Headline" />
+
+        <!-- Пошаговая подсказка для сценария двух телефонов; скрывается на Completed/Failed. -->
+        <TextView
+            android:id="@+id/pairing_step"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:accessibilityLiveRegion="polite"
+            android:textAppearance="@style/TextAppearance.BabyMonitor.Caption" />
 
         <TextView
             android:id="@+id/pairing_note"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
-            android:textSize="15sp" />
+            android:textAppearance="@style/TextAppearance.BabyMonitor.Body" />
 
         <ProgressBar
             android:id="@+id/pairing_progress"
             style="?android:attr/progressBarStyleHorizontal"
+            android:contentDescription="@string/pairing_progress_cd"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
@@ -39,8 +49,9 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
+            android:accessibilityLiveRegion="assertive"
+            android:textAppearance="@style/TextAppearance.BabyMonitor.Body"
             android:textColor="@color/monitoring_error_color"
-            android:textSize="14sp"
             android:visibility="gone" />
 
         <!-- Камера: показывается только по явному действию и скрывается после распознавания. -->
@@ -62,8 +73,9 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_gravity="top"
+                android:background="@drawable/bg_camera_hint_scrim"
                 android:gravity="center"
-                android:padding="8dp"
+                android:padding="12dp"
                 android:text="@string/pairing_camera_hint"
                 android:textColor="@android:color/white"
                 android:textSize="14sp" />
@@ -71,11 +83,11 @@
 
         <Button
             android:id="@+id/pairing_camera_cancel"
+            style="@style/Widget.BabyMonitor.Button.Secondary"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
             android:contentDescription="@string/pairing_camera_cancel"
-            android:minHeight="56dp"
             android:text="@string/pairing_camera_cancel"
             android:visibility="gone" />
 
@@ -84,7 +96,10 @@
             android:id="@+id/pairing_child_section"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:background="@drawable/bg_card"
             android:orientation="vertical"
+            android:padding="@dimen/card_padding"
             android:visibility="gone">
 
             <ImageView
@@ -92,7 +107,6 @@
                 android:layout_width="256dp"
                 android:layout_height="256dp"
                 android:layout_gravity="center_horizontal"
-                android:layout_marginTop="16dp"
                 android:background="@android:color/white"
                 android:contentDescription="@string/pairing_child_qr_cd"
                 android:padding="8dp"
@@ -104,7 +118,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
                 android:gravity="center"
-                android:textSize="14sp" />
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Caption" />
         </LinearLayout>
 
         <!-- Parent: QR ответа для Child. -->
@@ -112,16 +126,18 @@
             android:id="@+id/pairing_parent_section"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:background="@drawable/bg_card"
             android:orientation="vertical"
+            android:padding="@dimen/card_padding"
             android:visibility="gone">
 
             <TextView
                 android:id="@+id/pairing_response_note"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
                 android:text="@string/pairing_parent_response_note"
-                android:textSize="15sp"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Body"
                 android:visibility="gone" />
 
             <ImageView
@@ -142,15 +158,17 @@
             android:id="@+id/pairing_scan_controls"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:background="@drawable/bg_card"
             android:orientation="vertical"
+            android:padding="@dimen/card_padding"
             android:visibility="gone">
 
             <Button
                 android:id="@+id/pairing_scan"
+                style="@style/Widget.BabyMonitor.Button.Primary"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                android:minHeight="56dp"
                 android:text="@string/pairing_scan_parent_invitation" />
 
             <TextView
@@ -159,7 +177,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
                 android:text="@string/pairing_paste_hint"
-                android:textSize="13sp" />
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Caption" />
 
             <EditText
                 android:id="@+id/pairing_paste"
@@ -167,20 +185,25 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
                 android:autofillHints=""
-                android:hint="@string/pairing_paste_apply"
+                android:background="@drawable/bg_input"
+                android:hint="@string/pairing_paste_field_hint"
                 android:importantForAutofill="no"
                 android:inputType="textPassword"
                 android:maxLines="2"
+                android:minHeight="48dp"
                 android:minLines="1"
+                android:padding="12dp"
+                android:textColor="@color/on_surface"
+                android:textColorHint="@color/on_surface_variant"
                 android:textSize="14sp" />
 
             <Button
                 android:id="@+id/pairing_paste_apply"
+                style="@style/Widget.BabyMonitor.Button.Secondary"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
                 android:contentDescription="@string/pairing_paste_apply"
-                android:minHeight="56dp"
                 android:text="@string/pairing_paste_apply" />
         </LinearLayout>
 
@@ -189,8 +212,10 @@
             android:id="@+id/pairing_verification_section"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="vertical"
             android:layout_marginTop="16dp"
+            android:background="@drawable/bg_card"
+            android:orientation="vertical"
+            android:padding="@dimen/card_padding"
             android:visibility="gone">
 
             <TextView
@@ -198,13 +223,14 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:text="@string/pairing_code_label"
-                android:textSize="16sp" />
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Title" />
 
             <TextView
                 android:id="@+id/pairing_verification_code"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
+                android:fontFamily="monospace"
                 android:gravity="center"
                 android:letterSpacing="0.25"
                 android:textSize="40sp"
@@ -216,24 +242,24 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
                 android:text="@string/pairing_code_note"
-                android:textSize="14sp" />
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Caption" />
 
             <Button
                 android:id="@+id/pairing_confirm"
+                style="@style/Widget.BabyMonitor.Button.Primary"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="16dp"
                 android:contentDescription="@string/pairing_confirm"
-                android:minHeight="56dp"
                 android:text="@string/pairing_confirm" />
 
             <Button
                 android:id="@+id/pairing_reject"
+                style="@style/Widget.BabyMonitor.Button.Secondary"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
                 android:contentDescription="@string/pairing_reject"
-                android:minHeight="56dp"
                 android:text="@string/pairing_reject" />
         </LinearLayout>
 
@@ -242,8 +268,10 @@
             android:id="@+id/pairing_trusted_section"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="vertical"
             android:layout_marginTop="16dp"
+            android:background="@drawable/bg_card"
+            android:orientation="vertical"
+            android:padding="@dimen/card_padding"
             android:visibility="gone">
 
             <TextView
@@ -251,52 +279,42 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:text="@string/pairing_trusted_title"
-                android:textSize="18sp"
-                android:textStyle="bold" />
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Title" />
 
             <TextView
                 android:id="@+id/pairing_trusted_info"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
-                android:textSize="14sp" />
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Body" />
 
             <Button
                 android:id="@+id/pairing_continue_monitoring"
+                style="@style/Widget.BabyMonitor.Button.Primary"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="16dp"
                 android:contentDescription="@string/pairing_continue_monitoring"
-                android:minHeight="56dp"
                 android:text="@string/pairing_continue_monitoring" />
 
             <Button
                 android:id="@+id/pairing_repair"
+                style="@style/Widget.BabyMonitor.Button.Secondary"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
                 android:contentDescription="@string/pairing_repair"
-                android:minHeight="56dp"
                 android:text="@string/pairing_repair" />
 
             <Button
                 android:id="@+id/pairing_forget"
+                style="@style/Widget.BabyMonitor.Button.Secondary"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
                 android:contentDescription="@string/pairing_forget"
-                android:minHeight="56dp"
                 android:text="@string/pairing_forget" />
         </LinearLayout>
-
-        <Button
-            android:id="@+id/pairing_skip"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="24dp"
-            android:contentDescription="@string/pairing_skip"
-            android:minHeight="56dp"
-            android:text="@string/pairing_skip" />
 
         <TextView
             android:id="@+id/pairing_media_note"
@@ -305,15 +323,15 @@
             android:layout_marginTop="16dp"
             android:gravity="center"
             android:text="@string/pairing_media_note"
-            android:textSize="13sp" />
+            android:textAppearance="@style/TextAppearance.BabyMonitor.Caption" />
 
         <Button
             android:id="@+id/pairing_back"
+            style="@style/Widget.BabyMonitor.Button.Text"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
             android:contentDescription="@string/pairing_back"
-            android:minHeight="56dp"
             android:text="@string/pairing_back" />
     </LinearLayout>
 </ScrollView>

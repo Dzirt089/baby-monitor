@@ -9,6 +9,7 @@ using Android.Media;
 using Android.OS;
 using Android.Util;
 using Android.Views;
+using BabyMonitor.Application.Pairing;
 using ZXing;
 using AndroidSize = global::Android.Util.Size;
 using Environment = System.Environment;
@@ -37,6 +38,7 @@ public sealed class QrCameraScanner : IDisposable
     private const int DefaultReaderWidth = 640;
     private const int DefaultReaderHeight = 480;
     private const int StopJoinTimeoutMilliseconds = 2000;
+    private const int DecodeThrottleMilliseconds = 100;
 
     /// <summary>Верхняя граница площади кадра чтения: 720p достаточно для QR и дешевле по CPU.</summary>
     private const long MaxReaderPixels = 1280L * 720L;
@@ -65,6 +67,7 @@ public sealed class QrCameraScanner : IDisposable
     private int _handlerManagedThreadId;
     private int _detectedRaised;
     private int _decodeErrorLogged;
+    private readonly DecodeThrottle _decodeThrottle = new(TimeSpan.FromMilliseconds(DecodeThrottleMilliseconds));
     private bool _running;
     private bool _stopRequested;
     private bool _disposed;
@@ -145,6 +148,8 @@ public sealed class QrCameraScanner : IDisposable
                 _detectedRaised = 0;
                 _decodeErrorLogged = 0;
                 _handlerManagedThreadId = 0;
+                // Новое сканирование: первый кадр всегда декодируется (throttle ещё не активен).
+                _decodeThrottle.Reset();
             }
 
             if (_context.CheckSelfPermission(global::Android.Manifest.Permission.Camera) != Permission.Granted)
@@ -679,7 +684,12 @@ public sealed class QrCameraScanner : IDisposable
                 return;
             }
 
-            payload = TryDecode(image);
+            // Throttle ZXing: декодируем не чаще ~10 Гц, чтобы не грузить CPU/батарею; пропущенный
+            // кадр всё равно закрывается в finally ниже, а буферы остаются переиспользуемыми.
+            if (_decodeThrottle.TryAcquire(Environment.TickCount64))
+            {
+                payload = TryDecode(image);
+            }
         }
         catch (Exception exception)
         {

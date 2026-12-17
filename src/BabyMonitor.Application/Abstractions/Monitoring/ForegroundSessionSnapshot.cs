@@ -15,6 +15,7 @@ public sealed record ForegroundSessionSnapshot
     /// <param name="state">Состояние foreground-сессии.</param>
     /// <param name="error">Ошибка только для состояния Failed.</param>
     /// <param name="media">Снимок media-сеанса (005 phase 2) либо null, если media ещё не запускалась.</param>
+    /// <param name="parentAlarmAcknowledged">Тревога Parent подтверждена пользователем («Понял»).</param>
     /// <exception cref="ArgumentException">
     /// Роль Unknown, Error передан для не-Failed состояния или media.Role не совпадает с role.
     /// </exception>
@@ -23,7 +24,8 @@ public sealed record ForegroundSessionSnapshot
         DeviceRole role,
         MonitoringForegroundState state,
         Error? error = null,
-        MediaSessionSnapshot? media = null)
+        MediaSessionSnapshot? media = null,
+        bool parentAlarmAcknowledged = false)
     {
         if (role is not (DeviceRole.Child or DeviceRole.Parent))
         {
@@ -44,26 +46,37 @@ public sealed record ForegroundSessionSnapshot
             throw new ArgumentException("Media-снимок должен относиться к той же роли.", nameof(media));
         }
 
+        if (parentAlarmAcknowledged && role is not DeviceRole.Parent)
+        {
+            throw new ArgumentException(
+                "Подтверждение тревоги Parent допустимо только для роли Parent.",
+                nameof(parentAlarmAcknowledged));
+        }
+
         Role = role;
         State = state;
         Error = error;
         Media = media;
+        ParentAlarmAcknowledged = parentAlarmAcknowledged;
     }
 
     /// <summary>Роль устройства (Child или Parent).</summary>
-    public DeviceRole Role { get; }
+    public DeviceRole Role { get; init; }
 
     /// <summary>Состояние foreground-сессии.</summary>
-    public MonitoringForegroundState State { get; }
+    public MonitoringForegroundState State { get; init; }
 
     /// <summary>Типизированная ошибка для состояния Failed.</summary>
-    public Error? Error { get; }
+    public Error? Error { get; init; }
 
     /// <summary>
     /// Снимок media-сеанса (005 phase 2): состояние signaling/media/audio без аудиоданных и
     /// секретов. null, если media ещё не запускалась (например, до v0.3.0-интеграции).
     /// </summary>
-    public MediaSessionSnapshot? Media { get; }
+    public MediaSessionSnapshot? Media { get; init; }
+
+    /// <summary>Пользователь подтвердил тревогу Parent («Понял»); для Child всегда false.</summary>
+    public bool ParentAlarmAcknowledged { get; init; }
 
     /// <summary>Терминальное ли состояние (Stopped или Failed).</summary>
     public bool IsTerminal => State is MonitoringForegroundState.Stopped or MonitoringForegroundState.Failed;
