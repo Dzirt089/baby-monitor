@@ -138,6 +138,104 @@ public sealed class MobileCodeQualityTests
         Assert.Contains("QuietThresholdDb", options, StringComparison.Ordinal);
         Assert.Contains("QuietThresholdDb", detector, StringComparison.Ordinal);
     }
+    /// <summary>
+    /// Guard F13 (Task 14): файл в src/BabyMonitor.Application/Media/ не должен разрастаться —
+    /// не больше 1200 строк. Пустые строки и комментарии считаются: лимит консервативный.
+    /// </summary>
+    [Fact]
+    public void Файлы_Media_Application_не_превышают_1200_строк()
+    {
+        const int maxLines = 1200;
+        var mediaDirectory = ArchitectureTestSupport.GetPathFromRoot("src/BabyMonitor.Application/Media");
+        var violations = new List<string>();
+
+        foreach (var filePath in ArchitectureTestSupport.FindCSharpFiles(mediaDirectory))
+        {
+            var lineCount = File.ReadAllLines(filePath, Encoding.UTF8).Length;
+            if (lineCount > maxLines)
+            {
+                violations.Add(
+                    $"{Path.GetRelativePath(ArchitectureTestSupport.FindRepositoryRoot(), filePath)}: {lineCount} строк > {maxLines}");
+            }
+        }
+
+        Assert.True(
+            violations.Count == 0,
+            "Файл в Application/Media не должен превышать 1200 строк — выносите класс или partial-часть: " +
+            ArchitectureTestSupport.FormatList(violations));
+    }
+
+    /// <summary>
+    /// Guard F13 (Task 14): MonitoringMediaCoordinator разбит на partial-файлы; каждый
+    /// MonitoringMediaCoordinator*.cs — часть partial-класса, головной файл объявляет
+    /// «sealed partial class», а поля состояния объявлены только в головном файле (без дублей).
+    /// </summary>
+    [Fact]
+    public void Partial_части_координатора_без_дублей_полей_состояния()
+    {
+        var mediaDirectory = ArchitectureTestSupport.GetPathFromRoot("src/BabyMonitor.Application/Media");
+        var coordinatorFiles = ArchitectureTestSupport.FindCSharpFiles(mediaDirectory)
+            .Where(path => Path.GetFileName(path).StartsWith("MonitoringMediaCoordinator", StringComparison.Ordinal)
+                && Path.GetFileName(path).EndsWith(".cs", StringComparison.Ordinal))
+            .OrderBy(path => path, StringComparer.Ordinal)
+            .ToList();
+        var violations = new List<string>();
+
+        Assert.True(
+            coordinatorFiles.Count > 1,
+            "Координатор должен быть разбит на partial-файлы (Task 14/F13).");
+
+        var mainFile = Path.Combine(mediaDirectory, "MonitoringMediaCoordinator.cs");
+        var fieldOwners = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var filePath in coordinatorFiles)
+        {
+            var fileName = Path.GetFileName(filePath);
+            var source = ReadSource(RelativePath(filePath));
+            var isMain = ArchitectureTestSupport.PathComparer.Equals(filePath, mainFile);
+
+            if (isMain)
+            {
+                Assert.Contains("sealed partial class MonitoringMediaCoordinator", source, StringComparison.Ordinal);
+            }
+            else
+            {
+                if (!Regex.IsMatch(source, @"\bpartial\s+class\s+MonitoringMediaCoordinator\b"))
+                {
+                    violations.Add($"{fileName}: не объявляет partial class MonitoringMediaCoordinator");
+                }
+            }
+
+            foreach (Match match in Regex.Matches(
+                         source,
+                         @"^\s*(?:private|protected|internal)\s+(?!static\b|const\b|readonly\b)(?:[\w<>?\[\],.]+\s+)+(_\w+)\s*(?:=|;)",
+                         RegexOptions.Multiline))
+            {
+                var fieldName = match.Groups[1].Value;
+                if (fieldOwners.TryGetValue(fieldName, out var owner) && !string.Equals(owner, fileName, StringComparison.Ordinal))
+                {
+                    violations.Add($"{fileName}: поле состояния '{fieldName}' дублирует объявление из {owner}");
+                }
+                else
+                {
+                    fieldOwners[fieldName] = fileName;
+                }
+
+                if (!isMain)
+                {
+                    violations.Add($"{fileName}: изменяемое поле состояния '{fieldName}' должно быть только в головном файле MonitoringMediaCoordinator.cs");
+                }
+            }
+        }
+
+        Assert.True(
+            violations.Count == 0,
+            "Partial-части MonitoringMediaCoordinator без дублей полей состояния: " +
+            ArchitectureTestSupport.FormatList(violations));
+    }
+
+    private static string RelativePath(string absolutePath) =>
+        Path.GetRelativePath(ArchitectureTestSupport.FindRepositoryRoot(), absolutePath);
+
     private static string ReadAppSource(string fileName) =>
         ReadSource("src/BabyMonitor.App/" + fileName);
 

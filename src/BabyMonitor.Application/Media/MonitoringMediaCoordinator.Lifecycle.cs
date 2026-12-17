@@ -1,0 +1,300 @@
+using BabyMonitor.Application.Abstractions.Audio;
+using BabyMonitor.Application.Abstractions.Connectivity;
+using BabyMonitor.Application.Abstractions.Discovery;
+using BabyMonitor.Application.Abstractions.Realtime;
+using BabyMonitor.Application.Monitoring;
+using BabyMonitor.Application.Results;
+using BabyMonitor.Domain.Devices;
+using BabyMonitor.Domain.Sessions;
+
+namespace BabyMonitor.Application.Media;
+
+public sealed partial class MonitoringMediaCoordinator
+{
+    private async Task FinalizeRunAsync(Error? unexpected)
+    {
+        // Публикация терминального снимка сериализуется с публикацией Stopping (StopAsync):
+        // порядок Starting→Stopping→Stopped и отсутствие событий после terminal (T048 MEDIUM-A).
+        await _terminalPublicationGate.WaitAsync();
+        try
+        {
+            FinalizeRunCore(unexpected);
+        }
+        finally
+        {
+            _terminalPublicationGate.Release();
+        }
+    }
+
+    private void FinalizeRunCore(Error? unexpected)
+    {
+        // Терминальный Stopped не должен показывать тревогу; для Parent+Failed флаг форсируется
+        // при построении снимка. Reset вне _sync: AlarmChanged-обработчик сам берёт _sync.
+        _parentLossAlarm.Reset();
+        CancellationTokenSource? runCts;
+        MediaSessionSnapshot? terminalSnapshot = null;
+        EventHandler<MediaSessionSnapshot>? handler = null;
+
+        lock (_sync)
+        {
+            runCts = _runCts;
+            _runCts = null;
+            _attemptCts = null;
+            _transportState = null;
+            _captureActive = false;
+            _playbackActive = false;
+            _mediaAlarmActive = false;
+            _healthMonitor.Reset();
+            _audioLevelPercent = 0;
+            _lastAudioLevelPublishAtUnixMilliseconds = -1;
+
+            if (_session is { } session && !session.IsTerminal)
+            {
+                if (_stopRequested)
+                {
+                    if (session.State is MonitoringState.Stopping)
+                    {
+                        session.MarkStopped();
+                    }
+
+                    terminalSnapshot = SetSnapshotLocked(MediaSessionState.Stopped, null);
+                }
+                else
+                {
+                    var error = unexpected ?? new Error(
+                        MediaSessionErrorCodes.AdapterFailure,
+                        "Media-сеанс завершился без явной причины.");
+                    if (session.State is MonitoringState.Stopping)
+                    {
+                        session.MarkStopped();
+                    }
+                    else
+                    {
+                        session.MarkFailed(DisconnectReason.TransportError);
+                    }
+
+                    terminalSnapshot = SetSnapshotLocked(MediaSessionState.Failed, error);
+                }
+            }
+            else if (_snapshot is { } current && !current.IsTerminal)
+            {
+                terminalSnapshot = SetSnapshotLocked(
+                    _stopRequested ? MediaSessionState.Stopped : MediaSessionState.Failed,
+                    _stopRequested ? null : unexpected ?? new Error(
+                        MediaSessionErrorCodes.AdapterFailure,
+                        "Media-сеанс завершился без явной причины."));
+            }
+
+            handler = SnapshotChanged;
+        }
+
+        // Разблокируем StartAsync, если запуск так и не дошёл до готовности.
+        var startFailure = terminalSnapshot is { State: MediaSessionState.Failed } failed
+            ? Result<MediaSessionSnapshot>.Failure(failed.Error!)
+            : Result<MediaSessionSnapshot>.Failure(new Error(
+                MediaSessionErrorCodes.InvalidState,
+                "Запуск media-сеанса завершился до готовности."));
+        _startTcs?.TrySetResult(startFailure);
+
+        runCts?.Dispose();
+
+        if (terminalSnapshot is not null)
+        {
+            handler?.Invoke(this, terminalSnapshot);
+        }
+    }
+
+    private void OnNetworkChanged(object? sender, EventArgs e)
+    {
+        CancellationTokenSource? attempt;
+        lock (_sync)
+        {
+            if (_disposed || _runTask is null || _runTask.IsCompleted)
+            {
+                return;
+            }
+
+            attempt = _attemptCts;
+        }
+
+        try
+        {
+            attempt?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Попытка уже завершилась и освободила CTS: отменять нечего.
+        }
+    }
+
+    private void RegisterAttempt(CancellationTokenSource attemptCts)
+    {
+        lock (_sync)
+        {
+            _attemptCts = attemptCts;
+        }
+    }
+
+    private void UnregisterAttempt(CancellationTokenSource attemptCts)
+    {
+        lock (_sync)
+        {
+            if (ReferenceEquals(_attemptCts, attemptCts))
+            {
+                _attemptCts = null;
+            }
+        }
+    }
+
+    private async Task CancelRunAndWaitAsync()
+    {
+        Task? runTask;
+        CancellationTokenSource? runCts;
+        lock (_sync)
+        {
+            _stopRequested = true;
+            runTask = _runTask;
+            runCts = _runCts;
+        }
+
+        CancelQuietly(runCts);
+
+        if (runTask is not null && !runTask.IsCompleted)
+        {
+            try
+            {
+                await runTask;
+            }
+            catch (OperationCanceledException)
+            {
+                // Отмена запуска — ожидаемое завершение.
+            }
+        }
+    }
+
+    private static void CancelQuietly(CancellationTokenSource? cts)
+    {
+        if (cts is null)
+        {
+            return;
+        }
+
+        try
+        {
+            cts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Сеанс уже завершился и освободил CTS: отменять нечего.
+        }
+    }
+
+    private static async Task CancelAndObserveAsync(CancellationTokenSource cts, Task pending)
+    {
+        await cts.CancelAsync();
+        try
+        {
+            await pending;
+        }
+        catch (OperationCanceledException)
+        {
+            // Ожидание кадра отменено нами — исход сеанса уже определён ошибкой transport/media.
+        }
+    }
+
+    private void OnHeartbeat(bool[] heartbeatSeen)
+    {
+        // Обработчик вызывается потоком транспорта: только короткие неблокирующие обновления.
+        Volatile.Write(ref heartbeatSeen[0], true);
+        _healthMonitor.MarkHeartbeat();
+        _parentLossAlarm.ReportPeerAlive();
+    }
+
+    private void EvaluateParentAlarm()
+    {
+        if (Volatile.Read(ref _disposed) || Volatile.Read(ref _stopRequested))
+        {
+            return;
+        }
+
+        if (_role is DeviceRole.Parent)
+        {
+            _parentLossAlarm.Evaluate();
+        }
+    }
+
+    private void OnParentAlarmChanged(object? sender, bool raised)
+    {
+        MediaSessionSnapshot? snapshot = null;
+        EventHandler<MediaSessionSnapshot>? handler = null;
+        lock (_sync)
+        {
+            if (_disposed
+                || _role is not DeviceRole.Parent
+                || _stopRequested
+                || _session is null
+                || _snapshot is not { } current)
+            {
+                return;
+            }
+
+            // Alarm меняет только флаг в снимке: State/Error/Health остаются прежними, чтобы UI
+            // показывал тревогу в текущем состоянии сеанса (MediaFlowing/Degraded/Reconnecting).
+            var updated = CreateSnapshotLocked(current.State, current.Error);
+            if (updated.ParentAlarmActive == current.ParentAlarmActive)
+            {
+                return;
+            }
+
+            _snapshot = updated;
+            snapshot = updated;
+            handler = SnapshotChanged;
+        }
+
+        if (snapshot is not null)
+        {
+            handler?.Invoke(this, snapshot);
+        }
+    }
+
+    private void ActivateMediaAlarm(long attemptGeneration)
+    {
+        if (_role is not DeviceRole.Parent)
+        {
+            return;
+        }
+
+        MediaSessionSnapshot? snapshot = null;
+        EventHandler<MediaSessionSnapshot>? handler = null;
+        lock (_sync)
+        {
+            if (_disposed
+                || _stopRequested
+                || Volatile.Read(ref _attemptGeneration) != attemptGeneration
+                || _session is null
+                || _snapshot is not { } current)
+            {
+                return;
+            }
+
+            // Media watchdog текущей попытки: тревога Parent поднимается по media loss независимо
+            // от heartbeat (FR-002 007) и публикуется без смены State; state Degraded/Reconnecting
+            // увидит флаг в следующих снимках.
+            _mediaAlarmActive = true;
+            var updated = CreateSnapshotLocked(current.State, current.Error);
+            if (updated.ParentAlarmActive == current.ParentAlarmActive)
+            {
+                return;
+            }
+
+            _snapshot = updated;
+            snapshot = updated;
+            handler = SnapshotChanged;
+        }
+
+        if (snapshot is not null)
+        {
+            handler?.Invoke(this, snapshot);
+        }
+    }
+}
