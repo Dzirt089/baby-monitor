@@ -83,15 +83,15 @@
   - `public readonly record struct AttentionEndResult(bool AbandonFocus, bool ResumeOutput)`
 - `EndAttention()` сбрасывает `AttentionDesired/DuckActive/AttentionActive`, но **не трогает `FocusLost`**; `ResumeOutput == !FocusLost && !CallPaused`; `UpdateCallState(false)` после `true` сбрасывает `FocusLost`.
 
-- [ ] **Step 1: Написать падающие тесты** в `PlaybackFocusStateTests.cs`:
+- [x] **Step 1: Написать падающие тесты** в `PlaybackFocusStateTests.cs`:
   - `После_внешнего_Loss_EndAttention_не_снимает_фокусную_паузу`: `BeginAttention(); OnAttentionFocusGranted(); OnFocusLost(); var end = EndAttention(); Assert.False(end.ResumeOutput); Assert.True(state.FocusLost); Assert.False(state.CanOutput);`
   - `После_Gain_вывод_возобновляется`: `...OnFocusLost(); OnFocusGained(); EndAttention()` → `ResumeOutput == true`.
   - `LossTransientCanDuck_поднимает_duck_и_EndAttention_его_сбрасывает`.
   - `Окончание_звонка_снимает_focusLost`: `UpdateCallState(true)`, `OnFocusLost()`, `UpdateCallState(false)` → `false` и `FocusLost == false`.
-- [ ] **Step 2: Запустить** `dotnet test ... --filter "FullyQualifiedName~PlaybackFocusStateTests"` — Expected: FAIL (тип отсутствует).
-- [ ] **Step 3: Реализовать `PlaybackFocusState`** (volatile-поля или `Interlocked`, без Android-типов) и переписать `AndroidAudioPlaybackSession` на него: заменить int-поля `_attentionDesired/_attentionActive/_focusLost/_duckActive/_callPaused` на `private readonly PlaybackFocusState _focusState = new();`; в `SetAttention(false)` вызывать `EndAttention()` и **убрать** `Interlocked.Exchange(ref _focusLost, 0)`; `ResumeIfPossible`/writer loop проверяют `_focusState.CanOutput`; `TryAcquireAttentionFocus` — `AttentionDesired/AttentionActive`; `OnAudioFocusLost/Gained/LossTransientCanDuck` и `RefreshCallState` — соответствующие методы; в `StopCoreAsync` — `_focusState.Reset()`.
-- [ ] **Step 4: Запустить** тесты PlaybackFocusState и `dotnet build ... -c Release` — Expected: PASS, 0/0.
-- [ ] **Step 5: Commit** `git add src/BabyMonitor.Application/Media/PlaybackFocusState.cs tests/BabyMonitor.Application.Tests/Media/PlaybackFocusStateTests.cs src/BabyMonitor.Platform.Android/Audio/AndroidAudioPlaybackSession.cs && git commit -m "fix(audio): не снимать focusLost при завершении attention"`.
+- [x] **Step 2: Запустить** `dotnet test ... --filter "FullyQualifiedName~PlaybackFocusStateTests"` — Expected: FAIL (тип отсутствует).
+- [x] **Step 3: Реализовать `PlaybackFocusState`** (volatile-поля или `Interlocked`, без Android-типов) и переписать `AndroidAudioPlaybackSession` на него: заменить int-поля `_attentionDesired/_attentionActive/_focusLost/_duckActive/_callPaused` на `private readonly PlaybackFocusState _focusState = new();`; в `SetAttention(false)` вызывать `EndAttention()` и **убрать** `Interlocked.Exchange(ref _focusLost, 0)`; `ResumeIfPossible`/writer loop проверяют `_focusState.CanOutput`; `TryAcquireAttentionFocus` — `AttentionDesired/AttentionActive`; `OnAudioFocusLost/Gained/LossTransientCanDuck` и `RefreshCallState` — соответствующие методы; в `StopCoreAsync` — `_focusState.Reset()`.
+- [x] **Step 4: Запустить** тесты PlaybackFocusState и `dotnet build ... -c Release` — Expected: PASS, 0/0.
+- [x] **Step 5: Commit** `git add src/BabyMonitor.Application/Media/PlaybackFocusState.cs tests/BabyMonitor.Application.Tests/Media/PlaybackFocusStateTests.cs src/BabyMonitor.Platform.Android/Audio/AndroidAudioPlaybackSession.cs && git commit -m "fix(audio): не снимать focusLost при завершении attention"`.
 
 ---
 
@@ -111,14 +111,14 @@
   - `TimeSpan CurrentDelay { get; }`, `TimeSpan NextDelay()` (возвращает текущий и увеличивает до cap), `void Reset()`
 - Coordinator: локальные `captureBackoff` и `playbackBackoff` на attempt; при неудаче — `nextCaptureRetryAt = now + captureBackoff.NextDelay()` / `playbackRetryDelay = Task.Delay(playbackBackoff.NextDelay(), ...)`; при успешном старте capture/playback — `Reset()`.
 
-- [ ] **Step 1: Написать тесты**:
+- [x] **Step 1: Написать тесты**:
   - `AudioRecoveryBackoffTests.NextDelay_растёт_500_1000_2000_4000_5000_и_дальше_5000` и `Reset_возвращает_500`.
   - Coordinator: `Child_во_время_звонка_пересоздаёт_capture_не_чаще_backoff` — `FakeAudioCapture.EnqueueStartFailure(CaptureUnavailable)` несколько раз; после 3 с fake-времени `harness.Capture.StartCalls <= 4` (а не 7+); после успешного старта следующий отказ снова ретраится через 500 мс.
   - Coordinator: `Parent_во_время_звонка_пересоздаёт_playback_не_чаще_backoff` — то же для `FakeAudioPlayback.StartCalls`.
-- [ ] **Step 2: Запустить** фильтр по новым тестам — Expected: FAIL.
-- [ ] **Step 3: Реализовать класс и подключить** в `RunChildMediaLoopAsync`/`RunParentMediaLoopAsync`, удалить неиспользуемую `AudioRecoveryRetryPeriod`.
-- [ ] **Step 4: Запустить** `dotnet test ... --filter "FullyQualifiedName~AudioRecoveryBackoff|FullyQualifiedName~не_чаще_backoff"` — Expected: PASS.
-- [ ] **Step 5: Commit** `fix(media): backoff переоткрытия аудиоустройства во время звонка`.
+- [x] **Step 2: Запустить** фильтр по новым тестам — Expected: FAIL.
+- [x] **Step 3: Реализовать класс и подключить** в `RunChildMediaLoopAsync`/`RunParentMediaLoopAsync`, удалить неиспользуемую `AudioRecoveryRetryPeriod`.
+- [x] **Step 4: Запустить** `dotnet test ... --filter "FullyQualifiedName~AudioRecoveryBackoff|FullyQualifiedName~не_чаще_backoff"` — Expected: PASS.
+- [x] **Step 5: Commit** `fix(media): backoff переоткрытия аудиоустройства во время звонка`.
 
 ---
 
@@ -134,14 +134,14 @@
 - `StartMediaWatchdog(..., DateTimeOffset connectedAt, bool isReconnect)`; новый `private static readonly TimeSpan ReconnectFirstFrameTimeout = TimeSpan.FromSeconds(8);`; для проверки первого кадра — `var mediaTimeout = isReconnect ? ReconnectFirstFrameTimeout : _healthMonitor.MediaTimeout;` и `now - connectedAt >= mediaTimeout`. `connectedAt` фиксируется при `PublishConnected()` каждой попытки и передаётся в media loop.
 - В parent loop: отдельный `using var receiveCts = CancellationTokenSource.CreateLinkedTokenSource(mediaCts.Token);` для `ReceiveAudioAsync(receiveCts.Token)`; при `TerminalFailure` отменять только `receiveCts` (`CancelAndObserveAsync(receiveCts, moveTask)`), не `mediaCts`; `await received.DisposeAsync()` обернуть в `try/catch (Exception ex) { Log.Warn(...); }` без подмены `AttemptOutcome`.
 
-- [ ] **Step 1: Написать/обновить тесты**:
+- [x] **Step 1: Написать/обновить тесты**:
   - `Parent_на_reconnect_медленный_первый_кадр_не_срывает_попытку_за_2с`: установить сессию, сэмулировать обрыв, на второй попытке после Connected подождать 3 с fake-времени, затем подать первый кадр — состояние не Failed, `StartCalls == 2`, затем MediaFlowing.
   - `Parent_терминальная_ошибка_ретрая_playback_не_маскируется_SessionLost` — заменить/усилить существующий `Parent_не_recoverable_ошибка_ретрая_playback_даёт_terminal_Failed`: проверить `Failed.Error.Code == AudioErrorCodes.PlaybackUnavailable`.
   - Существующий `Parent_без_первого_аудиокадра_уходит_в_reconnect_по_watchdog` оставить для первичной попытки (2 с).
-- [ ] **Step 2: Запустить** новые тесты — Expected: FAIL (3 с срывает попытку; ошибка может подмениться).
-- [ ] **Step 3: Реализовать** изменения в координаторе.
-- [ ] **Step 4: Запустить** `dotnet test ... --filter "FullyQualifiedName~first|FullyQualifiedName~медленный_первый_кадр|FullyQualifiedName~не_маскируется"` — Expected: PASS.
-- [ ] **Step 5: Commit** `fix(media): grace-таймаут первого кадра на reconnect и безопасное завершение попытки`.
+- [x] **Step 2: Запустить** новые тесты — Expected: FAIL (3 с срывает попытку; ошибка может подмениться).
+- [x] **Step 3: Реализовать** изменения в координаторе.
+- [x] **Step 4: Запустить** `dotnet test ... --filter "FullyQualifiedName~first|FullyQualifiedName~медленный_первый_кадр|FullyQualifiedName~не_маскируется"` — Expected: PASS.
+- [x] **Step 5: Commit** `fix(media): grace-таймаут первого кадра на reconnect и безопасное завершение попытки`.
 
 ---
 
@@ -163,15 +163,15 @@
   - `FailUnrecoveredNetwork` остаётся только для первичного старта/первичного ожидания сети.
 - Первичный запуск (нет установленной сессии) сохраняет текущий fast-fail и `MaxAttempts` там, где они применимы.
 
-- [ ] **Step 1: Написать тесты**:
+- [x] **Step 1: Написать тесты**:
   - `ReconnectPolicyTests.GetReconnectDelay_не_падает_после_MaxAttempts_и_держит_кап` — `attempt=100` возвращает не больше `MaxDelay`, `attempt=1` валиден.
   - Coordinator (заменяет `Child_исчерпание_попыток_переподключения_даёт_Failed_по_policy` по D1): `Child_установленная_сессия_ретраит_бесконечно_до_Stop` — `maxAttempts: 2`, 10 последовательных отказов старта транспорта → состояние `Reconnecting`/`Degraded`, не `Failed`; `StopAsync` → `Stopped`.
   - Coordinator (заменяет `Parent_alarm_сохраняется_при_terminal_Failed_после_долгой_потери_WiFi` по D1/D2): `Parent_долгая_потеря_WiFi_ждёт_сеть_и_восстанавливается` — offline, transport fail → Reconnecting; `harness.Time.Advance(TimeSpan.FromMinutes(5))` → всё ещё Reconnecting (не Failed), alarm активен; connectivity online → MediaFlowing, alarm снимается.
   - `Stop_во_время_долгого_ожидания_сети_завершает_loop` — из Reconnecting offline `StopAsync` → Stopped, без зависания.
-- [ ] **Step 2: Запустить** новые тесты — Expected: FAIL (сейчас Failed после лимита/60 с).
-- [ ] **Step 3: Реализовать** `GetReconnectDelay` и `RunSessionAsync`/`WaitForLanNetworkAsync`.
-- [ ] **Step 4: Запустить** все тесты `MonitoringMediaCoordinatorTests` и `ReconnectPolicyTests` — Expected: PASS (остальные существующие тесты не ломаются).
-- [ ] **Step 5: Commit** `feat(reliability): установленная сессия переживает длительную потерю сети без terminal Failed`.
+- [x] **Step 2: Запустить** новые тесты — Expected: FAIL (сейчас Failed после лимита/60 с).
+- [x] **Step 3: Реализовать** `GetReconnectDelay` и `RunSessionAsync`/`WaitForLanNetworkAsync`.
+- [x] **Step 4: Запустить** все тесты `MonitoringMediaCoordinatorTests` и `ReconnectPolicyTests` — Expected: PASS (остальные существующие тесты не ломаются).
+- [x] **Step 5: Commit** `feat(reliability): установленная сессия переживает длительную потерю сети без terminal Failed`.
 
 ---
 
@@ -188,13 +188,13 @@
 **Interfaces:**
 - `public ReconnectPolicy(int maxAttempts = 5, TimeSpan? initialDelay = null, TimeSpan? maxDelay = null, double factor = 2.0, double jitterRatio = 0.2, int jitterSeed = 0)` — сигнатура обратно совместима; `GetDelay(attempt)` и `GetReconnectDelay(attempt)` используют `jitterSeed`; при `seed=0` поведение прежнее для существующих тестов.
 
-- [ ] **Step 1: Написать тесты**:
+- [x] **Step 1: Написать тесты**:
   - `ReconnectPolicyTests.Jitter_с_разными_seed_различается_а_с_одним_детерминирован`.
   - `MonitoringMediaCoordinatorTests.Parent_сто_циклов_обрыва_сети_восстанавливают_MediaFlowing_без_Failed_и_утечки`: цикл 100× (`transport.Fail(media_flow_lost)` → advance fake time через backoff → новый transport/frame → MediaFlowing); assertions: ни одного `Failed`, `Reconnecting`/`MediaFlowing` есть в каждом цикле, счётчики `ReceivedFrames` растут, число незакрытых fake-сессий не растёт (по счётчикам Dispose fake-сессий), время последнего цикла ограничено.
-- [ ] **Step 2: Запустить** тест — Expected: FAIL или падение по лимиту/ресурсам (если зелёный с первого раза — зафиксировать, что старый дефект не воспроизводится на текущем HEAD, и оставить тест как regression guard).
-- [ ] **Step 3: Реализовать** jitterSeed; если стресс-тест красный — диагностика по `superpowers:systematic-debugging` (искать утечку/незакрытые сессии/не сброшенный retry), исправить минимально.
-- [ ] **Step 4: Запустить** тест и полный `MonitoringMediaCoordinatorTests` + `ReconnectPolicyTests` — Expected: PASS.
-- [ ] **Step 5: Commit** `test(reliability): 100-цикловый reconnect и per-instance jitter`.
+- [x] **Step 2: Запустить** тест — Expected: FAIL или падение по лимиту/ресурсам (если зелёный с первого раза — зафиксировать, что старый дефект не воспроизводится на текущем HEAD, и оставить тест как regression guard).
+- [x] **Step 3: Реализовать** jitterSeed; если стресс-тест красный — диагностика по `superpowers:systematic-debugging` (искать утечку/незакрытые сессии/не сброшенный retry), исправить минимально.
+- [x] **Step 4: Запустить** тест и полный `MonitoringMediaCoordinatorTests` + `ReconnectPolicyTests` — Expected: PASS.
+- [x] **Step 5: Commit** `test(reliability): 100-цикловый reconnect и per-instance jitter`.
 
 ---
 
@@ -223,7 +223,7 @@
   - Авто-калибровка: при `!IsAttentionActive` и `attentionRmsDb < LoudThresholdDb` обновлять `_noiseFloorDb = _noiseFloorDb is null ? clamp(rms, -60, -20) : _noiseFloorDb + 0.02 * (clamp(rms) - _noiseFloorDb)`; при активном attention фон не обучается.
   - Вход: окно заполнено `AttackFrames` кадрами и `attentionRmsDb >= effectiveLoud`. Выход: `_consecutiveQuietFrames`, при `attentionRmsDb >= effectiveQuiet` сброс в 0, иначе инкремент и при `>= HoldFrames` — false. `LevelPercent` по-прежнему по peak.
 
-- [ ] **Step 1: Написать тесты**:
+- [x] **Step 1: Написать тесты**:
   - `AudioSensitivityPresetsTests`: пресеты дают пороги `-24/-27/-30/-33/-36`, quiet = loud − 8, `autoCalibrate` пробрасывается; невалидный enum → `ArgumentOutOfRangeException`.
   - `RMS_окно_не_включает_attention_от_одиночных_пиков_в_разных_кадрах`: 10 кадров с одним full-scale сэмплом и тишиной (окно 200 мс RMS ≈ −36.8 dBFS < −30) → false.
   - `DefaultAttackFrames_громких_кадров_подряд_включают_attention` (обновить `Три_громких_кадра_подряд_включают_attention` на цикл `AudioLevelOptions.DefaultAttackFrames`); `Короткий_стук_100мс_не_включает_attention` (5 громких кадров, затем тишина) → false; `Плач_200мс_включает_attention`.
@@ -231,10 +231,10 @@
   - `Авто_калибровка_поднимает_порог_при_шумном_фоне`: `autoCalibrate: true`, 100+ кадров фонового шума ~−42 dBFS → эффективный порог ~−30…−28; звук −29 dBFS не включает attention, а −18 dBFS включает; `Фон_не_обучается_во_время_attention`.
   - `UpdateOptions_меняет_чувствительность_на_лету`: переключение `Normal` → `VeryHigh` позволяет более тихому звуку включить attention без пересоздания детектора; `VeryLow` требует более громкого.
   - Coordinator: `Parent_пресет_чувствительности_применяется_на_лету` — `FakeAudioDetectionSettings.Current` меняется с Normal на VeryHigh, тот же поток кадров, attention появляется только после смены; `Parent_авто_калибровка_включена_в_настройках_по_умолчанию` (проверить, что App-store создаёт options с `AutoCalibrate=true`, можно тестом `AudioDetectionSettingsStore` в Architecture/App? — если недоступно, проверить фабрику опций в Application-тесте).
-- [ ] **Step 2: Запустить** `dotnet test ... --filter "FullyQualifiedName~AudioLevelDetectorTests|FullyQualifiedName~AudioSensitivityPresetsTests"` — Expected: FAIL на новых тестах.
-- [ ] **Step 3: Реализовать** presets/options/detector/coordinator; обновить существующие тесты, закреплявшие атаку 3 кадра, на `DefaultAttackFrames` (пояснить в коммите по D4).
-- [ ] **Step 4: Запустить** тесты детектора и `MonitoringMediaCoordinatorTests` — Expected: PASS.
-- [ ] **Step 5: Commit** `feat(audio): RMS-окно, 200 мс атака, пресеты чувствительности и авто-калибровка фона`.
+- [x] **Step 2: Запустить** `dotnet test ... --filter "FullyQualifiedName~AudioLevelDetectorTests|FullyQualifiedName~AudioSensitivityPresetsTests"` — Expected: FAIL на новых тестах.
+- [x] **Step 3: Реализовать** presets/options/detector/coordinator; обновить существующие тесты, закреплявшие атаку 3 кадра, на `DefaultAttackFrames` (пояснить в коммите по D4).
+- [x] **Step 4: Запустить** тесты детектора и `MonitoringMediaCoordinatorTests` — Expected: PASS.
+- [x] **Step 5: Commit** `feat(audio): RMS-окно, 200 мс атака, пресеты чувствительности и авто-калибровка фона`.
 
 ---
 
@@ -275,18 +275,18 @@
 - `OnnxCryClassifier`: `public OnnxCryClassifier(byte[] modelBytes, OnnxCryModelContract contract)` где `public sealed record OnnxCryModelContract(string InputName, string OutputName, int CryClassIndex, int WindowSamples = 15_600)`; загрузка из `byte[]` (asset уже в памяти — сеть не используется), `InferenceSession.Run` на `ReadOnlySpan<float>`; модель и сессия `IDisposable`, без логов аудио.
 - Coordinator: `attention = cryDetector is { IsReady: true } && settings.CryAiEnabled && cryDetector.IsAvailable ? dspAttention && cryDetector.IsCryConfirmed : dspAttention;` (во время warm-up/без модели — DSP fallback, как в D14).
 
-- [ ] **Step 1: Тесты**:
+- [x] **Step 1: Тесты**:
   - `Pcm48kTo16kResamplerTests`: длина входа/выхода; синус 1 кГц сохраняет частоту/амплитуду в пределах допуска; высокочастотный тон 20 кГц подавляется ≥ 40 дБ; нулевой/полномасштабный вход не выходит за `[-1,1]`.
   - `CryAttentionPolicyTests`: вход только после 2 подтверждений `>= enter`; один высокий кадр не активирует; выход только `< exit`; промежуточная вероятность удерживает; `UpdateThresholds` и `Reset` работают; NaN → 0.
   - `CryDetectorTests` (fake `ICryClassifier` + fake time): `PushFrame` накапливает окно, `AnalyzeOnceAsync` вызывает классификатор с 15 600 сэмплами; `IsReady` false до первого успешного анализа; `IsCryConfirmed` при вероятности 0.9 два раза; смена пресета меняет пороги; `CryAiEnabled=false` → инференс не вызывается, `IsReady=false`; ошибка классификатора → `IsAvailable=false` и повтор через 5 с; `StopAsync`/`DisposeAsync` завершают фоновый цикл без утечек.
   - Coordinator: `Parent_ИИ_подтверждает_плач_и_дукает_плеер` (fake classifier 0.9; DSP громкий → attention true), `Parent_ИИ_отклоняет_громкий_ТВ_и_не_дукает` (DSP громкий, вероятность 0.05 → attention false), `Parent_при_недоступном_ИИ_работает_DSP_fallback` (fake classifier failure → attention true по DSP), `Parent_во_время_прогрева_ИИ_работает_DSP_fallback`.
   - `OnnxCryClassifierTests`: модель из asset загружается (`InferenceSession` создаётся, input name/shape `[1,15600]`, output содержит cry-класс), тишина даёт вероятность < 0.5, ошибки входа возвращают typed failure без исключения наружу.
   - `CryModelAssetTests` (Architecture): asset `cry_yamnet_int8.onnx` лежит в `src/BabyMonitor.App/Assets`, SHA-256 равен константе в `CryModelAssets`, `cry_labels.txt` содержит `Baby cry, infant cry`; в `CryModelAssets`/`MediaSessionFactory` нет `HttpClient`/URL-загрузок модели.
-- [ ] **Step 2: Запустить** `dotnet test ... --filter "FullyQualifiedName~Cry"` — Expected: FAIL (типов/asset нет).
-- [ ] **Step 3:** Подготовить оффлайн-модель: взять YAMNet (Apache-2.0), сконвертировать в ONNX (INT8-квантование для размера/CPU), проверить лицензию и внести в `THIRD-PARTY-NOTICES.md`, положить `cry_yamnet_int8.onnx` и `cry_labels.txt` в `src/BabyMonitor.App/Assets` (BuildAction AndroidAsset), заполнить `docs/product/cry-model-card.md` (источник, SHA-256, shapes, метрики оценки на отложенном наборе: recall плача ≥ 0.85, ложные на речи/ТВ/шуме ≤ 5% окон; если не достигает — модель не включается по умолчанию, решение владельца). Добавить пакет `Microsoft.ML.OnnxRuntime` в `Directory.Packages.props`/Infrastructure и реализовать классы/реземплер/детектор/интеграцию.
-- [ ] **Step 4:** `dotnet test ... --filter "FullyQualifiedName~Cry|FullyQualifiedName~Parent_ИИ|FullyQualifiedName~Parent_при_недоступном"` + `dotnet build ... -c Release` — Expected: PASS, 0/0. Проверить, что в исходниках загрузки модели нет сетевых вызовов (только `Assets.Open`/`byte[]`), модель работает оффлайн.
-- [ ] **Step 5:** Добавить device-пункт: «Авиарежим/без Wi‑Fi: ИИ-плач работает локально; ТВ/речь/шум не duck-ит, плач duck-ит; тумблер ИИ выключает классификатор и остаётся DSP; CPU/батарея за 8 ч в норме; проверить APK на arm64-v8a/armeabi-v7a содержит `libonnxruntime.so` и asset».
-- [ ] **Step 6: Commit** `feat(ai): оффлайн-нейродетектор плача (ONNX Runtime, модель в APK) с DSP-fallback`.
+- [x] **Step 2: Запустить** `dotnet test ... --filter "FullyQualifiedName~Cry"` — Expected: FAIL (типов/asset нет).
+- [x] **Step 3:** Подготовить оффлайн-модель: взять YAMNet (Apache-2.0), сконвертировать в ONNX (INT8-квантование для размера/CPU), проверить лицензию и внести в `THIRD-PARTY-NOTICES.md`, положить `cry_yamnet_int8.onnx` и `cry_labels.txt` в `src/BabyMonitor.App/Assets` (BuildAction AndroidAsset), заполнить `docs/product/cry-model-card.md` (источник, SHA-256, shapes, метрики оценки на отложенном наборе: recall плача ≥ 0.85, ложные на речи/ТВ/шуме ≤ 5% окон; если не достигает — модель не включается по умолчанию, решение владельца). Добавить пакет `Microsoft.ML.OnnxRuntime` в `Directory.Packages.props`/Infrastructure и реализовать классы/реземплер/детектор/интеграцию.
+- [x] **Step 4:** `dotnet test ... --filter "FullyQualifiedName~Cry|FullyQualifiedName~Parent_ИИ|FullyQualifiedName~Parent_при_недоступном"` + `dotnet build ... -c Release` — Expected: PASS, 0/0. Проверить, что в исходниках загрузки модели нет сетевых вызовов (только `Assets.Open`/`byte[]`), модель работает оффлайн.
+- [x] **Step 5:** Добавить device-пункт: «Авиарежим/без Wi‑Fi: ИИ-плач работает локально; ТВ/речь/шум не duck-ит, плач duck-ит; тумблер ИИ выключает классификатор и остаётся DSP; CPU/батарея за 8 ч в норме; проверить APK на arm64-v8a/armeabi-v7a содержит `libonnxruntime.so` и asset».
+- [x] **Step 6: Commit** `feat(ai): оффлайн-нейродетектор плача (ONNX Runtime, модель в APK) с DSP-fallback`.
 
 ---
 
@@ -306,11 +306,11 @@
 - `AudioCaptureOptions(AudioFormat? format = null, int preferredBufferMilliseconds = 100, AudioCaptureProfile profile = AudioCaptureProfile.VoiceCommunication)`; `public AudioCaptureProfile Profile { get; }`; невалидный enum → `ArgumentOutOfRangeException`.
 - `AndroidAudioCapture`: `StartAsync` использует `options.Profile` для выбора `AudioSource.VoiceCommunication`/`AudioSource.Microphone`; конструктор сохраняет возможность явного override (`AudioSource? audioSourceOverride = null`) для тестов/будущего; default = null → по `options.Profile`.
 
-- [ ] **Step 1: Написать тесты** опций: `По_умолчанию_profile_VoiceCommunication`, `Profile_Microphone_сохраняется`, `Некорректный_profile_бросает`.
-- [ ] **Step 2: Запустить** тест — Expected: FAIL.
-- [ ] **Step 3: Реализовать** enum/опцию и маппинг в адаптере (без изменения default-поведения до device-замеров).
-- [ ] **Step 4: Запустить** тест + build — Expected: PASS.
-- [ ] **Step 5: Commit** `feat(audio): настраиваемый audio source захвата`.
+- [x] **Step 1: Написать тесты** опций: `По_умолчанию_profile_VoiceCommunication`, `Profile_Microphone_сохраняется`, `Некорректный_profile_бросает`.
+- [x] **Step 2: Запустить** тест — Expected: FAIL.
+- [x] **Step 3: Реализовать** enum/опцию и маппинг в адаптере (без изменения default-поведения до device-замеров).
+- [x] **Step 4: Запустить** тест + build — Expected: PASS.
+- [x] **Step 5: Commit** `feat(audio): настраиваемый audio source захвата`.
 
 ---
 
@@ -337,15 +337,15 @@
 - `SipsorceryRealtimeTransportSession`: в `OnRtpPacketReceived` вызвать `_rtpSequenceTracker.Observe((ushort)rtpPacket.Header.SequenceNumber)` и передать `lostFramesBefore` в `new ReceivedAudioFrame(payload.ToArray(), lost)`.
 - Coordinator decode: если `received.Current.LostFramesBefore > 0`, вызвать `_codec.Decode(payload.Span, pcmBuffer, decodeFec: true)` и обработать полученный PCM (write/детектор/телеметрия recovered); затем обычный `Decode(..., false)`. Если любой `Decode` бросает `ArgumentException`/`OpusException` (`MapAudioFailure`), не возвращать `SessionLost`, а записать dropped-счётчик (Task 9) и пропустить кадр (`continue`); иные исключения — как раньше через adapter failure.
 
-- [ ] **Step 1: Написать тесты**:
+- [x] **Step 1: Написать тесты**:
   - `ConcentusAudioCodecTests.Decode_слишком_длинный_кадр_бросает_ArgumentException_без_падения`.
   - `RtpSequenceTrackerTests.Первый_кадр_0_последовательные_0_разрыв_1_и_5_даёт_1_и_4_дубликат_0_скачок_назад_0`.
   - `MonitoringMediaCoordinatorTests.Parent_битый_Opus_кадр_пропускается_без_SessionLost_и_следующий_играет` — fake codec бросает на первом кадре; состояние остаётся MediaFlowing, второй кадр записан.
   - `Parent_потеря_RTP_кадра_вызывает_FEC_декод` — fake transport delivers frame with `LostFramesBefore=1`; fake codec фиксирует 2 вызова Decode (сначала `decodeFec=true`, затем `false`).
-- [ ] **Step 2: Запустить** новые тесты — Expected: FAIL.
-- [ ] **Step 3: Реализовать** интерфейсы/трекер/интеграцию.
-- [ ] **Step 4: Запустить** тесты Infrastructure + Application — Expected: PASS.
-- [ ] **Step 5: Commit** `fix(codec): валидация Opus, пропуск битых кадров и FEC по разрыву RTP`.
+- [x] **Step 2: Запустить** новые тесты — Expected: FAIL.
+- [x] **Step 3: Реализовать** интерфейсы/трекер/интеграцию.
+- [x] **Step 4: Запустить** тесты Infrastructure + Application — Expected: PASS.
+- [x] **Step 5: Commit** `fix(codec): валидация Opus, пропуск битых кадров и FEC по разрыву RTP`.
 
 ---
 
@@ -365,13 +365,13 @@
 - `MediaSessionTelemetry`: добавить `long DroppedFrames { get; }`, `long RecoveredFrames { get; }` с валидацией `>= 0` (параметры конструктора в конец с default 0, чтобы не ломать вызовы); coordinator инкрементит Dropped при пропуске битого кадра, Recovered при успешном FEC-декоде; `BuildTelemetryLocked` передаёт их; снимок `MediaSessionTelemetry` остаётся без аудио/PII.
 - Выбор пресета остаётся `Default` до device-замеров; решение о переходе фиксируется в `DECISIONS.md` по результатам Task 24.
 
-- [ ] **Step 1: Написать тесты**:
+- [x] **Step 1: Написать тесты**:
   - `ConcentusAudioCodecTests.Пресет_Constrained_валиден_и_кодирует_roundtrip`.
   - `MediaSessionTelemetryTests`/координатор: `Parent_телеметрия_считает_dropped_и_recovered_кадры` (fake codec бросает → dropped=1; кадр с LostFramesBefore=1 → recovered≥1); `MediaSessionTelemetry` отклоняет отрицательные.
-- [ ] **Step 2: Запустить** тесты — Expected: FAIL.
-- [ ] **Step 3: Реализовать** пресет, поля, счётчики.
-- [ ] **Step 4: Запустить** тесты и build — Expected: PASS.
-- [ ] **Step 5: Commit** `feat(codec): пресет Constrained и счётчики dropped/recovered в телеметрии`.
+- [x] **Step 2: Запустить** тесты — Expected: FAIL.
+- [x] **Step 3: Реализовать** пресет, поля, счётчики.
+- [x] **Step 4: Запустить** тесты и build — Expected: PASS.
+- [x] **Step 5: Commit** `feat(codec): пресет Constrained и счётчики dropped/recovered в телеметрии`.
 
 ---
 
@@ -386,10 +386,10 @@
 **Interfaces:**
 - Ввести отдельный `object _writeGate` только для сериализации `AudioTrack.Write`; `Pause/Flush/SetVolume/Play/Release` больше не ждут writer-поток: команды управления выполняются под `_trackGate` (короткий gate), а `Write` — под `_writeGate`; перед и после записи проверять `IsOutputSuspendedOrStopped()`/`_stopped` вне и внутри gate; при `Stop`/`PauseOutput` `Pause/Flush` не блокируются ожиданием записи (запись прерывается `NonBlocking`-свойством и проверкой флага). Публичные контракты `IAudioPlaybackSession` не меняются.
 
-- [ ] **Step 1:** Внести изменение gate-структуры, добавить комментарий «почему» (Stop/PauseOutput не ждут Write).
-- [ ] **Step 2:** `dotnet build ... -c Release` — Expected: 0/0.
-- [ ] **Step 3:** Добавить пункт в device-чеклист: «Во время звонка/Stop при заполненном AudioTrack пауза/остановка не зависает >1 с (API 24–36, два OEM)».
-- [ ] **Step 4: Commit** `fix(audio): не держать _trackGate во время блокирующей записи AudioTrack`.
+- [x] **Step 1:** Внести изменение gate-структуры, добавить комментарий «почему» (Stop/PauseOutput не ждут Write).
+- [x] **Step 2:** `dotnet build ... -c Release` — Expected: 0/0.
+- [x] **Step 3:** Добавить пункт в device-чеклист: «Во время звонка/Stop при заполненном AudioTrack пауза/остановка не зависает >1 с (API 24–36, два OEM)».
+- [x] **Step 4: Commit** `fix(audio): не держать _trackGate во время блокирующей записи AudioTrack`.
 
 ---
 
@@ -407,11 +407,11 @@
 **Interfaces:**
 - `public sealed class DecodeThrottle` в `BabyMonitor.Application.Pairing`: `DecodeThrottle(TimeSpan minInterval); bool TryAcquire(long nowMilliseconds); void Reset();` — первый вызов true, затем true только если `now - last >= interval`; `Reset` сбрасывает.
 
-- [ ] **Step 1: Написать тесты** `DecodeThrottleTests`: `Первый_кадр_декодируется`, `Повтор_раньше_интервала_пропускается`, `После_интервала_декодируется`, `Reset_разрешает_первый_кадр`.
-- [ ] **Step 2: Запустить** — Expected: FAIL.
-- [ ] **Step 3: Реализовать** `DecodeThrottle` и перевести `QrCameraScanner` (сохранить `DecodeThrottleMilliseconds = 100` как значение интервала), удалить мёртвые поля/константы.
-- [ ] **Step 4: Запустить** тесты + build — Expected: PASS.
-- [ ] **Step 5: Commit** `refactor(android): вынести DecodeThrottle в тестируемый слой`.
+- [x] **Step 1: Написать тесты** `DecodeThrottleTests`: `Первый_кадр_декодируется`, `Повтор_раньше_интервала_пропускается`, `После_интервала_декодируется`, `Reset_разрешает_первый_кадр`.
+- [x] **Step 2: Запустить** — Expected: FAIL.
+- [x] **Step 3: Реализовать** `DecodeThrottle` и перевести `QrCameraScanner` (сохранить `DecodeThrottleMilliseconds = 100` как значение интервала), удалить мёртвые поля/константы.
+- [x] **Step 4: Запустить** тесты + build — Expected: PASS.
+- [x] **Step 5: Commit** `refactor(android): вынести DecodeThrottle в тестируемый слой`.
 
 ---
 
@@ -446,11 +446,11 @@
   - `MediaSessionWatchdog(DeviceRole role, SessionHealthMonitor healthMonitor, TimeProvider timeProvider, DateTimeOffset connectedAt, bool isReconnect, Action<Error> onFailure, Action onAlarm)`
   - `void Start(bool[] mediaFlowing, bool[] heartbeatSeen, long attemptGeneration)` — создаёт таймер `MediaWatchdogPeriod` и при срабатывании проверяет heartbeat/first-frame/media-stall с учётом D2; при срабатывании вызывает `onFailure`/`onAlarm`; `Dispose()` останавливает таймер. Логика 1-в-1 переносится из `OnMediaWatchdogTick`.
 
-- [ ] **Step 1:** Тесты `MediaSessionWatchdogTests`: нет первого heartbeat за timeout → `heartbeat_missed`; первый кадр не пришёл за `MediaTimeout` на первичной попытке и за `ReconnectFirstFrameTimeout` на reconnect; media stall после появления кадров → `media_flow_lost` + `onAlarm`; повторный tick не вызывает `onFailure` дважды (TrySetResult-семантика сохраняется вызывающим — callback получает только один раз).
-- [ ] **Step 2:** Запустить — Expected: FAIL.
-- [ ] **Step 3:** Перенести код, подключить в координаторе; существующие тесты watchdog должны остаться зелёными.
-- [ ] **Step 4:** Запустить `MonitoringMediaCoordinatorTests` + `MediaSessionWatchdogTests` — Expected: PASS.
-- [ ] **Step 5: Commit** `refactor(media): вынести watchdog сессии в MediaSessionWatchdog`.
+- [x] **Step 1:** Тесты `MediaSessionWatchdogTests`: нет первого heartbeat за timeout → `heartbeat_missed`; первый кадр не пришёл за `MediaTimeout` на первичной попытке и за `ReconnectFirstFrameTimeout` на reconnect; media stall после появления кадров → `media_flow_lost` + `onAlarm`; повторный tick не вызывает `onFailure` дважды (TrySetResult-семантика сохраняется вызывающим — callback получает только один раз).
+- [x] **Step 2:** Запустить — Expected: FAIL.
+- [x] **Step 3:** Перенести код, подключить в координаторе; существующие тесты watchdog должны остаться зелёными.
+- [x] **Step 4:** Запустить `MonitoringMediaCoordinatorTests` + `MediaSessionWatchdogTests` — Expected: PASS.
+- [x] **Step 5: Commit** `refactor(media): вынести watchdog сессии в MediaSessionWatchdog`.
 
 ---
 
@@ -467,11 +467,11 @@
 **Interfaces:**
 - `MediaSessionTelemetryState` в Application.Media: держит счётчики (`sentFrames`, `receivedFrames`, `reconnectAttempts`, `droppedFrames`, `recoveredFrames`, `startedAt`), методы `Reset(DateTimeOffset now)`, `RecordSent()`, `RecordReceived()`, `RecordReconnectAttempt()`, `RecordDropped()`, `RecordRecovered()`, `MediaSessionTelemetry Build(TimeProvider timeProvider, DateTimeOffset? lastMediaFrameAt)`; потокобезопасно (Interlocked); coordinator использует его.
 
-- [ ] **Step 1:** Тесты `MediaSessionTelemetryStateTests`: инкременты, `Build` считает uptime через `TimeProvider`, отрицательных значений не бывает, повторный `Reset` обнуляет.
-- [ ] **Step 2:** Запустить — Expected: FAIL.
-- [ ] **Step 3:** Реализовать класс и заменить счётчики координатора; разбить файл на partial-части механически (без логических изменений), проверить, что `git diff -w` не меняет поведение.
-- [ ] **Step 4:** Запустить все тесты Application + Architecture (включая новый guard по размеру файла) — Expected: PASS.
-- [ ] **Step 5: Commit** `refactor(media): телеметрия в отдельном классе и partial-разбиение координатора`.
+- [x] **Step 1:** Тесты `MediaSessionTelemetryStateTests`: инкременты, `Build` считает uptime через `TimeProvider`, отрицательных значений не бывает, повторный `Reset` обнуляет.
+- [x] **Step 2:** Запустить — Expected: FAIL.
+- [x] **Step 3:** Реализовать класс и заменить счётчики координатора; разбить файл на partial-части механически (без логических изменений), проверить, что `git diff -w` не меняет поведение.
+- [x] **Step 4:** Запустить все тесты Application + Architecture (включая новый guard по размеру файла) — Expected: PASS.
+- [x] **Step 5: Commit** `refactor(media): телеметрия в отдельном классе и partial-разбиение координатора`.
 
 ---
 
@@ -493,12 +493,12 @@
 - MonitoringActivity (только Parent): карточка/кнопка «Разрешить тревогу в тихом режиме», статус «Разрешено»/«Не разрешено», клик открывает системные настройки; обновлять статус в `OnResume`. Строки — `monitoring_dnd_title/body/button/status_granted/status_not_granted`.
 - Manifest tests обновить под 2 новых permission (и guard в `AndroidManifestTests`).
 
-- [ ] **Step 1:** Обновить `AndroidManifestTests` на новые permissions (тест сначала падает, так как в манифесте их нет) + Architecture guard-тест строк/ресурсов (имена `monitoring_dnd_*` есть в `strings.xml`).
-- [ ] **Step 2:** Запустить тесты — Expected: FAIL.
-- [ ] **Step 3:** Внести изменения manifest/service/helper/UI/строки.
-- [ ] **Step 4:** Запустить Architecture/AndroidManifest тесты + build — Expected: PASS.
-- [ ] **Step 5:** Добавить device-пункт в чеклист: «Parent, DND включён; разрешение DND выдано → звонок/потеря связи поднимает alarm поверх DND; без разрешения → high-importance уведомление; на экране Monitoring кнопка ведёт в настройки и статус обновляется».
-- [ ] **Step 6: Commit** `feat(alarm): доступ к DND и full-screen intent для критической тревоги`.
+- [x] **Step 1:** Обновить `AndroidManifestTests` на новые permissions (тест сначала падает, так как в манифесте их нет) + Architecture guard-тест строк/ресурсов (имена `monitoring_dnd_*` есть в `strings.xml`).
+- [x] **Step 2:** Запустить тесты — Expected: FAIL.
+- [x] **Step 3:** Внести изменения manifest/service/helper/UI/строки.
+- [x] **Step 4:** Запустить Architecture/AndroidManifest тесты + build — Expected: PASS.
+- [x] **Step 5:** Добавить device-пункт в чеклист: «Parent, DND включён; разрешение DND выдано → звонок/потеря связи поднимает alarm поверх DND; без разрешения → high-importance уведомление; на экране Monitoring кнопка ведёт в настройки и статус обновляется».
+- [x] **Step 6: Commit** `feat(alarm): доступ к DND и full-screen intent для критической тревоги`.
 
 ---
 
@@ -518,11 +518,11 @@
 - `public static class ForegroundStringKeys` в `BabyMonitor.Application.Abstractions.Monitoring`: константы для всех текущих строк сервиса (`ChannelName`, `ChannelDescription`, `TitleChild`, `TitleParent`, `TextRunning`, `TextConnecting`, `TextMediaFlowing`, `TextDegraded`, `TextReconnecting`, `TextStopped`, `AlarmTitle`, `AlarmText`, `AlarmAcknowledgeLabel`, `AlarmStopLabel`, `ActionStopLabel`, `NotificationChannel*` и сообщения хоста из `AndroidForegroundSessionHost`). Значения — имена `snake_case` ресурсов.
 - `AndroidStringResources`: `static string Get(Context context, string name, string fallback)`; `static string GetRequired(Context context, string name)` (кидает `InvalidOperationException` при отсутствии — чтобы guard-тест и runtime ловили отсутствие). Сервис получает строки один раз в `OnCreate`/при построении уведомления из `context`.
 
-- [ ] **Step 1:** Написать Architecture-тест на наличие всех ключей и отсутствие кириллических литералов в сервисе — Expected: FAIL.
-- [ ] **Step 2:** Добавить ключи в `strings.xml` и константы `ForegroundStringKeys`.
-- [ ] **Step 3:** Реализовать `AndroidStringResources`, заменить константы/литералы в service и host.
-- [ ] **Step 4:** Запустить Architecture-тесты + build — Expected: PASS.
-- [ ] **Step 5: Commit** `refactor(android): строки сервиса и foreground-хоста в strings.xml`.
+- [x] **Step 1:** Написать Architecture-тест на наличие всех ключей и отсутствие кириллических литералов в сервисе — Expected: FAIL.
+- [x] **Step 2:** Добавить ключи в `strings.xml` и константы `ForegroundStringKeys`.
+- [x] **Step 3:** Реализовать `AndroidStringResources`, заменить константы/литералы в service и host.
+- [x] **Step 4:** Запустить Architecture-тесты + build — Expected: PASS.
+- [x] **Step 5: Commit** `refactor(android): строки сервиса и foreground-хоста в strings.xml`.
 
 ---
 
@@ -549,11 +549,11 @@
   - `RefreshAsync`: `GetSnapshotAsync`; если успех и снимок не терминальный (`ForegroundSessionSnapshot.IsTerminal == false`) — `ActiveRole = snapshot.Role`, `HasActiveSession = true`; иначе false. `NotRunning` — не ошибка, false.
 - `MonitoringIntentKeys.Role` — единая константа extra для `MonitoringActivity.ExtraRole` и service contentIntent.
 
-- [ ] **Step 1:** Тесты `MainScreenModelTests`: активный Parent Running → `HasActiveSession true`, `ActiveRole Parent`; терминальный/Stopped/NotRunning → false; `Changed` поднимается при Refresh.
-- [ ] **Step 2:** Тест `MonitoringScreenModelTests.При_чужой_активной_сессии_Start_не_вызывается_и_виден_конфликт_роли` (дополнить, если нет) — Expected: FAIL/уточнение.
-- [ ] **Step 3:** Реализовать модель, intent-ключ, composition и UI; в service contentIntent — компонент `BabyMonitor.App.MonitoringActivity` с extra роли (для `Snapshot.Role`).
-- [ ] **Step 4:** Запустить Application-тесты + build — Expected: PASS.
-- [ ] **Step 5: Commit** `feat(ui): возврат в активную сессию из уведомления и главного экрана, пояснение конфликта ролей`.
+- [x] **Step 1:** Тесты `MainScreenModelTests`: активный Parent Running → `HasActiveSession true`, `ActiveRole Parent`; терминальный/Stopped/NotRunning → false; `Changed` поднимается при Refresh.
+- [x] **Step 2:** Тест `MonitoringScreenModelTests.При_чужой_активной_сессии_Start_не_вызывается_и_виден_конфликт_роли` (дополнить, если нет) — Expected: FAIL/уточнение.
+- [x] **Step 3:** Реализовать модель, intent-ключ, composition и UI; в service contentIntent — компонент `BabyMonitor.App.MonitoringActivity` с extra роли (для `Snapshot.Role`).
+- [x] **Step 4:** Запустить Application-тесты + build — Expected: PASS.
+- [x] **Step 5: Commit** `feat(ui): возврат в активную сессию из уведомления и главного экрана, пояснение конфликта ролей`.
 
 ---
 
@@ -574,12 +574,12 @@
   - `public static PairingStep? For(PairingFlowState state)` — `Idle`/`WaitingForPeerResponse` → `(1,2)`, `AwaitingUserConfirmation` → `(2,2)`, `Completed`/`Failed` → `null`.
 - `PairingActivity`: `private void HandleBackRequest()` — если `!IsBusy()` вызвать `CancelPairingAndFinish()`, иначе ничего (как ActionBar Home); зарегистрировать на API 33+ `OnBackInvokedDispatcher.RegisterOnBackInvokedCallback(OnBackInvokedDispatcher.PriorityDefault, callback)` с тем же методом, fallback `public override void OnBackPressed()`; отменить регистрацию в `OnDestroy`. `MapStep` делегирует в `PairingStepMapper`; `MapHintString` больше не содержит недостижимую ветку `Completed` (оставить скрытие note на Completed).
 
-- [ ] **Step 1:** Тесты `PairingStepMapperTests`: `Idle_и_WaitingForPeerResponse_это_шаг_1_из_2`, `AwaitingUserConfirmation_это_шаг_2_из_2`, `Completed_и_Failed_без_шага`.
-- [ ] **Step 2:** Запустить — Expected: FAIL.
-- [ ] **Step 3:** Реализовать маппер, подключить в Activity; добавить Back-guard; удалить мёртвую ветку Completed в `MapHintString`.
-- [ ] **Step 4:** Запустить тесты + build — Expected: PASS.
-- [ ] **Step 5:** Device-чеклист: «Back во время сопряжения не закрывает экран при busy; после завершения/Idle Back отменяет сопряжение».
-- [ ] **Step 6: Commit** `fix(pairing): Back-guard, реальные шаги 1–2 и чистка подсказок`.
+- [x] **Step 1:** Тесты `PairingStepMapperTests`: `Idle_и_WaitingForPeerResponse_это_шаг_1_из_2`, `AwaitingUserConfirmation_это_шаг_2_из_2`, `Completed_и_Failed_без_шага`.
+- [x] **Step 2:** Запустить — Expected: FAIL.
+- [x] **Step 3:** Реализовать маппер, подключить в Activity; добавить Back-guard; удалить мёртвую ветку Completed в `MapHintString`.
+- [x] **Step 4:** Запустить тесты + build — Expected: PASS.
+- [x] **Step 5:** Device-чеклист: «Back во время сопряжения не закрывает экран при busy; после завершения/Idle Back отменяет сопряжение».
+- [x] **Step 6: Commit** `fix(pairing): Back-guard, реальные шаги 1–2 и чистка подсказок`.
 
 ---
 
@@ -605,12 +605,12 @@
 - MonitoringActivity: `private const string DimScreenKey = "dim_screen";`, `ReadDimScreenPreference()`, `ApplyScreenDim()`, восстанавливать `window.Attributes.ScreenBrightness = BrightnessDefault` в `OnPause`/`OnDestroy`; `SeekBar.ProgressChanged` → `store.SetSensitivity((AudioSensitivityPreset)progress)`; чекбокс авто-калибровки → `store.SetAutoCalibrate(checked)`; чекбокс ИИ → `store.SetCryAiEnabled(checked)`; сохранять значения в `babymonitor_ui` через store.
 - Sound check dialog: `ShowSoundCheckIfNeeded()` после перехода снимка в `MediaFlowing`/Running впервые (pref `sound_check_shown=false` → показать `AlertDialog` с одной кнопкой, записать `true`); текст объясняет: если плеер приглушается от тихого шума — уменьшите чувствительность, если не реагирует на плач — увеличьте или включите автонастройку.
 
-- [ ] **Step 1:** Тесты координатора: `Child_локальный_уровень_растёт_на_громких_кадрах_и_сбрасывается_Stop` (подать громкие PCM-кадры в fake capture, проверить `AudioLevelPercent > 0` в snapshot Child; после Stop — 0); убедиться, что Parent-уровень не изменился от Child-теста.
-- [ ] **Step 2:** Guard-тест ресурсов/разметки секции чувствительности (id и строки существуют, SeekBar доступен TalkBack) — Expected: FAIL.
-- [ ] **Step 3:** Реализовать store/фабрику/уровень Child + UI (чекбокс/яркость/чувствительность/авто-калибровка/диалог/строки).
-- [ ] **Step 4:** Запустить тесты + build — Expected: PASS.
-- [ ] **Step 5:** Device-чеклист: «Ночной режим сохраняется и восстанавливает яркость; Child показывает локальный уровень без утечки звука; диалог проверки звука показывается один раз; чувствительность и авто-калибровка применяются на лету (Очень низкая требует громкого плача, Очень высокая реагирует на тихий, при фоновом вентиляторе/ТВ нет ложного ducking); тумблер ИИ выключает нейроклассификатор и остаётся DSP; в авиарежиме классификатор работает оффлайн».
-- [ ] **Step 6: Commit** `feat(family): ночной режим, локальный индикатор Child, чувствительность, ИИ-тумблер и проверка звука`.
+- [x] **Step 1:** Тесты координатора: `Child_локальный_уровень_растёт_на_громких_кадрах_и_сбрасывается_Stop` (подать громкие PCM-кадры в fake capture, проверить `AudioLevelPercent > 0` в snapshot Child; после Stop — 0); убедиться, что Parent-уровень не изменился от Child-теста.
+- [x] **Step 2:** Guard-тест ресурсов/разметки секции чувствительности (id и строки существуют, SeekBar доступен TalkBack) — Expected: FAIL.
+- [x] **Step 3:** Реализовать store/фабрику/уровень Child + UI (чекбокс/яркость/чувствительность/авто-калибровка/диалог/строки).
+- [x] **Step 4:** Запустить тесты + build — Expected: PASS.
+- [x] **Step 5:** Device-чеклист: «Ночной режим сохраняется и восстанавливает яркость; Child показывает локальный уровень без утечки звука; диалог проверки звука показывается один раз; чувствительность и авто-калибровка применяются на лету (Очень низкая требует громкого плача, Очень высокая реагирует на тихий, при фоновом вентиляторе/ТВ нет ложного ducking); тумблер ИИ выключает нейроклассификатор и остаётся DSP; в авиарежиме классификатор работает оффлайн».
+- [x] **Step 6: Commit** `feat(family): ночной режим, локальный индикатор Child, чувствительность, ИИ-тумблер и проверка звука`.
 
 ---
 
@@ -628,12 +628,12 @@
 - `EdgeToEdgeInsets.Apply`: `var decor = window.DecorView;` базовые paddings берутся у decor; listener устанавливается на decor; `SetPadding(base + insets)`. На API <30 поведение прежнее (return до применения).
 - `activity_main.xml`: `role_child`/`role_parent` без `contentDescription`; дочерние `TextView` читаются TalkBack.
 
-- [ ] **Step 1:** Guard-тесты в `ScreenRedesignTests`: `Карточки_ролей_не_содержат_contentDescription_и_читают_hint` (парсит `activity_main.xml`: у `@+id/role_child`/`role_parent` нет `android:contentDescription`, есть `@string/role_child_hint`/`role_parent_hint`); тест на `EdgeToEdgeInsets` — проверить, что в исходнике используется `DecorView` (source-guard, как остальные platform-guard-тесты).
-- [ ] **Step 2:** Запустить — Expected: FAIL.
-- [ ] **Step 3:** Внести изменения XML/EdgeToEdgeInsets.
-- [ ] **Step 4:** Запустить Architecture-тесты + build — Expected: PASS.
-- [ ] **Step 5:** Device-чеклист: «API 30–36: ActionBar/заголовок не заезжает под status bar/вырез; крупный шрифт/ландшафт; TalkBack читает карточку роли с пояснением».
-- [ ] **Step 6: Commit** `fix(ui): insets для ActionBar и доступность карточек ролей`.
+- [x] **Step 1:** Guard-тесты в `ScreenRedesignTests`: `Карточки_ролей_не_содержат_contentDescription_и_читают_hint` (парсит `activity_main.xml`: у `@+id/role_child`/`role_parent` нет `android:contentDescription`, есть `@string/role_child_hint`/`role_parent_hint`); тест на `EdgeToEdgeInsets` — проверить, что в исходнике используется `DecorView` (source-guard, как остальные platform-guard-тесты).
+- [x] **Step 2:** Запустить — Expected: FAIL.
+- [x] **Step 3:** Внести изменения XML/EdgeToEdgeInsets.
+- [x] **Step 4:** Запустить Architecture-тесты + build — Expected: PASS.
+- [x] **Step 5:** Device-чеклист: «API 30–36: ActionBar/заголовок не заезжает под status bar/вырез; крупный шрифт/ландшафт; TalkBack читает карточку роли с пояснением».
+- [x] **Step 6: Commit** `fix(ui): insets для ActionBar и доступность карточек ролей`.
 
 ---
 
@@ -659,11 +659,11 @@
 
 **Interfaces:** новых типов нет; имена ресурсов — как выше.
 
-- [ ] **Step 1:** Написать/обновить guard-тесты ресурсов и раскладок — Expected: FAIL.
-- [ ] **Step 2:** Внести строки/лейауты/код Activity.
-- [ ] **Step 3:** Запустить Architecture-тесты + build — Expected: PASS.
-- [ ] **Step 4:** Device-чеклист: «TalkBack не читает стрелки/англицизмы; прогресс озвучивается на вехах; onboarding озвучивает приватность».
-- [ ] **Step 5: Commit** `fix(ui): понятные тексты, доступность прогресса и чистка дублей строк`.
+- [x] **Step 1:** Написать/обновить guard-тесты ресурсов и раскладок — Expected: FAIL.
+- [x] **Step 2:** Внести строки/лейауты/код Activity.
+- [x] **Step 3:** Запустить Architecture-тесты + build — Expected: PASS.
+- [x] **Step 4:** Device-чеклист: «TalkBack не читает стрелки/англицизмы; прогресс озвучивается на вехах; onboarding озвучивает приватность».
+- [x] **Step 5: Commit** `fix(ui): понятные тексты, доступность прогресса и чистка дублей строк`.
 
 ---
 
@@ -685,11 +685,11 @@
   - 0 подходящих (`LocalRole == localRole`) → `Failure(NoTrustedPeer)`; >1 → `Failure(MultipleTrustedPeers)`; 1 → `Success(device)`. Выбор не зависит от `PairedAt`.
 - `MediaSessionFactory` использует `TrustedPeerSelector.Select(devices.Value, role)`; при ошибке маппит код в строку ресурса: `NoTrustedPeer` → `media_session_no_trusted_peer`, `MultipleTrustedPeers` → `media_session_multiple_trusted_peers` («Найдено несколько сопряжённых устройств. Оставьте одно в разделе «Сопряжение» и повторите.»).
 
-- [ ] **Step 1:** Тесты `TrustedPeerSelectorTests`: 0 → `NoTrustedPeer`; 1 → success; 2 для одной роли → `MultipleTrustedPeers`; 2 разных ролей → success для каждой; порядок/`PairedAt` не влияет.
-- [ ] **Step 2:** Запустить — Expected: FAIL.
-- [ ] **Step 3:** Реализовать селектор, код ошибки, интеграцию и строку.
-- [ ] **Step 4:** Запустить тесты + build — Expected: PASS.
-- [ ] **Step 5: Commit** `fix(media): явная ошибка при нескольких доверенных устройствах для роли`.
+- [x] **Step 1:** Тесты `TrustedPeerSelectorTests`: 0 → `NoTrustedPeer`; 1 → success; 2 для одной роли → `MultipleTrustedPeers`; 2 разных ролей → success для каждой; порядок/`PairedAt` не влияет.
+- [x] **Step 2:** Запустить — Expected: FAIL.
+- [x] **Step 3:** Реализовать селектор, код ошибки, интеграцию и строку.
+- [x] **Step 4:** Запустить тесты + build — Expected: PASS.
+- [x] **Step 5: Commit** `fix(media): явная ошибка при нескольких доверенных устройствах для роли`.
 
 ---
 
@@ -709,10 +709,10 @@
 
 **Interfaces:** нет.
 
-- [ ] **Step 1:** Обновить документы по списку выше, не заявляя device-PASS.
-- [ ] **Step 2:** Запустить `git diff --check`, полный build/test, format-check на копии без `global.json`, `dotnet list ... package --vulnerable --include-transitive` — Expected: чисто/0/0/зелёные.
-- [ ] **Step 3:** Провести независимое ревью субагентом против спеки/аудита; исправить замечания.
-- [ ] **Step 4: Commit** `docs: закрытие аудита «Семейный продукт — золотой стандарт»`.
+- [x] **Step 1:** Обновить документы по списку выше, не заявляя device-PASS.
+- [x] **Step 2:** Запустить `git diff --check`, полный build/test, format-check на копии без `global.json`, `dotnet list ... package --vulnerable --include-transitive` — Expected: чисто/0/0/зелёные.
+- [x] **Step 3:** Провести независимое ревью субагентом против спеки/аудита; исправить замечания.
+- [x] **Step 4: Commit** `docs: закрытие аудита «Семейный продукт — золотой стандарт»`.
 
 ---
 
