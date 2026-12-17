@@ -1406,6 +1406,44 @@ public sealed class MonitoringMediaCoordinatorTests
     }
 
     [Fact]
+    public async Task Child_при_занятом_микрофоне_уровень_сбрасывается_на_тишине()
+    {
+        var harness = new Harness();
+        harness.Listener.TransportFactory = () => new FakeRealtimeTransportSession();
+        await using var coordinator = harness.Create(DeviceRole.Child);
+        var (_, capture) = await StartFlowingChildAsync(harness, coordinator);
+
+        var loudFrame = new byte[AudioFormat.Default.Frame20MsBytes];
+        Array.Fill(loudFrame, (byte)0x7F);
+        for (var index = 0; index < 5; index++)
+        {
+            capture.PushPcm(loudFrame);
+            harness.Time.Advance(TimeSpan.FromMilliseconds(250));
+            await Task.Delay(5);
+        }
+
+        await WaitUntilAsync(
+            () => coordinator.Snapshot is { } snapshot && snapshot.AudioLevelPercent > 0,
+            "локальный AudioLevelPercent Child поднялся перед звонком");
+
+        // Звонок занимает микрофон: чтение падает, повторный старт capture недоступен, media loop
+        // отправляет кадры тишины — локальный индикатор Child должен спадать на тишине.
+        harness.Capture.StartError = new Error(AudioErrorCodes.CaptureUnavailable, "Микрофон занят звонком.");
+        capture.ReadException = new IOException("Микрофон занят звонком.");
+        capture.PushPcm(loudFrame);
+        for (var index = 0; index < 150; index++)
+        {
+            harness.Time.Advance(TimeSpan.FromMilliseconds(25));
+            await Task.Delay(2);
+        }
+
+        await WaitUntilAsync(
+            () => coordinator.Snapshot is { } snapshot && snapshot.AudioLevelPercent == 0,
+            "локальный уровень Child сброшен в ветке тишины при занятом микрофоне");
+        Assert.Equal(0, coordinator.Snapshot!.AudioLevelPercent);
+    }
+
+    [Fact]
     public async Task Parent_Stop_сбрасывает_AudioLevelPercent_в_терминальном_снимке()
     {
         var harness = new Harness();

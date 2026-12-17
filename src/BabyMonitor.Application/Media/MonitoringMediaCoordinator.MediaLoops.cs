@@ -100,6 +100,11 @@ public sealed partial class MonitoringMediaCoordinator
                                 mediaFlowing);
                         }
 
+                        // M-7: TrySendSilenceFrameAsync обнулил pcmBuffer — локальный индикатор Child
+                        // должен спадать на тишине, а не застывать на последнем уровне до Stop.
+                        childLevelDetector.Process(pcmBuffer.AsSpan(0, pcmFrameBytes));
+                        UpdateAudioLevelPercent(childLevelDetector.LevelPercent, mediaCts.Token);
+
                         if (!audioDegraded)
                         {
                             PublishDegraded(DisconnectReason.MediaFlowLost);

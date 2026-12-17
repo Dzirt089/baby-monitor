@@ -484,14 +484,27 @@ public sealed class MonitoringActivity : PermissionActivity
     };
 
     /// <summary>
-    /// D9/F34: одноразовая подсказка «Проверьте звук» показывается после первого перехода
-    /// сеанса в «звук передаётся»/Running; флаг <c>sound_check_shown</c> хранится в babymonitor_ui.
+    /// D9/F34: одноразовая подсказка «Проверьте звук» для Parent после первого перехода сеанса
+    /// в «звук передаётся»/Running. Не показывается на Child (текст и одноразовый флаг относятся
+    /// к Parent-секции чувствительности, M-1) и после destroy/finishing (I-1). Флаг
+    /// <c>sound_check_shown</c> записывается только после успешного <c>AlertDialog.Show()</c>
+    /// (M-5), чтобы неудачный показ не терял подсказку навсегда.
     /// </summary>
     private void ShowSoundCheckIfNeeded(ForegroundSessionSnapshot snapshot)
     {
+        if (IsFinishing || IsDestroyed)
+        {
+            return;
+        }
+
         var started = snapshot.State is MonitoringForegroundState.Running
             || snapshot.Media is { State: MediaSessionState.MediaFlowing };
-        if (!started || _soundCheckShownThisScreen || _soundCheckDialog is { IsShowing: true })
+        if (_role is not DeviceRole.Parent || !started || _soundCheckShownThisScreen)
+        {
+            return;
+        }
+
+        if (_soundCheckDialog is { IsShowing: true })
         {
             return;
         }
@@ -503,6 +516,31 @@ public sealed class MonitoringActivity : PermissionActivity
             return;
         }
 
+        AlertDialog? dialog;
+        try
+        {
+            var builder = new AlertDialog.Builder(this);
+            builder.SetTitle(Resource.String.monitoring_sound_check_title);
+            builder.SetMessage(Resource.String.monitoring_sound_check_message);
+            builder.SetPositiveButton(Resource.String.monitoring_sound_check_ok, (_, _) => { _soundCheckDialog = null; });
+            dialog = builder.Create();
+            if (dialog is null)
+            {
+                return;
+            }
+
+            dialog.Show();
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            // I-1: окно уже недоступно (Activity уничтожена между проверкой и Show, BadTokenException) —
+            // не роняем экран и не расходуем одноразовый флаг; подсказка появится при следующем
+            // успешном старте.
+            Log.Warn(nameof(MonitoringActivity), "Sound check dialog skipped: " + exception.GetType().Name);
+            return;
+        }
+
+        _soundCheckDialog = dialog;
         _soundCheckShownThisScreen = true;
         var editor = preferences?.Edit();
         if (editor is not null)
@@ -510,14 +548,6 @@ public sealed class MonitoringActivity : PermissionActivity
             editor.PutBoolean(SoundCheckShownKey, true);
             editor.Apply();
         }
-
-        var builder = new AlertDialog.Builder(this);
-        builder.SetTitle(Resource.String.monitoring_sound_check_title);
-        builder.SetMessage(Resource.String.monitoring_sound_check_message);
-        builder.SetPositiveButton(Resource.String.monitoring_sound_check_ok, (_, _) => { _soundCheckDialog = null; });
-        var dialog = builder.Create();
-        _soundCheckDialog = dialog;
-        dialog?.Show();
     }
 
     /// <summary>
@@ -769,7 +799,10 @@ public sealed class MonitoringActivity : PermissionActivity
 
     private void Render()
     {
-        if (_model is null)
+        // I-1: InitializeAsync/ExecuteAsync в finally вызывают RunOnUiThread(Render), который может
+        // прийти после OnDestroy/Finish; на уничтоженной Activity нельзя трогать View и показывать
+        // диалоги (риск BadTokenException/WindowLeaked).
+        if (_model is null || IsFinishing || IsDestroyed)
         {
             return;
         }

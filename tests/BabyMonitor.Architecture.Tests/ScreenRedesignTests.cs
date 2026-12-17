@@ -282,6 +282,16 @@ public sealed class ScreenRedesignTests
         Assert.NotNull(section);
         Assert.Equal("gone", (string?)section!.Attribute(AndroidNamespace + "visibility"));
 
+        var title = FindById(monitoring, "@+id/monitoring_sensitivity_title");
+        Assert.NotNull(title);
+        Assert.Equal("TextView", title!.Name.LocalName);
+        Assert.Equal("@string/monitoring_sensitivity_title", (string?)title.Attribute(AndroidNamespace + "text"));
+
+        var note = FindById(monitoring, "@+id/monitoring_sensitivity_note");
+        Assert.NotNull(note);
+        Assert.Equal("TextView", note!.Name.LocalName);
+        Assert.Equal("@string/monitoring_sensitivity_note", (string?)note.Attribute(AndroidNamespace + "text"));
+
         var seekBar = FindById(monitoring, "@+id/monitoring_sensitivity");
         Assert.NotNull(seekBar);
         Assert.Equal("SeekBar", seekBar!.Name.LocalName);
@@ -290,6 +300,8 @@ public sealed class ScreenRedesignTests
             string.IsNullOrWhiteSpace(contentDescription),
             "monitoring_sensitivity: SeekBar должен иметь android:contentDescription для TalkBack.");
         Assert.Equal("4", (string?)seekBar.Attribute(AndroidNamespace + "max"));
+        Assert.Equal("48dp", (string?)seekBar.Attribute(AndroidNamespace + "minHeight"));
+        Assert.Null(seekBar.Attribute(AndroidNamespace + "minWidth"));
 
         var value = FindById(monitoring, "@+id/monitoring_sensitivity_value");
         Assert.NotNull(value);
@@ -370,6 +382,7 @@ public sealed class ScreenRedesignTests
             "audio_sensitivity",
             "audio_auto_calibrate",
             "cry_ai_enabled",
+            "volatile AudioLevelOptions",
             "AudioSensitivityPresets.CreateOptions",
             "SetSensitivity",
             "SetAutoCalibrate",
@@ -388,11 +401,60 @@ public sealed class ScreenRedesignTests
         var applicationSource = File.ReadAllText(
             ArchitectureTestSupport.GetPathFromRoot("src/BabyMonitor.App/BabyMonitorApplication.cs"));
         Assert.Contains("AudioDetectionSettingsStore", applicationSource, StringComparison.Ordinal);
+
+        // M-6: секция чувствительности и диалог проверки звука — Parent-only; Render не работает
+        // после destroy; диалог показывается безопасно и флаг пишется только после Show().
+        var renderAudioSettings = ExtractMember(source, "private void RenderAudioSettings()");
+        Assert.Contains("DeviceRole.Parent", renderAudioSettings, StringComparison.Ordinal);
+
+        var render = ExtractMember(source, "private void Render()");
+        Assert.Contains("IsFinishing", render, StringComparison.Ordinal);
+        Assert.Contains("IsDestroyed", render, StringComparison.Ordinal);
+
+        var showSoundCheck = ExtractMember(source, "private void ShowSoundCheckIfNeeded(");
+        Assert.Contains("IsFinishing", showSoundCheck, StringComparison.Ordinal);
+        Assert.Contains("IsDestroyed", showSoundCheck, StringComparison.Ordinal);
+        Assert.Contains("DeviceRole.Parent", showSoundCheck, StringComparison.Ordinal);
+        var showIndex = showSoundCheck.IndexOf("dialog.Show()", StringComparison.Ordinal);
+        var flagIndex = showSoundCheck.IndexOf("PutBoolean(SoundCheckShownKey", StringComparison.Ordinal);
+        Assert.True(showIndex >= 0, "ShowSoundCheckIfNeeded: не найден вызов dialog.Show().");
+        Assert.True(
+            flagIndex > showIndex,
+            "ShowSoundCheckIfNeeded: sound_check_shown должен записываться только после dialog.Show() (M-5).");
+
+        // M-6: восстановление яркости вызывается и в OnPause, и в OnDestroy.
+        Assert.Contains(
+            "RestoreScreenBrightness()",
+            ExtractMember(source, "protected override void OnPause()"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "RestoreScreenBrightness()",
+            ExtractMember(source, "protected override void OnDestroy()"),
+            StringComparison.Ordinal);
     }
 
     private static XElement? FindById(XDocument document, string id) =>
         document.Descendants().SingleOrDefault(element =>
             string.Equals((string?)element.Attribute(AndroidNamespace + "id"), id, StringComparison.Ordinal));
+
+    private static string ExtractMember(string source, string signature)
+    {
+        var start = source.IndexOf(signature, StringComparison.Ordinal);
+        Assert.True(start >= 0, $"MonitoringActivity.cs: не найден член {signature}.");
+        var remaining = source[(start + signature.Length)..];
+        var markers = new[] { "\n    private ", "\n    public ", "\n    protected ", "\n    internal " };
+        var endIndex = -1;
+        foreach (var marker in markers)
+        {
+            var index = remaining.IndexOf(marker, StringComparison.Ordinal);
+            if (index >= 0 && (endIndex < 0 || index < endIndex))
+            {
+                endIndex = index;
+            }
+        }
+
+        return endIndex < 0 ? remaining : remaining[..endIndex];
+    }
 
     private static Dictionary<string, string> LoadStrings() =>
         XDocument.Load(ArchitectureTestSupport.GetPathFromRoot("src/BabyMonitor.App/Resources/values/strings.xml"))

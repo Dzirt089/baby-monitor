@@ -5,62 +5,65 @@ using BabyMonitor.Application.Media;
 namespace BabyMonitor.App.Composition;
 
 /// <summary>
-/// Хранилище настроек детектора громкости и ИИ-детектора плача Parent (D13/D14): читает и
-/// сохраняет <c>audio_sensitivity</c>, <c>audio_auto_calibrate</c> и <c>cry_ai_enabled</c> в
-/// <c>babymonitor_ui</c> и кэширует неизменяемые <see cref="AudioLevelOptions"/> с заменой ссылки
-/// при фактическом изменении, чтобы координатор применял настройки на лету без перезапуска сеанса.
+/// РҐСЂР°РЅРёР»РёС‰Рµ РЅР°СЃС‚СЂРѕРµРє РґРµС‚РµРєС‚РѕСЂР° РіСЂРѕРјРєРѕСЃС‚Рё Рё РР-РґРµС‚РµРєС‚РѕСЂР° РїР»Р°С‡Р° Parent (D13/D14): С‡РёС‚Р°РµС‚ Рё
+/// СЃРѕС…СЂР°РЅСЏРµС‚ <c>audio_sensitivity</c>, <c>audio_auto_calibrate</c> Рё <c>cry_ai_enabled</c> РІ
+/// <c>babymonitor_ui</c> Рё РєСЌС€РёСЂСѓРµС‚ РЅРµРёР·РјРµРЅСЏРµРјС‹Рµ <see cref="AudioLevelOptions"/> СЃ Р·Р°РјРµРЅРѕР№ СЃСЃС‹Р»РєРё
+/// РїСЂРё С„Р°РєС‚РёС‡РµСЃРєРѕРј РёР·РјРµРЅРµРЅРёРё, С‡С‚РѕР±С‹ РєРѕРѕСЂРґРёРЅР°С‚РѕСЂ РїСЂРёРјРµРЅСЏР» РЅР°СЃС‚СЂРѕР№РєРё РЅР° Р»РµС‚Сѓ Р±РµР· РїРµСЂРµР·Р°РїСѓСЃРєР° СЃРµР°РЅСЃР°.
 /// </summary>
 internal sealed class AudioDetectionSettingsStore : IAudioDetectionSettings, ICryDetectionSettings
 {
-    /// <summary>Имя общих SharedPreferences приложения (то же, что у экранов UI).</summary>
+    /// <summary>РРјСЏ РѕР±С‰РёС… SharedPreferences РїСЂРёР»РѕР¶РµРЅРёСЏ (С‚Рѕ Р¶Рµ, С‡С‚Рѕ Сѓ СЌРєСЂР°РЅРѕРІ UI).</summary>
     public const string PreferencesName = "babymonitor_ui";
 
-    /// <summary>Ключ пресета чувствительности (int, значение <see cref="AudioSensitivityPreset"/>).</summary>
+    /// <summary>РљР»СЋС‡ РїСЂРµСЃРµС‚Р° С‡СѓРІСЃС‚РІРёС‚РµР»СЊРЅРѕСЃС‚Рё (int, Р·РЅР°С‡РµРЅРёРµ <see cref="AudioSensitivityPreset"/>).</summary>
     public const string SensitivityKey = "audio_sensitivity";
 
-    /// <summary>Ключ переключателя «Подстраиваться под фоновый шум».</summary>
+    /// <summary>РљР»СЋС‡ РїРµСЂРµРєР»СЋС‡Р°С‚РµР»СЏ В«РџРѕРґСЃС‚СЂР°РёРІР°С‚СЊСЃСЏ РїРѕРґ С„РѕРЅРѕРІС‹Р№ С€СѓРјВ».</summary>
     public const string AutoCalibrateKey = "audio_auto_calibrate";
 
-    /// <summary>Ключ тумблера «Распознавать плач (ИИ)».</summary>
+    /// <summary>РљР»СЋС‡ С‚СѓРјР±Р»РµСЂР° В«Р Р°СЃРїРѕР·РЅР°РІР°С‚СЊ РїР»Р°С‡ (РР)В».</summary>
     public const string CryAiEnabledKey = "cry_ai_enabled";
 
     private const bool DefaultAutoCalibrate = true;
     private const bool DefaultCryAiEnabled = true;
 
     private readonly ISharedPreferences? _preferences;
-    private AudioLevelOptions _current;
 
-    /// <summary>Создаёт хранилище поверх SharedPreferences приложения.</summary>
-    /// <param name="context">Android context (Application; Activity не удерживается).</param>
-    /// <exception cref="ArgumentNullException"><paramref name="context"/> равен null.</exception>
+    // M-3: СЃСЃС‹Р»РєР° С‡РёС‚Р°РµС‚СЃСЏ РёР· Р°СѓРґРёРѕ-С†РёРєР»Р° РґСЂСѓРіРѕРіРѕ РїРѕС‚РѕРєР° Р±РµР· Р±Р»РѕРєРёСЂРѕРІРєРё (СЃСЂР°РІРЅРµРЅРёРµ ReferenceEquals РІ
+    // РєРѕРѕСЂРґРёРЅР°С‚РѕСЂРµ) вЂ” volatile РґР°С‘С‚ РіР°СЂР°РЅС‚РёСЋ РІРёРґРёРјРѕСЃС‚Рё Р·Р°РјРµРЅС‹ РЅР°СЃС‚СЂРѕРµРє РЅР° Р»РµС‚Сѓ.
+    private volatile AudioLevelOptions _current;
+
+    /// <summary>РЎРѕР·РґР°С‘С‚ С…СЂР°РЅРёР»РёС‰Рµ РїРѕРІРµСЂС… SharedPreferences РїСЂРёР»РѕР¶РµРЅРёСЏ.</summary>
+    /// <param name="context">Android context (Application; Activity РЅРµ СѓРґРµСЂР¶РёРІР°РµС‚СЃСЏ).</param>
+    /// <exception cref="ArgumentNullException"><paramref name="context"/> СЂР°РІРµРЅ null.</exception>
     public AudioDetectionSettingsStore(Context context)
     {
         ArgumentNullException.ThrowIfNull(context);
         _preferences = context.GetSharedPreferences(PreferencesName, FileCreationMode.Private);
         Sensitivity = ReadSensitivity();
-        AutoCalibrate = _preferences?.GetBoolean(AutoCalibrateKey, DefaultAutoCalibrate) ?? DefaultAutoCalibrate;
-        CryAiEnabled = _preferences?.GetBoolean(CryAiEnabledKey, DefaultCryAiEnabled) ?? DefaultCryAiEnabled;
+        AutoCalibrate = ReadBoolean(AutoCalibrateKey, DefaultAutoCalibrate);
+        CryAiEnabled = ReadBoolean(CryAiEnabledKey, DefaultCryAiEnabled);
         _current = AudioSensitivityPresets.CreateOptions(Sensitivity, AutoCalibrate);
     }
 
     /// <inheritdoc />
     public AudioLevelOptions Current => _current;
 
-    /// <summary>Текущий пресет чувствительности Parent (по умолчанию <see cref="AudioSensitivityPreset.Normal"/>).</summary>
+    /// <summary>РўРµРєСѓС‰РёР№ РїСЂРµСЃРµС‚ С‡СѓРІСЃС‚РІРёС‚РµР»СЊРЅРѕСЃС‚Рё Parent (РїРѕ СѓРјРѕР»С‡Р°РЅРёСЋ <see cref="AudioSensitivityPreset.Normal"/>).</summary>
     public AudioSensitivityPreset Sensitivity { get; private set; }
 
-    /// <summary>Текущий переключатель адаптации порога к фоновому шуму (по умолчанию включён).</summary>
+    /// <summary>РўРµРєСѓС‰РёР№ РїРµСЂРµРєР»СЋС‡Р°С‚РµР»СЊ Р°РґР°РїС‚Р°С†РёРё РїРѕСЂРѕРіР° Рє С„РѕРЅРѕРІРѕРјСѓ С€СѓРјСѓ (РїРѕ СѓРјРѕР»С‡Р°РЅРёСЋ РІРєР»СЋС‡С‘РЅ).</summary>
     public bool AutoCalibrate { get; private set; }
 
-    /// <summary>Текущий тумблер «Распознавать плач (ИИ)» (по умолчанию включён).</summary>
+    /// <summary>РўРµРєСѓС‰РёР№ С‚СѓРјР±Р»РµСЂ В«Р Р°СЃРїРѕР·РЅР°РІР°С‚СЊ РїР»Р°С‡ (РР)В» (РїРѕ СѓРјРѕР»С‡Р°РЅРёСЋ РІРєР»СЋС‡С‘РЅ).</summary>
     public bool CryAiEnabled { get; private set; }
 
-    /// <summary>Устанавливает пресет чувствительности и сохраняет его в SharedPreferences.</summary>
-    /// <param name="preset">Новый пресет.</param>
-    /// <exception cref="ArgumentOutOfRangeException">Пресет вне шкалы.</exception>
+    /// <summary>РЈСЃС‚Р°РЅР°РІР»РёРІР°РµС‚ РїСЂРµСЃРµС‚ С‡СѓРІСЃС‚РІРёС‚РµР»СЊРЅРѕСЃС‚Рё Рё СЃРѕС…СЂР°РЅСЏРµС‚ РµРіРѕ РІ SharedPreferences.</summary>
+    /// <param name="preset">РќРѕРІС‹Р№ РїСЂРµСЃРµС‚.</param>
+    /// <exception cref="ArgumentOutOfRangeException">РџСЂРµСЃРµС‚ РІРЅРµ С€РєР°Р»С‹.</exception>
     public void SetSensitivity(AudioSensitivityPreset preset)
     {
-        // Валидируем значение до записи: неизвестный пресет не должен попасть в настройки детектора.
+        // Р’Р°Р»РёРґРёСЂСѓРµРј Р·РЅР°С‡РµРЅРёРµ РґРѕ Р·Р°РїРёСЃРё: РЅРµРёР·РІРµСЃС‚РЅС‹Р№ РїСЂРµСЃРµС‚ РЅРµ РґРѕР»Р¶РµРЅ РїРѕРїР°СЃС‚СЊ РІ РЅР°СЃС‚СЂРѕР№РєРё РґРµС‚РµРєС‚РѕСЂР°.
         _ = AudioSensitivityPresets.GetLoudThresholdDb(preset);
         if (preset == Sensitivity)
         {
@@ -72,8 +75,8 @@ internal sealed class AudioDetectionSettingsStore : IAudioDetectionSettings, ICr
         _current = AudioSensitivityPresets.CreateOptions(Sensitivity, AutoCalibrate);
     }
 
-    /// <summary>Устанавливает переключатель «Подстраиваться под фоновый шум».</summary>
-    /// <param name="enabled">true — включить авто-калибровку.</param>
+    /// <summary>РЈСЃС‚Р°РЅР°РІР»РёРІР°РµС‚ РїРµСЂРµРєР»СЋС‡Р°С‚РµР»СЊ В«РџРѕРґСЃС‚СЂР°РёРІР°С‚СЊСЃСЏ РїРѕРґ С„РѕРЅРѕРІС‹Р№ С€СѓРјВ».</summary>
+    /// <param name="enabled">true вЂ” РІРєР»СЋС‡РёС‚СЊ Р°РІС‚Рѕ-РєР°Р»РёР±СЂРѕРІРєСѓ.</param>
     public void SetAutoCalibrate(bool enabled)
     {
         if (enabled == AutoCalibrate)
@@ -86,8 +89,8 @@ internal sealed class AudioDetectionSettingsStore : IAudioDetectionSettings, ICr
         _current = AudioSensitivityPresets.CreateOptions(Sensitivity, AutoCalibrate);
     }
 
-    /// <summary>Устанавливает тумблер «Распознавать плач (ИИ)».</summary>
-    /// <param name="enabled">true — использовать нейроклассификатор плача.</param>
+    /// <summary>РЈСЃС‚Р°РЅР°РІР»РёРІР°РµС‚ С‚СѓРјР±Р»РµСЂ В«Р Р°СЃРїРѕР·РЅР°РІР°С‚СЊ РїР»Р°С‡ (РР)В».</summary>
+    /// <param name="enabled">true вЂ” РёСЃРїРѕР»СЊР·РѕРІР°С‚СЊ РЅРµР№СЂРѕРєР»Р°СЃСЃРёС„РёРєР°С‚РѕСЂ РїР»Р°С‡Р°.</param>
     public void SetCryAiEnabled(bool enabled)
     {
         if (enabled == CryAiEnabled)
@@ -101,10 +104,41 @@ internal sealed class AudioDetectionSettingsStore : IAudioDetectionSettings, ICr
 
     private AudioSensitivityPreset ReadSensitivity()
     {
-        var stored = _preferences?.GetInt(SensitivityKey, (int)AudioSensitivityPreset.Normal)
-            ?? (int)AudioSensitivityPreset.Normal;
+        var stored = (int)AudioSensitivityPreset.Normal;
+        if (_preferences is not null)
+        {
+            try
+            {
+                stored = _preferences.GetInt(SensitivityKey, (int)AudioSensitivityPreset.Normal);
+            }
+            catch (Java.Lang.ClassCastException)
+            {
+                // M-4: РєР»СЋС‡ РјРѕРі Р±С‹С‚СЊ Р·Р°РїРёСЃР°РЅ РґСЂСѓРіРёРј С‚РёРїРѕРј (СЂСѓС‡РЅР°СЏ РїСЂР°РІРєР°/СЃС‚Р°СЂР°СЏ РІРµСЂСЃРёСЏ) вЂ”
+                // РЅРµ СЂРѕРЅСЏРµРј СЌРєСЂР°РЅ Рё С„Р°Р±СЂРёРєСѓ, Р±РµСЂС‘Рј РїСЂРµСЃРµС‚ РїРѕ СѓРјРѕР»С‡Р°РЅРёСЋ.
+                stored = (int)AudioSensitivityPreset.Normal;
+            }
+        }
+
         var preset = (AudioSensitivityPreset)stored;
         return Enum.IsDefined(preset) ? preset : AudioSensitivityPreset.Normal;
+    }
+
+    private bool ReadBoolean(string key, bool defaultValue)
+    {
+        if (_preferences is null)
+        {
+            return defaultValue;
+        }
+
+        try
+        {
+            return _preferences.GetBoolean(key, defaultValue);
+        }
+        catch (Java.Lang.ClassCastException)
+        {
+            // M-4: С‡СѓР¶РѕР№ С‚РёРї Р·РЅР°С‡РµРЅРёСЏ вЂ” Р±РµР·РѕРїР°СЃРЅС‹Р№ fallback РЅР° Р·РЅР°С‡РµРЅРёРµ РїРѕ СѓРјРѕР»С‡Р°РЅРёСЋ.
+            return defaultValue;
+        }
     }
 
     private void WriteInt(string key, int value)
