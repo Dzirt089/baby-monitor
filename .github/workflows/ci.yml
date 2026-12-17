@@ -143,6 +143,32 @@ jobs:
             --results-directory TestResults \
             --collect "XPlat Code Coverage"
 
+      - name: Install ReportGenerator
+        run: dotnet tool install --global dotnet-reportgenerator-globaltool
+
+      - name: Generate coverage summary
+        run: reportgenerator -reports:TestResults/**/coverage.cobertura.xml -targetdir:coverage -reporttypes:TextSummary
+
+      - name: Enforce line coverage threshold (60%)
+        shell: bash
+        run: |
+          set -euo pipefail
+          summary="coverage/Summary.txt"
+          if [ ! -f "$summary" ]; then
+            echo "::error::Coverage summary not found at $summary"
+            exit 1
+          fi
+          line_coverage="$(grep -E '^Line coverage:' "$summary" | sed -E 's/^Line coverage:[[:space:]]*([0-9]+([.,][0-9]+)?)%/\1/' | tr ',' '.')"
+          if [ -z "$line_coverage" ]; then
+            echo "::error::Could not parse 'Line coverage:' from $summary"
+            exit 1
+          fi
+          echo "Measured line coverage: $line_coverage%"
+          if [ "$(awk "BEGIN { print ($line_coverage < 60) ? 1 : 0 }")" = "1" ]; then
+            echo "::error::Line coverage $line_coverage% is below the required 60%"
+            exit 1
+          fi
+
       - name: Package debug APK (artifact only, not a release)
         run: |
           dotnet publish src/BabyMonitor.App/BabyMonitor.App.csproj \

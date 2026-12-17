@@ -426,9 +426,9 @@
 **Interfaces:**
 - В CI на ubuntu: `dotnet tool install --global dotnet-reportgenerator-globaltool`; `reportgenerator -reports:TestResults/**/coverage.cobertura.xml -targetdir:coverage -reporttypes:TextSummary`; bash-шаг читает `coverage/Summary.txt`, парсит строку `Line coverage: NN.N%` и падает, если `< 60` (exit 1 с сообщением). Никаких новых NuGet в csproj.
 
-- [ ] **Step 1:** Добавить шаги в `ci.yml` после тестовых шагов; не включать в `release.yml`.
-- [ ] **Step 2:** Локально выполнить эквивалент на текущей сборке (если инструмент доступен) или проверить YAML `python -c "import yaml..."` — Expected: синтаксис валиден; пороговая логика проверена на `Summary.txt` вручную (например, значение ниже 60 → exit 1).
-- [ ] **Step 3: Commit** `ci: порог покрытия 60% по строкам`.
+- [x] **Step 1:** Добавить шаги в `ci.yml` после тестовых шагов; не включать в `release.yml`.
+- [x] **Step 2:** Локально выполнить эквивалент на текущей сборке (если инструмент доступен) или проверить YAML `python -c "import yaml..."` — Expected: синтаксис валиден; пороговая логика проверена на `Summary.txt` вручную (например, значение ниже 60 → exit 1).
+- [x] **Step 3: Commit** `ci: порог покрытия 60% по строкам`.
 
 ---
 
