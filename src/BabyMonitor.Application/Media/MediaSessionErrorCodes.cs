@@ -17,6 +17,12 @@ public static class MediaSessionErrorCodes
     /// <summary>Для роли нет доверенного peer в trusted store: сначала нужно сопряжение (004/006).</summary>
     public const string NoTrustedPeer = "media.no_trusted_peer";
 
+    /// <summary>
+    /// Для роли найдено несколько доверенных peer в trusted store: молчаливый выбор неверен (F41),
+    /// пользователю нужно оставить одно устройство в разделе «Сопряжение».
+    /// </summary>
+    public const string MultipleTrustedPeers = "media.multiple_trusted_peers";
+
     /// <summary>Не удалось прочитать trusted store при создании media-сеанса.</summary>
     public const string TrustedStoreFailed = "media.trusted_store_failed";
 }

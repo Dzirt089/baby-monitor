@@ -76,16 +76,13 @@ internal sealed class MediaSessionFactory : IMonitoringMediaSessionFactory
                 _context.GetString(Resource.String.media_session_trusted_store_failed)));
         }
 
-        var peer = devices.Value
-            .Where(device => device.LocalRole == role)
-            .OrderByDescending(device => device.PairedAt)
-            .FirstOrDefault();
-        if (peer is null)
+        var peerSelection = TrustedPeerSelector.Select(devices.Value, role);
+        if (!peerSelection.IsSuccess)
         {
-            return Result<MonitoringMediaSession>.Failure(new Error(
-                MediaSessionErrorCodes.NoTrustedPeer,
-                _context.GetString(Resource.String.media_session_no_trusted_peer)));
+            return Result<MonitoringMediaSession>.Failure(MapPeerSelectionError(peerSelection.Error!));
         }
+
+        var peer = peerSelection.Value;
 
         var peerFingerprint = peer.PeerIdentity.FingerprintSha256;
         Action<Exception> cleanupFailureObserver = exception =>
@@ -188,6 +185,19 @@ internal sealed class MediaSessionFactory : IMonitoringMediaSessionFactory
 
             throw;
         }
+    }
+
+    private Error MapPeerSelectionError(Error error)
+    {
+        var message = error.Code switch
+        {
+            MediaSessionErrorCodes.MultipleTrustedPeers =>
+                _context.GetString(Resource.String.media_session_multiple_trusted_peers),
+            MediaSessionErrorCodes.NoTrustedPeer =>
+                _context.GetString(Resource.String.media_session_no_trusted_peer),
+            _ => _context.GetString(Resource.String.media_session_no_trusted_peer),
+        };
+        return new Error(error.Code, message);
     }
 
     private ICryClassifier? CreateCryClassifier()

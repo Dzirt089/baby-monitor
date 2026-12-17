@@ -212,6 +212,7 @@
     <string name="media_session_invalid_role">Звук можно запустить только для роли «Ребёнок» или «Родитель».</string>
     <string name="media_session_trusted_store_failed">Не удалось прочитать список доверенных устройств.</string>
     <string name="media_session_no_trusted_peer">Сначала сопрягите два устройства через QR-код.</string>
+    <string name="media_session_multiple_trusted_peers">Найдено несколько сопряжённых устройств. Оставьте одно в разделе «Сопряжение» и повторите.</string>
 
     <!-- Task 16 (F35): строки foreground-сервиса и host-адаптера (резолв по имени через AndroidStringResources) -->
     <string name="fg_channel_name">Мониторинг</string>
