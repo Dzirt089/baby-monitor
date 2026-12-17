@@ -367,3 +367,97 @@ Application/Infrastructure и покрываем unit-тестами; Android-р
 
 **Что теперь нельзя:** возвращать инлайн-throttling в `QrCameraScanner`; добавлять Android-раннер
 тестов или NuGet-пакеты без отдельного решения владельца (кроме разрешённого D14).
+
+---
+
+## 2026-12-17 — «Семейный продукт — золотой стандарт»: решения D1–D14 (сводка по аудиту F01–F43)
+
+**Что решили:** по итогам аудита `family-product-audit-2026-12-16.md` приняты и реализованы
+решения D1–D14 (полный текст — `docs/superpowers/specs/2026-12-16-family-product-gold-audit.md`
+§3; частично уже записаны выше — D12, D14, F09). Сводка для трассировки:
+
+- **D1 (F11, F12).** Установленная сессия отличена от первичного старта:
+  `established = MediaFlowing || (connectedThisRun && SessionLost)`. Для установленной сессии
+  потеря сети/heartbeat/media даёт `Degraded`/`Reconnecting` и бесконечные повторные попытки
+  с backoff и cap 30 с до явного `Stop`; ожидание LAN-сети не ограничено 60 с и не расходует
+  `MaxNetworkLossRetries`. Первичный старт сохраняет `MaxAttempts` и fast-fail.
+  `ReconnectPolicy.GetReconnectDelay(int attempt)` считает задержку с `Math.Min(attempt, MaxAttempts)`
+  без верхнего предела числа попыток; `CanAttempt`/`GetDelay` не изменились.
+- **D2 (F03).** Первый медиакадр: первичная попытка — `MediaTimeout` (2 с), reconnect —
+  `ReconnectFirstFrameTimeout` (8 с); отсчёт от `PublishConnected()` соответствующей попытки
+  (`MediaSessionWatchdog`).
+- **D3 (F02).** `AudioRecoveryBackoff` (500 мс → 1 → 2 → 4 → 5 с cap), сброс после успешного старта
+  capture/playback; больше не пересоздаёт `AudioRecord`/`AudioTrack` 2 раза в секунду во время
+  звонка.
+- **D4 (F07, F08).** Attention — по RMS-окну `AttackFrames` кадров (по умолчанию 10 = 200 мс) в dBFS;
+  `LevelPercent` остаётся сглаженным peak-индикатором. Пороги по умолчанию −30/−38 dBFS
+  (гистерезис 8 дБ); выход — только после `HoldFrames` (75 = 1.5 с) подряд кадров ниже quiet;
+  промежуточный кадр сбрасывает счётчик.
+- **D5 (F41).** `TrustedPeerSelector.Select(devices, localRole)`: 0 подходящих → `NoTrustedPeer`,
+  >1 → `MultipleTrustedPeers` (`media.multiple_trusted_peers`), ровно 1 → успех без зависимости
+  от `PairedAt`; `MediaSessionFactory` маппит ошибку в `media_session_no_trusted_peer` /
+  `media_session_multiple_trusted_peers`. Молчаливый выбор последнего peer запрещён.
+- **D6 (F18).** Alarm-канал: `SetBypassDnd(true)` только при выданном `AccessNotificationPolicy`
+  (манифест `ACCESS_NOTIFICATION_POLICY`); full-screen intent (`USE_FULL_SCREEN_INTENT`) —
+  только при `CanUseFullScreenIntent()` (API 34+), иначе high-importance heads-up; карточки
+  Parent «Тревога в тихом режиме» и «Тревога на заблокированном экране» со статусом и кнопкой в
+  системные настройки (`AndroidNotificationPolicyAccess`). Проверка — device (API 24–36).
+- **D7 (F23).** Ночной режим — чекбокс «Ночью приглушать экран» (`dim_screen` в `babymonitor_ui`),
+  `ScreenBrightness = 0.15f`, восстановление прежней яркости в `OnPause`/`OnDestroy`.
+- **D8 (F24).** Child получает локальный `AudioLevelPercent` (тот же детектор по захваченному PCM,
+  только локальный снапшот, без передачи/записи звука) и показывает индикатор.
+- **D9 (F34).** Одноразовый диалог «Проверьте звук» после первого успешного старта (флаг
+  `sound_check_shown` в `babymonitor_ui`).
+- **D10 (F35).** Строки `MonitoringForegroundService` и `AndroidForegroundSessionHost` — в
+  `strings.xml` (`ForegroundStringKeys` + `AndroidStringResources.GetRequired` с резолвом по
+  имени ресурса); Architecture-тест проверяет наличие всех ключей и отсутствие кириллических
+  литералов в сервисе/хосте. Платформенное ограничение доступа сервиса к ресурсам App снято
+  через `Resources.GetIdentifier(name, "string", PackageName)`.
+- **D11 (F16).** `ReceivedAudioFrame.LostFramesBefore` (0..8) вычисляется `RtpSequenceTracker`;
+  при разрыве RTP координатор сначала вызывает `IAudioCodec.Decode(..., decodeFec: true)`, затем
+  обычный декод; битый/слишком длинный кадр пропускается (`DroppedFrames`) без `SessionLost`;
+  `RecoveredFrames` — после успешного FEC-декода; поля добавлены в `MediaSessionTelemetry`.
+- **D12 (F05, F15).** Android-раннеры тестов/эмулятор не добавляем: чистая логика вынесена в
+  тестируемые helper-классы (`PlaybackFocusState`, `AudioRecoveryBackoff`, `DecodeThrottle`,
+  `RtpSequenceTracker`, `TrustedPeerSelector`, `MediaSessionWatchdog`,
+  `MediaSessionTelemetryState`, `PairingStepMapper`, `MainScreenModel`), Android-обвязка
+  покрыта guard-тестами ресурсов/манифеста/исходников и device-чеклистом. В CI добавлен порог
+  покрытия 60 % по строкам (ReportGenerator TextSummary, `dotnet tool`, не NuGet-пакет).
+- **D13 (F07/F08/F10).** Пять пресетов чувствительности Parent (`Очень низкая` −24, `Низкая`
+  −27, `Средняя` −30 по умолчанию, `Высокая` −33, `Очень высокая` −36 dBFS; quiet = loud − 8)
+  и переключатель «Подстраиваться под фоновый шум» (по умолчанию включён): EMA фона по кадрам вне
+  attention с шагом 0.02, `effectiveLoud = max(пресет, фон + 12 дБ)`, фон ограничен −60…−20 dBFS,
+  сброс при новом старте, во время attention не обучается. Настройки — `babymonitor_ui`
+  (`audio_sensitivity`, `audio_auto_calibrate`), применяются на лету через
+  `IAudioDetectionSettings`/`UpdateOptions`.
+- **D14 (оффлайн-нейродетектор плача).** Модель YAMNet INT8 ONNX (`cry_yamnet_int8.onnx`,
+  4 981 490 байт, SHA-256 `dfd1982c…c399d0`, Apache-2.0) и карта меток AudioSet (`cry_labels.txt`,
+  521 класс, `Baby cry, infant cry` = 20) вшиты в APK как assets; загрузка из локального asset-потока,
+  без сети/облака/аккаунта; PCM обрабатывается только в RAM. Пакет `Microsoft.ML.OnnxRuntime` 1.22.1
+  (MIT) — единственный новый NuGet, разрешённый владельцем (прямое указание отменило ограничение D12
+  только для него; в 1.22.1 исправлено выравнивание 16 КБ `libonnxruntime4j_jni.so`). Вход — 0.975 с
+  (15 600 сэмплов 16 кГц mono float32) после ресемплера 48→16 кГц (FIR, децимация 3:1); анализ — раз в
+  200 мс в фоновой задаче; подтверждение плача — `CryAttentionPolicy` (2 инференса подряд ≥ enter,
+  выход < exit; пороги по пресету VeryLow 0.75/0.55 … VeryHigh 0.35/0.20); attention Parent —
+  `dspLoud && cryConfirmed` при готовом и включённом ИИ, иначе DSP-fallback (warm-up, ошибка загрузки/
+  инференса, выключенный тумблер «Распознавать плач (ИИ)»); после ошибки — повтор через 5 с.
+  Модель, лицензия, SHA-256, метрики и ограничения — `docs/product/cry-model-card.md` и
+  `THIRD-PARTY-NOTICES.md`. Метрики на отложенном наборе (recall ≥ 0.85, ложные ≤ 5 % окон)
+  **не измерены**; включение по умолчанию/калибровка — за владельцем после device-проверки (Task 24).
+
+**Почему:** закрыть все 43 находки аудита с предсказуемым ночным поведением и без заявления
+неподтверждённых device-результатов.
+
+**Как реализовали:** задачи 1–23 плана `docs/superpowers/plans/2026-12-16-family-product-gold.md`
+(коммиты `d0e3602..HEAD`), отчёты — `.superpowers/sdd/2026-12-16-family-product-gold/task-*-report.md`;
+статусы находок — `D:\Harness\Work-1\family-product-audit-2026-12-16.md` (§8).
+
+**Что теперь нельзя:** возвращать terminal Failed для установленной сессии до явного Stop;
+снимать внешнюю фокусную паузу при завершении attention; молча выбирать peer при нескольких
+доверенных устройствах; загружать модель плача из сети или из файловой системы вне APK; логировать
+или сохранять PCM; менять пресет/пороги чувствительности или audio source по умолчанию без
+device-замеров; заявлять device-PASS без реального прогона владельцем; добавлять новые NuGet/
+Android-раннеры без отдельного решения владельца (кроме разрешённого D14).
+
+**Ограничение:** device-сценарии (F06, F10, F36–F40 и замеры F09/F42/D13/D14) не выполнялись —
+пункты §F–§H `docs/operations/device-test-checklist-v0.3.0.md` ждут владельца (Task 24).

@@ -42,9 +42,20 @@
   вызывает `StopSelf` на привязанном сервисе без foreground-сессии; освобождение оставшихся
   `NsdServiceInfo` при остановке/ранних выходах); прогон после правок: build 0/0, тесты 836/836,
   format exit 0, vuln чисто, `git diff --check` чист.
+- 2026-12-17 — «Семейный продукт — золотой стандарт»: задачи 1–22 реализованы и прошли независимое
+  ревью (коммиты `d0e3602..87ec434`): ночная надёжность D1/D2/D3, RMS/пресеты/авто-калибровка
+  D4/D13, оффлайн-ИИ плача D14 (YAMNet INT8, OnnxRuntime 1.22.1), Opus FEC/телеметрия F16/F42,
+  DND/full-screen D6, возврат в сессию, Pairing Back-guard/шаги, ночной режим/Child-индикатор/
+  проверка звука, ActionBar insets/доступность, строки сервиса в `strings.xml`, декомпозиция
+  координатора, guard-тесты и CI-порог покрытия 60 %.
+- 2026-12-17 — Task 23 (F43): README (честный статус без device-PASS), CHANGELOG `[Unreleased]`,
+  DECISIONS (сводка D1–D14), roadmap/vision, device-checklist §I, внешний `family-product-audit-2026-12-16.md`
+  (статусы F01–F43: 37 исправлено кодом/тестом/документацией, 6 device-only ожидают владельца),
+  TASK.md; заодно исправлены тривиальные FINALNEWLINE и порядок using по `dotnet format`.
 
 **Открытые вопросы:** Store-этап отложен по решению владельца; device-проверки новых функций —
-на другой машине владельца и фиксируются в чеклисте без статуса PASS.
+на другой машине владельца и фиксируются в чеклисте без статуса PASS (F06, F10, F36–F40 и замеры
+F09/F42/D13/D14 — Task 24).
 
 ---
 
@@ -76,13 +87,19 @@
 
 ## Итог
 
-- **Сделано:** семейные инженерные и UI/UX изменения реализованы в рабочем дереве
-  `feature/gold-standard`; Store-этап (раздел 3 аудита) отложен владельцем; ревью-замечания
-  закрыты.
-- **Чем проверено:** build Release 0 warnings/0 errors; `dotnet test` — Domain 48, Architecture 119,
-  Infrastructure 232, Application 437, всего **836/836**; `dotnet format --verify-no-changes` на
-  временной копии без `global.json` — exit 0; `dotnet list package --vulnerable --include-transitive`
-  — уязвимых пакетов нет (exit 0); `git diff --check` — exit 0. Device-прогон новых функций не
-  выполнялся.
-- **Проверить руками сверх критериев:** device-чеклист из спеки (§G
-  `docs/operations/device-test-checklist-v0.3.0.md`).
+- **Сделано:** «Семейный продукт» (2026-12-16) и «Семейный продукт — золотой стандарт» (2026-12-17,
+  43 находки аудита, задачи 1–23) реализованы в ветке `feature/gold-standard`; Store-этап (раздел 3
+  аудита) отложен владельцем; замечания независимых ревью закрыты. F01–F43 трассированы: 37
+  закрыты кодом/тестами/документацией, 6 (F06, F10, F36, F37, F39, F40) — device-only и ожидают
+  владельца; дополнительные device-замеры — §I чеклиста.
+- **Чем проверено (2026-12-17):** build Release 0 warnings/0 errors; `dotnet test BabyMonitor.slnx
+  --no-build -c Release` — Domain 48, Architecture 142, Infrastructure 244, Application 584, всего
+  **1018/1018**; `dotnet format --verify-no-changes --no-restore` на копии без `global.json` —
+  exit 0 (исправлены 9 FINALNEWLINE и порядок using в `QrCameraScanner.cs`);
+  `dotnet list ... package --vulnerable --include-transitive` — уязвимых пакетов нет
+  (exit 0); `git diff --check` — чисто. **Device-прогон новых функций не выполнялся и не
+  заявляется PASS**: звонки/ducking/ИИ плача/DND/full-screen/ночной режим/Back-guard/Child-индикатор/
+  TalkBack/100 циклов/8h soak/battery/OnnxRuntime-в-APK — по чеклисту §F–§I владельцем (Task 24).
+  Ранее (2026-12-16): 836/836 тестов.
+- **Проверить руками сверх критериев:** device-чеклист `docs/operations/device-test-checklist-v0.3.0.md`
+  §F–§I (звонки, ducking, ИИ, DND, UI, батарея, soak, 100 циклов).

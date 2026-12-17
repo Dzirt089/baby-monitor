@@ -1,5 +1,4 @@
 using System.Runtime.Versioning;
-using BabyMonitor.Application.Pairing;
 using Android.App;
 using Android.Content;
 using Android.Content.PM;
@@ -10,6 +9,7 @@ using Android.Media;
 using Android.OS;
 using Android.Util;
 using Android.Views;
+using BabyMonitor.Application.Pairing;
 using ZXing;
 using AndroidSize = global::Android.Util.Size;
 using Environment = System.Environment;

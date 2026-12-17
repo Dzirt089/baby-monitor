@@ -8,6 +8,60 @@
 
 ### Added
 
+- **«Семейный продукт — золотой стандарт» (2026-12-17, аудит `family-product-audit-2026-12-16.md`, задачи 1–23)**:
+  - **Надёжность ночного сеанса (D1/D2/D3):** установленная сессия мониторинга не уходит в terminal
+    Failed при длительной потере Wi‑Fi/heartbeat/media — публикует `Degraded`/`Reconnecting` и
+    повторяет попытки бесконечно с backoff до 30 с до явного Stop (`ReconnectPolicy.GetReconnectDelay`
+    без верхнего предела попыток; первичный старт сохраняет fast-fail и `MaxAttempts`);
+    grace-таймаут первого кадра на reconnect — 8 с от `PublishConnected` вместо 2 с; backoff
+    переоткрытия аудиоустройства во время звонка 500 мс → 1 → 2 → 4 → 5 с (`AudioRecoveryBackoff`);
+    per-instance jitter seed (`ReconnectPolicy(jitterSeed)`); 100-цикловый reconnect stress-тест.
+  - **Детектор громкости/плача (D4, D13):** RMS-окно последних 200 мс (10 кадров) вместо peak-only;
+    промежуточный кадр сбрасывает счётчик выхода; гистерезис −30/−38 dBFS, удержание 1.5 с;
+    5 пресетов чувствительности `Очень низкая…Очень высокая` (−24…−36 dBFS) и авто-калибровка фона
+    (EMA, порог `max(пресет, фон+12 дБ)`), применение на лету.
+  - **Оффлайн-нейродетектор плача (D14):** YAMNet INT8 в ONNX вшит в APK
+    (`assets/cry_yamnet_int8.onnx`, `cry_labels.txt`), инференс через `Microsoft.ML.OnnxRuntime`
+    1.22.1 (MIT, единственный разрешённый владельцем новый пакет), ресемплер 48→16 кГц,
+    `CryAttentionPolicy` с порогами по пресету, анализ раз в 200 мс в фоновой задаче, DSP-fallback
+    при недоступной модели/ошибке inference, тумблер «Распознавать плач (ИИ)»; модель, SHA-256,
+    лицензия и ограничения — `docs/product/cry-model-card.md`, `THIRD-PARTY-NOTICES.md`.
+  - **Opus-кодек (F16/F42):** валидация длины кадра, пропуск битого кадра без `SessionLost`,
+    FEC-декод по разрыву RTP (`RtpSequenceTracker`, `ReceivedAudioFrame.LostFramesBefore`),
+    счётчики `DroppedFrames`/`RecoveredFrames` в `MediaSessionTelemetry`, пресет
+    `OpusCodecOptions.Constrained` (16 kbps, in-band FEC) — активным остаётся `Default` до
+    device-замеров.
+  - **Тревога и DND (D6):** `ACCESS_NOTIFICATION_POLICY` и `USE_FULL_SCREEN_INTENT`; alarm-канал
+    получает `SetBypassDnd(true)` только при выданном доступе; full-screen intent на API 34+
+    только при `CanUseFullScreenIntent()`, иначе high-importance fallback; карточки Parent
+    «Тревога в тихом режиме» и «Тревога на заблокированном экране» со статусом и кнопкой в
+    системные настройки (`AndroidNotificationPolicyAccess`).
+  - **Возврат в активную сессию (F19/F20/F25):** contentIntent постоянного уведомления ведёт в
+    `MonitoringActivity` с ролью (`MonitoringIntentKeys.Role`); главный экран показывает баннер
+    «Мониторинг идёт · Открыть» (`MainScreenModel`); при активной сессии другой роли Start
+    заблокирован с понятным пояснением.
+  - **Pairing (F21/F22/F32):** системный/predictive Back guard `IsBusy()` → `CancelPairingAndFinish`;
+    шаги «Шаг 1 из 2»/«Шаг 2 из 2» по `PairingStepMapper`; убрана мёртвая ветка подсказки Completed.
+  - **Ночной режим, Child-индикатор, проверка звука (D7/D8/D9):** чекбокс «Ночью приглушать экран»
+    (`dim_screen`, `ScreenBrightness = 0.15f`, восстановление в `OnPause`/`OnDestroy`); локальный
+    индикатор уровня Child по захваченному PCM (только локально, без передачи); одноразовый диалог
+    «Проверьте звук» после первого успешного старта (`sound_check_shown`).
+  - **UI/доступность (F26–F31/F33):** insets применяются к `DecorView` (ActionBar не заезжает под
+    status bar/вырез); карточки ролей читаются TalkBack с заголовком и пояснением; убраны стрелки
+    `↑↓` и англицизмы из диагностики, дубль hint поля вставки, дубль `monitoring_status_initial`;
+    onboarding сообщает «без аккаунта и облака, звук не записывается»; прогресс обновления
+    озвучивается на вехах 25/50/75/100 %; строки `MonitoringForegroundService` и
+    `AndroidForegroundSessionHost` вынесены в `strings.xml` через `AndroidStringResources` с
+    guard-тестом (`ForegroundStringKeys`).
+  - **Тестируемость и инженерия (F05/F13/F15):** `DecodeThrottle` вынесен в Application;
+    координатор разбит на partial-части и `MediaSessionWatchdog`/`MediaSessionTelemetryState`;
+    guard-тесты ресурсов/манифеста/исходников; порог покрытия 60 % по строкам в CI
+    (ReportGenerator TextSummary); без Android-раннеров (D12).
+  - **Несколько доверенных устройств (D5/F41):** `TrustedPeerSelector` возвращает typed ошибку
+    `media.multiple_trusted_peers` вместо молчаливого выбора последнего peer; строка-подсказка в
+    `strings.xml`.
+  - **Конфигурируемый audio source захвата (F09):** `AudioCaptureProfile { VoiceCommunication,
+    Microphone }` в `AudioCaptureOptions`; профиль по умолчанию не изменён до device-замеров.
 - **Семейный продукт (2026-12-16)**: доведение радионяни для семьи перед Store-этапом.
   - Monitoring (Parent): кнопка «Понял» на экране для активной неподтверждённой тревоги
     (команда идёт через `IForegroundSessionHost` в сервис и работает без шторки уведомлений);
@@ -98,8 +152,23 @@
     manifest guards и `MobileArchitectureGuardsTests` (включая запрет `async void` в
     библиотечных проектах и полноту таблицы состояний).
 
+### Changed
+
+- **«Семейный продукт — золотой стандарт» (2026-12-17):** `AndroidAudioPlaybackSession` использует
+  чистый `PlaybackFocusState` (F01: внешний `Loss` не снимается при окончании attention; вывод не
+  возобновляется до `Gain`/окончания звонка); запись `AudioTrack` вынесена из-под общего
+  `_trackGate` в отдельный `_writeGate` (F17); Diagnostic-строки и строки сервиса — в `strings.xml`;
+  Camera QR не декодирует чаще `DecodeThrottle` (10 Гц); обновлены `DECISIONS.md` (D1–D14),
+  `docs/product/roadmap.md`, `docs/product/vision.md`, `device-test-checklist-v0.3.0.md` (§F–§I) и
+  внешний файл аудита (статусы F01–F43). Device-пункты не заявлены PASS.
+
 ### Fixed
 
+- **Исправления по золотому стандарту 2026-12-17**: терминальный отказ попытки не маскируется
+  отменой/ошибкой `DisposeAsync` (F04: отменяется только receive-подписка, не `mediaCts`);
+  битый/слишком длинный Opus-кадр не превращается в `SessionLost` (F16); `SetAttention(false)` не
+  снимает внешнюю фокусную паузу (F01); backoff аудиовосстановления не churn'ит устройства во время
+  звонка (F02); `TrustedPeerSelector` не выбирает молча второй peer (F41).
 - **Исправления по ревью 2026-12-16 (call/ducking/gold-standard)**:
   - MonitoringMediaCoordinator: один переиспользуемый retry-таймер playback (восстановление
     работает при непрерывном потоке кадров 20 мс), терминальный Failed для не-recoverable
@@ -139,6 +208,15 @@
 
 ### Verification
 
+- **«Семейный продукт — золотой стандарт» (2026-12-17):** build Release — 0 warnings/0 errors;
+  `dotnet test --no-build -c Release` — Domain 48, Architecture 142, Infrastructure 244,
+  Application 584, всего **1018/1018**; `dotnet format --verify-no-changes --no-restore` на
+  временной копии без `global.json` — exit 0 (после исправления 9 FINALNEWLINE и порядка using в
+  `QrCameraScanner.cs`); `git diff --check` — чисто;
+  `dotnet list package --vulnerable --include-transitive` — уязвимых пакетов нет (exit 0).
+  Device-прогон новых функций (звонки/ducking/ИИ/DND/ночной режим/Back/Child/TalkBack/OnnxRuntime
+  в APK, 100 циклов/8h soak/battery) **не выполнялся** и не заявляется PASS: пункты §F–§I чеклиста
+  ожидают владельца (Task 24).
 - Build Release: 0 warnings, 0 errors. Тесты (прогон после «Семейного продукта» и ревью-доработок):
   Domain 48, Architecture 119, Application 437, Infrastructure 232 — всего **836/836**;
   `dotnet format --verify-no-changes --no-restore` на временной копии без `global.json` —
