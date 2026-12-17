@@ -22,6 +22,11 @@ public static class TrustedPeerSelector
     /// </returns>
     /// <exception cref="ArgumentNullException"><paramref name="devices"/> равен null.</exception>
     /// <exception cref="ArgumentException"><paramref name="localRole"/> не Child и не Parent.</exception>
+    /// <remarks>
+    /// Failure возможен только с кодами <see cref="MediaSessionErrorCodes.NoTrustedPeer"/>
+    /// и <see cref="MediaSessionErrorCodes.MultipleTrustedPeers"/> — потребитель может
+    /// обрабатывать их явно без default-ветки.
+    /// </remarks>
     public static Result<PairedDevice> Select(IReadOnlyList<PairedDevice> devices, DeviceRole localRole)
     {
         ArgumentNullException.ThrowIfNull(devices);

@@ -189,15 +189,24 @@ internal sealed class MediaSessionFactory : IMonitoringMediaSessionFactory
 
     private Error MapPeerSelectionError(Error error)
     {
-        var message = error.Code switch
+        // Контракт TrustedPeerSelector: только NoTrustedPeer и MultipleTrustedPeers.
+        // Неожиданный код не маскируем чужым сообщением «нет устройств» — сохраняем безопасный
+        // текст ошибки селектора (без ресурсов/PII) и исходный код.
+        if (error.Code == MediaSessionErrorCodes.MultipleTrustedPeers)
         {
-            MediaSessionErrorCodes.MultipleTrustedPeers =>
-                _context.GetString(Resource.String.media_session_multiple_trusted_peers),
-            MediaSessionErrorCodes.NoTrustedPeer =>
-                _context.GetString(Resource.String.media_session_no_trusted_peer),
-            _ => _context.GetString(Resource.String.media_session_no_trusted_peer),
-        };
-        return new Error(error.Code, message);
+            return new Error(
+                error.Code,
+                _context.GetString(Resource.String.media_session_multiple_trusted_peers));
+        }
+
+        if (error.Code == MediaSessionErrorCodes.NoTrustedPeer)
+        {
+            return new Error(
+                error.Code,
+                _context.GetString(Resource.String.media_session_no_trusted_peer));
+        }
+
+        return error;
     }
 
     private ICryClassifier? CreateCryClassifier()
