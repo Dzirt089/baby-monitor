@@ -16,6 +16,7 @@ public sealed class AndroidNotificationPolicyAccess
 {
     private const string LogTag = "BabyMonitor.Dnd";
     private const int NotificationPolicyMinApiLevel = 23;
+    private const int FullScreenIntentMinApiLevel = 34;
 
     private readonly Context _context;
     private readonly NotificationManager? _manager;
@@ -61,6 +62,67 @@ public sealed class AndroidNotificationPolicyAccess
         }
 
         Log.Warn(LogTag, "Notification policy access settings unavailable.");
+    }
+
+    /// <summary>
+    /// True, если приложению разрешён полноэкранный intent тревоги. На API ниже 34 доступ
+    /// не требуется (permission объявлен в манифесте) — true. На Android 14+ (API 34+)
+    /// USE_FULL_SCREEN_INTENT — special access: по умолчанию не выдан, проверяем
+    /// NotificationManager.CanUseFullScreenIntent без падения при отсутствии менеджера.
+    /// </summary>
+    public bool CanUseFullScreenIntent()
+    {
+        if (!OperatingSystem.IsAndroidVersionAtLeast(FullScreenIntentMinApiLevel))
+        {
+            return true;
+        }
+
+        return _manager is not null && CanUseFullScreenIntentApi34();
+    }
+
+    /// <summary>
+    /// Открывает системные настройки доступа к полноэкранным уведомлениям (API 34+).
+    /// На части прошивок экран отсутствует — fallback на карточку приложения,
+    /// при неудаче — Log.Warn, без исключения к вызывающему.
+    /// </summary>
+    public void OpenFullScreenIntentSettings()
+    {
+        if (OperatingSystem.IsAndroidVersionAtLeast(FullScreenIntentMinApiLevel)
+            && TryOpenFullScreenSettingsApi34())
+        {
+            return;
+        }
+
+        OpenFullScreenIntentSettingsFallback();
+    }
+
+#pragma warning disable CA1416 // Оба вызова строго под guard OperatingSystem.IsAndroidVersionAtLeast(34).
+    private bool CanUseFullScreenIntentApi34() =>
+        _manager?.CanUseFullScreenIntent() == true;
+
+    private bool TryOpenFullScreenSettingsApi34() =>
+        TryStartSettings(new Intent(Settings.ActionManageAppUseFullScreenIntent));
+#pragma warning restore CA1416
+
+    private void OpenFullScreenIntentSettingsFallback()
+    {
+        if (TryStartSettings(BuildAppDetailsIntent()))
+        {
+            return;
+        }
+
+        Log.Warn(LogTag, "Full-screen intent settings unavailable.");
+    }
+
+    private Intent BuildAppDetailsIntent()
+    {
+        var packageName = _context.PackageName;
+        if (string.IsNullOrWhiteSpace(packageName))
+        {
+            return new Intent(Settings.ActionApplicationDetailsSettings);
+        }
+
+        return new Intent(Settings.ActionApplicationDetailsSettings, global::Android.Net.Uri.Parse("package:" + packageName));
     }
 
     /// <summary>Открывает Activity настроек без внешних приложений (service-safe).</summary>

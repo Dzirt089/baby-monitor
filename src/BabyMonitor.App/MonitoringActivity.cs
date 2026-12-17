@@ -54,6 +54,9 @@ public sealed class MonitoringActivity : PermissionActivity
     private View? _dndCard;
     private TextView? _dndStatus;
     private Button? _dndSettings;
+    private View? _fullScreenCard;
+    private TextView? _fullScreenStatus;
+    private Button? _fullScreenSettings;
     private AndroidNotificationPolicyAccess? _notificationPolicyAccess;
     private CheckBox? _keepScreenOn;
     private DeviceRole _role;
@@ -110,6 +113,9 @@ public sealed class MonitoringActivity : PermissionActivity
         _dndCard = FindViewById<View>(Resource.Id.monitoring_dnd_card);
         _dndStatus = FindViewById<TextView>(Resource.Id.monitoring_dnd_status);
         _dndSettings = FindViewById<Button>(Resource.Id.monitoring_dnd_settings);
+        _fullScreenCard = FindViewById<View>(Resource.Id.monitoring_full_screen_card);
+        _fullScreenStatus = FindViewById<TextView>(Resource.Id.monitoring_full_screen_status);
+        _fullScreenSettings = FindViewById<Button>(Resource.Id.monitoring_full_screen_settings);
         _notificationPolicyAccess = new AndroidNotificationPolicyAccess(this);
         _keepScreenOn = FindViewById<CheckBox>(Resource.Id.monitoring_keep_screen_on);
 
@@ -132,6 +138,10 @@ public sealed class MonitoringActivity : PermissionActivity
         {
             _dndSettings.Click += (_, _) => OpenDndSettings();
         }
+        if (_fullScreenSettings is not null)
+        {
+            _fullScreenSettings.Click += (_, _) => OpenFullScreenSettings();
+        }
         var keepScreenOn = _keepScreenOn;
         if (keepScreenOn is not null)
         {
@@ -147,6 +157,7 @@ public sealed class MonitoringActivity : PermissionActivity
         ApplyKeepScreenOn();
         RenderBatteryStatus();
         RenderDndStatus();
+        RenderFullScreenStatus();
         Render();
         _initialization = InitializeAsync();
     }
@@ -168,6 +179,7 @@ public sealed class MonitoringActivity : PermissionActivity
         ApplyKeepScreenOn();
         RenderBatteryStatus();
         RenderDndStatus();
+        RenderFullScreenStatus();
     }
 
     /// <inheritdoc />
@@ -287,6 +299,33 @@ public sealed class MonitoringActivity : PermissionActivity
     }
 
     private void OpenDndSettings() => _notificationPolicyAccess?.OpenSettings();
+
+    /// <summary>
+    /// Карточка полноэкранной тревоги только для Parent (review I-1): на Android 14+ доступ
+    /// USE_FULL_SCREEN_INTENT — special access; статус перепроверяется в OnResume после
+    /// возврата из системных настроек.
+    /// </summary>
+    private void RenderFullScreenStatus()
+    {
+        if (_fullScreenCard is null)
+        {
+            return;
+        }
+
+        var showFullScreen = _role is DeviceRole.Parent;
+        _fullScreenCard.Visibility = showFullScreen ? ViewStates.Visible : ViewStates.Gone;
+        if (!showFullScreen || _fullScreenStatus is null)
+        {
+            return;
+        }
+
+        var granted = _notificationPolicyAccess?.CanUseFullScreenIntent() == true;
+        _fullScreenStatus.Text = GetString(granted
+            ? Resource.String.monitoring_full_screen_status_granted
+            : Resource.String.monitoring_full_screen_status_not_granted);
+    }
+
+    private void OpenFullScreenSettings() => _notificationPolicyAccess?.OpenFullScreenIntentSettings();
 
     private async Task InitializeAsync()
     {

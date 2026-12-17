@@ -227,6 +227,56 @@
                 android:text="@string/monitoring_dnd_button" />
         </LinearLayout>
 
+        <!-- Review I-1: на Android 14+ full-screen intent требует special access. Карточка только для Parent. -->
+        <LinearLayout
+            android:id="@+id/monitoring_full_screen_card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:background="@drawable/bg_info_card"
+            android:orientation="vertical"
+            android:padding="@dimen/card_padding"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/monitoring_full_screen_title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/monitoring_full_screen_title"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Title"
+                android:textColor="@color/on_primary_container" />
+
+            <TextView
+                android:id="@+id/monitoring_full_screen_body"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:lineSpacingMultiplier="1.1"
+                android:text="@string/monitoring_full_screen_body"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Body"
+                android:textColor="@color/on_primary_container" />
+
+            <TextView
+                android:id="@+id/monitoring_full_screen_status"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:accessibilityLiveRegion="polite"
+                android:text="@string/monitoring_full_screen_status_not_granted"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Body"
+                android:textColor="@color/on_primary_container"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/monitoring_full_screen_settings"
+                style="@style/Widget.BabyMonitor.Button.Secondary"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:contentDescription="@string/cd_monitoring_full_screen_settings"
+                android:text="@string/monitoring_full_screen_button" />
+        </LinearLayout>
+
         <!-- Ночной режим: экран мониторинга не гаснет по выбору пользователя (сохраняется в SharedPreferences). -->
         <CheckBox
             android:id="@+id/monitoring_keep_screen_on"

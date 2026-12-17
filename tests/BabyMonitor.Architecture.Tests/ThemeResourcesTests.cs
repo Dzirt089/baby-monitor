@@ -354,6 +354,54 @@ public sealed class ThemeResourcesTests
         var helperSource = File.ReadAllText(ArchitectureTestSupport.GetPathFromRoot(helperPath));
         Assert.Contains("IsNotificationPolicyAccessGranted", helperSource, StringComparison.Ordinal);
         Assert.Contains("ActionNotificationPolicyAccessSettings", helperSource, StringComparison.Ordinal);
+        Assert.EndsWith("\n", helperSource, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Карточка_full_screen_alarm_Parent_имеет_элементы_и_строки()
+    {
+        var monitoring = LoadLayout("activity_monitoring.xml");
+        var fullScreenCard = FindById(monitoring, "@+id/monitoring_full_screen_card");
+        Assert.NotNull(fullScreenCard);
+        Assert.Equal("gone", (string?)fullScreenCard!.Attribute(AndroidNamespace + "visibility"));
+
+        var fullScreenStatus = FindById(monitoring, "@+id/monitoring_full_screen_status");
+        Assert.NotNull(fullScreenStatus);
+        Assert.Equal("polite", (string?)fullScreenStatus!.Attribute(AndroidNamespace + "accessibilityLiveRegion"));
+        Assert.Equal("@string/monitoring_full_screen_status_not_granted", (string?)fullScreenStatus.Attribute(AndroidNamespace + "text"));
+
+        var fullScreenButton = FindById(monitoring, "@+id/monitoring_full_screen_settings");
+        Assert.NotNull(fullScreenButton);
+        Assert.Equal("@string/monitoring_full_screen_button", (string?)fullScreenButton!.Attribute(AndroidNamespace + "text"));
+        Assert.Equal("@string/cd_monitoring_full_screen_settings", (string?)fullScreenButton.Attribute(AndroidNamespace + "contentDescription"));
+
+        var strings = LoadStrings();
+        foreach (var name in new[]
+        {
+            "monitoring_full_screen_title",
+            "monitoring_full_screen_body",
+            "monitoring_full_screen_button",
+            "monitoring_full_screen_status_granted",
+            "monitoring_full_screen_status_not_granted",
+            "cd_monitoring_full_screen_settings",
+        })
+        {
+            Assert.True(strings.TryGetValue(name, out var value) && !string.IsNullOrWhiteSpace(value), $"strings.xml: нет строки {name}.");
+        }
+
+        var activitySource = File.ReadAllText(ArchitectureTestSupport.GetPathFromRoot("src/BabyMonitor.App/MonitoringActivity.cs"));
+        Assert.Contains("RenderFullScreenStatus", activitySource, StringComparison.Ordinal);
+        Assert.Contains("monitoring_full_screen_card", activitySource, StringComparison.Ordinal);
+        Assert.Contains("OpenFullScreenSettings", activitySource, StringComparison.Ordinal);
+
+        var serviceSource = File.ReadAllText(ArchitectureTestSupport.GetPathFromRoot("src/BabyMonitor.Platform.Android/ForegroundServices/MonitoringForegroundService.cs"));
+        Assert.Contains("CanUseFullScreenIntent", serviceSource, StringComparison.Ordinal);
+        Assert.Contains("SetFullScreenIntent", serviceSource, StringComparison.Ordinal);
+
+        var helperSource = File.ReadAllText(ArchitectureTestSupport.GetPathFromRoot("src/BabyMonitor.Platform.Android/Notifications/AndroidNotificationPolicyAccess.cs"));
+        Assert.Contains("CanUseFullScreenIntent", helperSource, StringComparison.Ordinal);
+        Assert.Contains("ActionManageAppUseFullScreenIntent", helperSource, StringComparison.Ordinal);
+        Assert.Contains("IsAndroidVersionAtLeast(34)", helperSource, StringComparison.Ordinal);
     }
 
     [Fact]

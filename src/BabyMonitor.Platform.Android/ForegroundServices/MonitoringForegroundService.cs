@@ -1308,10 +1308,17 @@ public sealed class MonitoringForegroundService : Service
                 openAppIntent,
                 PendingIntentFlags.Immutable | PendingIntentFlags.UpdateCurrent);
             builder.SetContentIntent(openPendingIntent);
-            // F18/D6: критическая тревога открывает полноэкранный alarm поверх заблокированного
-            // экрана. USE_FULL_SCREEN_INTENT заявлен в манифесте; без выданного пользователем
-            // доступа (Android 14+) система деградирует до high-importance heads-up.
-            builder.SetFullScreenIntent(openPendingIntent, true);
+            // F18/D6 / review I-1: на Android 14+ (API 34+) USE_FULL_SCREEN_INTENT — special access.
+            // Без выданного доступа не считаем full-screen доступным и не вызываем SetFullScreenIntent:
+            // alarm остаётся high-importance heads-up, сервис не падает.
+            if (_notificationPolicyAccess.CanUseFullScreenIntent())
+            {
+                builder.SetFullScreenIntent(openPendingIntent, true);
+            }
+            else
+            {
+                Log.Warn(LogTag, "Full-screen intent access not granted; alarm stays heads-up.");
+            }
         }
 
         var acknowledgeIntent = new Intent(this, typeof(MonitoringForegroundService))
@@ -1328,7 +1335,7 @@ public sealed class MonitoringForegroundService : Service
             .SetSmallIcon(global::Android.Resource.Drawable.IcDialogAlert)
             .SetAutoCancel(false)
             .SetOngoing(true)
-            .SetCategory(Notification.CategoryError);
+            .SetCategory(Notification.CategoryAlarm);
 
         builder.AddAction(new Notification.Action.Builder(
             Icon.CreateWithResource(this, global::Android.Resource.Drawable.IcDialogAlert),
