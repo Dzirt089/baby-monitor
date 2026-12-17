@@ -339,3 +339,31 @@ Microphone = 1 }` и свойство `AudioCaptureOptions.Profile` (парам�
 решения владельца; логировать или сохранять PCM; добавлять в Application Android-типы.
 
 **Ограничение:** device-сравнение профилей не выполнялось — замер в чеклисте, статус not run.
+
+---
+
+## 2026-12-16 — Тестируемость Android-адаптеров без раннера (D12)
+
+**Что решили:** чистую логику Android-обвязки выносим в тестируемые helper-классы
+Application/Infrastructure и покрываем unit-тестами; Android-раннеры тестов и новые NuGet
+(кроме разрешённого D14 `Microsoft.ML.OnnxRuntime`) не добавляем. В Task 11 thottling
+декодирования QR вынесен из `QrCameraScanner` в `BabyMonitor.Application.Pairing.DecodeThrottle`
+(`DecodeThrottle(TimeSpan minInterval)`, `bool TryAcquire(long nowMilliseconds)`, `void Reset()`;
+первый вызов `true`, далее `true` только если `now - last >= interval`, `Reset` сбрасывает),
+состояние — через `Interlocked`. `QrCameraScanner` сохраняет `DecodeThrottleMilliseconds = 100`
+как значение интервала и вызывает helper; поле `_lastDecodeAtMilliseconds`/метод `ShouldDecodeNow`
+удалены. Architecture-тесты покрывают расположение helper-класса и его теста и то, что сканер
+использует helper (без инлайн-throttling).
+
+**Почему:** аудит F05 — Android-адаптеры без раннера не тестировались; раннер/эмулятор и новые
+пакеты в CI дороже и хрупче, чем вынос чистой логики в тестируемый слой. Throttling — чистая
+политика по времени, unit-тесты дают детерминированное покрытие без камеры.
+
+**Как реализовали:** `src/BabyMonitor.Application/Pairing/DecodeThrottle.cs`,
+`tests/BabyMonitor.Application.Tests/Pairing/DecodeThrottleTests.cs`,
+`src/BabyMonitor.Platform.Android/Qr/QrCameraScanner.cs`,
+`tests/BabyMonitor.Architecture.Tests/SolutionStructureTests.cs`; запись в спеку
+`2026-12-16-family-product-gold-audit.md` (D12).
+
+**Что теперь нельзя:** возвращать инлайн-throttling в `QrCameraScanner`; добавлять Android-раннер
+тестов или NuGet-пакеты без отдельного решения владельца (кроме разрешённого D14).

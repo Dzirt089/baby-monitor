@@ -1,4 +1,5 @@
 using System.Runtime.Versioning;
+using BabyMonitor.Application.Pairing;
 using Android.App;
 using Android.Content;
 using Android.Content.PM;
@@ -66,7 +67,7 @@ public sealed class QrCameraScanner : IDisposable
     private int _handlerManagedThreadId;
     private int _detectedRaised;
     private int _decodeErrorLogged;
-    private long _lastDecodeAtMilliseconds;
+    private readonly DecodeThrottle _decodeThrottle = new(TimeSpan.FromMilliseconds(DecodeThrottleMilliseconds));
     private bool _running;
     private bool _stopRequested;
     private bool _disposed;
@@ -148,7 +149,7 @@ public sealed class QrCameraScanner : IDisposable
                 _decodeErrorLogged = 0;
                 _handlerManagedThreadId = 0;
                 // Новое сканирование: первый кадр всегда декодируется (throttle ещё не активен).
-                Volatile.Write(ref _lastDecodeAtMilliseconds, 0);
+                _decodeThrottle.Reset();
             }
 
             if (_context.CheckSelfPermission(global::Android.Manifest.Permission.Camera) != Permission.Granted)
@@ -685,7 +686,7 @@ public sealed class QrCameraScanner : IDisposable
 
             // Throttle ZXing: декодируем не чаще ~10 Гц, чтобы не грузить CPU/батарею; пропущенный
             // кадр всё равно закрывается в finally ниже, а буферы остаются переиспользуемыми.
-            if (ShouldDecodeNow())
+            if (_decodeThrottle.TryAcquire(Environment.TickCount64))
             {
                 payload = TryDecode(image);
             }
@@ -735,19 +736,6 @@ public sealed class QrCameraScanner : IDisposable
         // Сначала останавливаем камеру, чтобы подписчик увидел IsRunning == false.
         Stop();
         CodeDetected?.Invoke(this, new QrCodeDetectedEventArgs(payload));
-    }
-
-    private bool ShouldDecodeNow()
-    {
-        var now = Environment.TickCount64;
-        var last = Volatile.Read(ref _lastDecodeAtMilliseconds);
-        if (last != 0 && now - last < DecodeThrottleMilliseconds)
-        {
-            return false;
-        }
-
-        Volatile.Write(ref _lastDecodeAtMilliseconds, now);
-        return true;
     }
 
     private string? TryDecode(Image image)

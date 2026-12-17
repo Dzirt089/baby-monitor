@@ -65,4 +65,31 @@ public sealed class SolutionStructureTests
             missingInSolution.Count == 0,
             "В BabyMonitor.slnx не включены csproj из src/ и tests/: " + ArchitectureTestSupport.FormatList(missingInSolution));
     }
+
+    [Fact]
+    public void Чистый_хелпер_DecodeThrottle_вынесен_в_Application_и_покрыт_тестами()
+    {
+        var root = ArchitectureTestSupport.FindRepositoryRoot();
+
+        var helper = Path.GetRelativePath(
+            root,
+            ArchitectureTestSupport.GetPathFromRoot("src/BabyMonitor.Application/Pairing/DecodeThrottle.cs"))
+            .Replace('\\', '/');
+        var tests = Path.GetRelativePath(
+            root,
+            ArchitectureTestSupport.GetPathFromRoot("tests/BabyMonitor.Application.Tests/Pairing/DecodeThrottleTests.cs"))
+            .Replace('\\', '/');
+
+        Assert.True(
+            File.Exists(Path.Combine(root, helper)),
+            $"Ожидался вынесенный чистый хелпер throttling: {helper}.");
+        Assert.True(
+            File.Exists(Path.Combine(root, tests)),
+            $"Ожидались тесты хелпера: {tests}.");
+
+        var scanner = File.ReadAllText(
+            Path.Combine(root, "src/BabyMonitor.Platform.Android/Qr/QrCameraScanner.cs"));
+        Assert.Contains("DecodeThrottle", scanner, StringComparison.Ordinal);
+        Assert.DoesNotContain("_lastDecodeAtMilliseconds", scanner, StringComparison.Ordinal);
+    }
 }
