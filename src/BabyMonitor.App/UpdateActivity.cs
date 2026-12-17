@@ -21,6 +21,8 @@ public sealed class UpdateActivity : PermissionActivity
     /// <summary>Intent extra: при открытии сразу выполнить ручную проверку обновлений.</summary>
     public const string ExtraAutoCheckOnOpen = "babymonitor.updates.auto_check_on_open";
 
+    private static readonly int[] ProgressAnnounceMilestones = [25, 50, 75, 100];
+
     private readonly EventHandler _modelChangedHandler;
     private readonly CancellationTokenSource _lifetime = new();
     private UpdateViewModel? _model;
@@ -35,6 +37,7 @@ public sealed class UpdateActivity : PermissionActivity
     private Button? _install;
     private Task? _initialCheck;
     private bool _suppressAutoCheck;
+    private int _lastAnnouncedMilestone;
 
     /// <summary>Создаёт Activity.</summary>
     public UpdateActivity()
@@ -203,9 +206,6 @@ public sealed class UpdateActivity : PermissionActivity
         {
             _progress.Visibility = downloading ? ViewStates.Visible : ViewStates.Gone;
             _progress.Progress = downloadPercent;
-            _progress.ContentDescription = downloading
-                ? GetString(Resource.String.update_progress_percent_format, downloadPercent)
-                : GetString(Resource.String.update_progress_cd);
         }
 
         if (_progressText is not null)
@@ -214,6 +214,11 @@ public sealed class UpdateActivity : PermissionActivity
             if (downloading)
             {
                 _progressText.Text = GetString(Resource.String.update_progress_percent_format, downloadPercent);
+                AnnounceProgressMilestone(downloadPercent);
+            }
+            else
+            {
+                _lastAnnouncedMilestone = 0;
             }
         }
 
@@ -234,6 +239,38 @@ public sealed class UpdateActivity : PermissionActivity
         {
             _install.Enabled = !_model.IsBusy && update is not null;
         }
+    }
+
+    /// <summary>
+    /// Озвучивает прогресс загрузки для TalkBack только на вехах 25/50/75/100, чтобы не читать
+    /// каждый процент. Прогресс-бар скрыт от TalkBack; видимый текст обновляется каждый процент.
+    /// </summary>
+    private void AnnounceProgressMilestone(int downloadPercent)
+    {
+        if (_progressText is null)
+        {
+            return;
+        }
+
+        var milestone = 0;
+        foreach (var candidate in ProgressAnnounceMilestones)
+        {
+            if (downloadPercent >= candidate)
+            {
+                milestone = candidate;
+            }
+        }
+
+        if (milestone <= _lastAnnouncedMilestone)
+        {
+            return;
+        }
+
+        _lastAnnouncedMilestone = milestone;
+#pragma warning disable CA1422 // AnnounceForAccessibility устарел на API 36, но для API 24–36 (мин. няня) — единственный способ озвучить прогресс TalkBack.
+        _progressText.AnnounceForAccessibility(
+            GetString(Resource.String.update_progress_percent_format, downloadPercent));
+#pragma warning restore CA1422
     }
 
     private static int MapStatus(UpdateScreenStatus status) => status switch

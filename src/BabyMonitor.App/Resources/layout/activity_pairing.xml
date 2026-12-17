@@ -186,7 +186,7 @@
                 android:layout_marginTop="4dp"
                 android:autofillHints=""
                 android:background="@drawable/bg_input"
-                android:hint="@string/pairing_paste_hint"
+                android:hint="@string/pairing_paste_field_hint"
                 android:importantForAutofill="no"
                 android:inputType="textPassword"
                 android:maxLines="2"

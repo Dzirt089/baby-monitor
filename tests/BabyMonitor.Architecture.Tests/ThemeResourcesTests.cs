@@ -407,16 +407,67 @@ public sealed class ThemeResourcesTests
     [Fact]
     public void Экран_обновления_показывает_числовой_процент()
     {
-        var text = FindById(LoadLayout("activity_update.xml"), "@+id/update_progress_text");
+        var layout = LoadLayout("activity_update.xml");
+        var text = FindById(layout, "@+id/update_progress_text");
         Assert.NotNull(text);
         Assert.Equal("TextView", text!.Name.LocalName);
-        Assert.Equal("polite", (string?)text.Attribute(AndroidNamespace + "accessibilityLiveRegion"));
+        Assert.Null(text.Attribute(AndroidNamespace + "accessibilityLiveRegion"));
         Assert.Equal("gone", (string?)text.Attribute(AndroidNamespace + "visibility"));
+
+        var progress = FindById(layout, "@+id/update_progress");
+        Assert.NotNull(progress);
+        Assert.Null(progress!.Attribute(AndroidNamespace + "contentDescription"));
+        Assert.Equal("no", (string?)progress.Attribute(AndroidNamespace + "importantForAccessibility"));
 
         var source = File.ReadAllText(ArchitectureTestSupport.GetPathFromRoot("src/BabyMonitor.App/UpdateActivity.cs"));
         Assert.Contains("update_progress_text", source, StringComparison.Ordinal);
         Assert.Contains("update_progress_percent_format", source, StringComparison.Ordinal);
-        Assert.Contains(".ContentDescription", source, StringComparison.Ordinal);
+        Assert.DoesNotContain(".ContentDescription", source, StringComparison.Ordinal);
+        Assert.Contains("AnnounceForAccessibility", source, StringComparison.Ordinal);
+        Assert.Contains("ProgressAnnounceMilestones", source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Тексты_диагностики_сопряжения_и_onboarding_понятны()
+    {
+        var strings = LoadStrings();
+
+        Assert.Equal(
+            "Метрики: отправлено {0} · получено {1} · переподключений {2} · время работы {3}",
+            strings["diagnostics_telemetry_format"]);
+        Assert.DoesNotContain("↑", strings["diagnostics_telemetry_format"], StringComparison.Ordinal);
+        Assert.DoesNotContain("↓", strings["diagnostics_telemetry_format"], StringComparison.Ordinal);
+
+        Assert.Equal(
+            "Диагностика показывает состояние звука и связи без аудиоданных и личных данных.",
+            strings["diagnostics_media_note"]);
+        Assert.DoesNotContain("signaling", strings["diagnostics_media_note"], StringComparison.Ordinal);
+        Assert.DoesNotContain("media", strings["diagnostics_media_note"], StringComparison.Ordinal);
+
+        Assert.Equal(
+            "Если камера не сработала, вставьте текст QR-кода в поле ниже.",
+            strings["pairing_paste_hint"]);
+        Assert.Equal("Вставьте текст QR-кода", strings["pairing_paste_field_hint"]);
+
+        Assert.Contains("Без аккаунта и облака", strings["onboarding_body"], StringComparison.Ordinal);
+        Assert.Contains("не записывается", strings["onboarding_body"], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Дубликат_monitoring_status_initial_удалён_и_используется_monitoring_state_initial()
+    {
+        var strings = LoadStrings();
+        Assert.False(strings.ContainsKey("monitoring_status_initial"));
+        Assert.True(
+            strings.TryGetValue("monitoring_state_initial", out var value) && !string.IsNullOrWhiteSpace(value),
+            "strings.xml: нет строки monitoring_state_initial.");
+
+        var status = FindById(LoadLayout("activity_monitoring.xml"), "@+id/monitoring_status");
+        Assert.NotNull(status);
+        Assert.Equal("@string/monitoring_state_initial", (string?)status!.Attribute(AndroidNamespace + "text"));
+
+        Assert.False(strings.ContainsKey("cd_role_child"));
+        Assert.False(strings.ContainsKey("cd_role_parent"));
     }
 
     [Fact]
@@ -502,14 +553,21 @@ public sealed class ThemeResourcesTests
     [Fact]
     public void Поле_вставки_QR_использует_подсказку_и_маскирование()
     {
-        var paste = LoadLayout("activity_pairing.xml").Descendants().SingleOrDefault(element =>
+        var layout = LoadLayout("activity_pairing.xml");
+        var paste = layout.Descendants().SingleOrDefault(element =>
             element.Name.LocalName == "EditText"
             && string.Equals((string?)element.Attribute(AndroidNamespace + "id"), "@+id/pairing_paste", StringComparison.Ordinal));
         Assert.NotNull(paste);
-        Assert.Equal("@string/pairing_paste_hint", (string?)paste!.Attribute(AndroidNamespace + "hint"));
+        Assert.Equal("@string/pairing_paste_field_hint", (string?)paste!.Attribute(AndroidNamespace + "hint"));
         Assert.Equal("textPassword", (string?)paste.Attribute(AndroidNamespace + "inputType"));
         Assert.Equal("@drawable/bg_input", (string?)paste.Attribute(AndroidNamespace + "background"));
         Assert.False(string.IsNullOrWhiteSpace((string?)paste.Attribute(AndroidNamespace + "padding")));
+
+        var pasteHint = FindById(layout, "@+id/pairing_paste_hint");
+        Assert.NotNull(pasteHint);
+        Assert.Equal("@string/pairing_paste_hint", (string?)pasteHint!.Attribute(AndroidNamespace + "text"));
+        Assert.True(LoadStrings().ContainsKey("pairing_paste_field_hint"));
+        Assert.True(LoadStrings().ContainsKey("pairing_paste_hint"));
     }
 
     [Fact]

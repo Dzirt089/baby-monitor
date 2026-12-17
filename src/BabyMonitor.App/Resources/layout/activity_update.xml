@@ -48,7 +48,6 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
-                android:contentDescription="@string/update_progress_cd"
                 android:importantForAccessibility="no"
                 android:indeterminate="false"
                 android:max="100"
@@ -59,7 +58,6 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
-                android:accessibilityLiveRegion="polite"
                 android:textAppearance="@style/TextAppearance.BabyMonitor.Body"
                 android:visibility="gone" />
 

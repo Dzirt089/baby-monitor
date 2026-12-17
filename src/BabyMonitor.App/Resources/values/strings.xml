@@ -2,7 +2,7 @@
     <string name="app_name">Радионяня</string>
 
     <string name="onboarding_title">Как это работает</string>
-    <string name="onboarding_body">Нужны два телефона в одной Wi-Fi-сети. Телефон у ребёнка слушает комнату и передаёт звук, ваш телефон его воспроизводит. Сначала выберите роль на каждом телефоне и сопряжите их по QR-коду. Приложение не является медицинским изделием и не заменяет наблюдение взрослого.</string>
+    <string name="onboarding_body">Нужны два телефона в одной Wi-Fi-сети. Телефон у ребёнка слушает комнату и передаёт звук, ваш телефон его воспроизводит. Сначала выберите роль на каждом телефоне и сопряжите их по QR-коду. Без аккаунта и облака: звук идёт напрямую по Wi-Fi и не записывается. Приложение не является медицинским изделием и не заменяет наблюдение взрослого.</string>
 
     <string name="role_note">Выберите роль этого устройства. Ребёнок передаёт звук, родитель слушает. Роль можно сменить только остановив мониторинг.</string>
     <string name="role_child_button">Я ребёнок</string>
@@ -17,7 +17,6 @@
     <string name="monitoring_label">Мониторинг</string>
     <string name="monitoring_title_child">Режим ребёнка</string>
     <string name="monitoring_title_parent">Режим родителя</string>
-    <string name="monitoring_status_initial">Не запущено</string>
     <string name="monitoring_start">Запустить мониторинг</string>
     <string name="monitoring_stop">Остановить</string>
     <string name="monitoring_acknowledge_alarm">Понял</string>
@@ -56,8 +55,6 @@
     <string name="monitoring_media_state_failed">ошибка</string>
     <string name="monitoring_audio_level_label">Уровень звука</string>
     <string name="monitoring_audio_level_value_format">Уровень звука: {0}%</string>
-    <string name="cd_role_child">Выбрать роль ребёнка</string>
-    <string name="cd_role_parent">Выбрать роль родителя</string>
     <string name="cd_monitoring_start">Запустить мониторинг</string>
     <string name="cd_monitoring_stop">Остановить мониторинг</string>
     <string name="monitoring_progress_cd">Идёт операция мониторинга</string>
@@ -122,7 +119,8 @@
     <string name="pairing_scan_parent_invitation">Сканировать QR ребёнка</string>
     <string name="pairing_camera_hint">Наведите камеру на QR-код</string>
     <string name="pairing_camera_cancel">Остановить камеру</string>
-    <string name="pairing_paste_hint">Если камеры нет, вставьте текст QR-кода (диагностический способ — тот же путь проверки).</string>
+    <string name="pairing_paste_hint">Если камера не сработала, вставьте текст QR-кода в поле ниже.</string>
+    <string name="pairing_paste_field_hint">Вставьте текст QR-кода</string>
     <string name="pairing_paste_apply">Применить вставленный QR-текст</string>
     <string name="pairing_paste_empty">Вставьте текст QR-кода.</string>
     <string name="pairing_code_label">Код подтверждения</string>
@@ -164,7 +162,7 @@
     <string name="diagnostics_last_error_format">Последняя ошибка: {0}</string>
     <string name="diagnostics_last_error_none">нет</string>
     <string name="diagnostics_media_format">Звук: {0}</string>
-    <string name="diagnostics_telemetry_format">Метрики: кадры ↑{0} ↓{1} · переподключений {2} · время работы {3}</string>
+    <string name="diagnostics_telemetry_format">Метрики: отправлено {0} · получено {1} · переподключений {2} · время работы {3}</string>
     <string name="diagnostics_telemetry_none">Метрики: н/д</string>
     <string name="diagnostics_app_version_format">Версия приложения: {0}</string>
     <string name="diagnostics_trusted_title">Доверенные устройства</string>
@@ -173,7 +171,7 @@
     <string name="diagnostics_refresh">Обновить</string>
     <string name="diagnostics_back">Назад</string>
     <string name="diagnostics_progress_cd">Обновление диагностики</string>
-    <string name="diagnostics_media_note">Диагностика показывает состояние signaling/media без аудиоданных, секретов и приватных данных.</string>
+    <string name="diagnostics_media_note">Диагностика показывает состояние звука и связи без аудиоданных и личных данных.</string>
     <string name="diagnostics_unexpected_error">Не удалось обновить диагностику. Повторите позже.</string>
     <string name="monitoring_diagnostics_button">Диагностика</string>
     <string name="diagnostics_copy">Скопировать диагностику</string>
@@ -201,7 +199,6 @@
     <string name="update_install_button">Скачать и установить</string>
     <string name="update_auto_check">Проверять автоматически раз в сутки (только Wi-Fi)</string>
     <string name="update_network_note">Обновления скачиваются только по Wi-Fi; установку подтверждает пользователь.</string>
-    <string name="update_progress_cd">Загрузка обновления</string>
     <string name="update_progress_percent_format">Загрузка обновления: {0}%</string>
     <string name="cd_update_check">Проверить обновления</string>
     <string name="cd_update_install">Скачать и установить обновление</string>

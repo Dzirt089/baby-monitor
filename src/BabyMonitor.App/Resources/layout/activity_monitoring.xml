@@ -15,7 +15,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:accessibilityLiveRegion="polite"
-            android:text="@string/monitoring_status_initial"
+            android:text="@string/monitoring_state_initial"
             android:textAppearance="@style/TextAppearance.BabyMonitor.Headline" />
 
         <ProgressBar
