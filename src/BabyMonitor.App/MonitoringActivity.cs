@@ -28,7 +28,7 @@ namespace BabyMonitor.App;
 public sealed class MonitoringActivity : PermissionActivity
 {
     /// <summary>Intent extra с ролью (Child/Parent).</summary>
-    public const string ExtraRole = "babymonitor.role";
+    public const string ExtraRole = MonitoringIntentKeys.Role;
 
     private const string UiPreferencesName = "babymonitor_ui";
     private const string KeepScreenOnKey = "keep_screen_on";
@@ -41,6 +41,7 @@ public sealed class MonitoringActivity : PermissionActivity
     private TextView? _status;
     private TextView? _diagnostics;
     private TextView? _error;
+    private TextView? _notice;
     private Button? _permissionSettings;
     private ProgressBar? _progress;
     private View? _audioLevelSection;
@@ -63,6 +64,7 @@ public sealed class MonitoringActivity : PermissionActivity
     private string? _lastStatusText;
     private string? _lastDiagnosticsText;
     private string? _lastErrorText;
+    private string? _lastNoticeText;
     private string? _lastAudioLevelLabelText;
     private int _lastAudioLevelPercent = -1;
 
@@ -101,6 +103,7 @@ public sealed class MonitoringActivity : PermissionActivity
         _status = FindViewById<TextView>(Resource.Id.monitoring_status);
         _diagnostics = FindViewById<TextView>(Resource.Id.monitoring_diagnostics_text);
         _error = FindViewById<TextView>(Resource.Id.monitoring_error);
+        _notice = FindViewById<TextView>(Resource.Id.monitoring_notice);
         _permissionSettings = FindViewById<Button>(Resource.Id.monitoring_permission_settings);
         _progress = FindViewById<ProgressBar>(Resource.Id.monitoring_progress);
         _audioLevelSection = FindViewById<View>(Resource.Id.monitoring_audio_level_section);
@@ -559,6 +562,15 @@ public sealed class MonitoringActivity : PermissionActivity
                     _model.ErrorMessage,
                     GetString(Resource.String.monitoring_unexpected_error));
                 SetTextIfChanged(_error, errorText, ref _lastErrorText);
+            }
+        }
+
+        if (_notice is not null)
+        {
+            _notice.Visibility = _model.IsRoleMismatch ? ViewStates.Visible : ViewStates.Gone;
+            if (_model.IsRoleMismatch)
+            {
+                SetTextIfChanged(_notice, GetString(Resource.String.monitoring_role_mismatch), ref _lastNoticeText);
             }
         }
 

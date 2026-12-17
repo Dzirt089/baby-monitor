@@ -7,8 +7,10 @@ using Android.Views;
 using Android.Widget;
 using BabyMonitor.App.Composition;
 using BabyMonitor.App.Presentation;
+using BabyMonitor.Application.Monitoring;
 using BabyMonitor.Application.Updates;
 using BabyMonitor.Domain.Devices;
+using BabyMonitor.Platform.Android.ForegroundServices;
 using OperationCanceledException = System.OperationCanceledException;
 
 namespace BabyMonitor.App;
@@ -26,6 +28,19 @@ public sealed class MainActivity : PermissionActivity
 
     private CancellationTokenSource? _autoCheckCts;
     private Task? _autoCheckTask;
+    private readonly EventHandler _modelChangedHandler;
+    private readonly CancellationTokenSource _lifetime = new();
+    private AndroidForegroundSessionHost? _sessionHost;
+    private MainScreenModel? _sessionModel;
+    private View? _activeSession;
+    private TextView? _activeSessionText;
+    private string? _lastActiveSessionText;
+
+    /// <summary>Создаёт Activity.</summary>
+    public MainActivity()
+    {
+        _modelChangedHandler = (_, _) => RunOnUiThread(Render);
+    }
 
     /// <inheritdoc />
     protected override void OnCreate(Bundle? savedInstanceState)
@@ -38,7 +53,22 @@ public sealed class MainActivity : PermissionActivity
         FindViewById<View>(Resource.Id.role_parent)!.Click += (_, _) => OpenPairing(DeviceRole.Parent);
         FindViewById<Button>(Resource.Id.updates_button)!.Click += (_, _) => OpenUpdates();
 
+        _activeSession = FindViewById<View>(Resource.Id.main_active_session);
+        _activeSessionText = FindViewById<TextView>(Resource.Id.main_active_session_text);
+        FindViewById<Button>(Resource.Id.main_active_session_open)!.Click += (_, _) => OpenActiveMonitoring();
+        var composition = MainComposition.Create(this);
+        _sessionHost = composition.Host;
+        _sessionModel = composition.Model;
+        _sessionModel.Changed += _modelChangedHandler;
+
         StartAutoUpdateCheck();
+    }
+
+    /// <inheritdoc />
+    protected override void OnResume()
+    {
+        base.OnResume();
+        RefreshActiveSession();
     }
 
     /// <inheritdoc />
@@ -51,6 +81,17 @@ public sealed class MainActivity : PermissionActivity
             _autoCheckCts = null;
         }
 
+        _lifetime.Cancel();
+        if (_sessionModel is not null)
+        {
+            _sessionModel.Changed -= _modelChangedHandler;
+            _sessionModel.Dispose();
+            _sessionModel = null;
+        }
+
+        _sessionHost?.Dispose();
+        _sessionHost = null;
+        _lifetime.Dispose();
         base.OnDestroy();
     }
 
@@ -71,6 +112,83 @@ public sealed class MainActivity : PermissionActivity
         }
 
         StartActivity(intent);
+    }
+
+    /// <summary>
+    /// F20: в OnResume проверяет активную foreground-сессию через <see cref="MainScreenModel"/> и
+    /// показывает баннер возврата к мониторингу. Не блокирует UI; отмена при уходе с экрана штатная.
+    /// </summary>
+    private void RefreshActiveSession()
+    {
+        _ = RefreshActiveSessionAsync();
+    }
+
+    private async Task RefreshActiveSessionAsync()
+    {
+        if (_sessionModel is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await _sessionModel.RefreshAsync(_lifetime.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            // Уход с экрана — штатная отмена, не ошибка.
+        }
+        catch (Exception exception)
+        {
+            Log.Warn(LogTag, "Active session refresh failed: " + exception.GetType().Name);
+        }
+        finally
+        {
+            RunOnUiThread(Render);
+        }
+    }
+
+    private void OpenActiveMonitoring()
+    {
+        var role = _sessionModel?.ActiveRole ?? DeviceRole.Unknown;
+        if (role is not (DeviceRole.Child or DeviceRole.Parent))
+        {
+            return;
+        }
+
+        var intent = new Intent(this, typeof(MonitoringActivity));
+        intent.PutExtra(MonitoringActivity.ExtraRole, role.ToString());
+        StartActivity(intent);
+    }
+
+    private void Render()
+    {
+        if (_sessionModel is null || _activeSession is null)
+        {
+            return;
+        }
+
+        var active = _sessionModel.HasActiveSession && _sessionModel.ActiveRole is DeviceRole.Child or DeviceRole.Parent;
+        _activeSession.Visibility = active ? ViewStates.Visible : ViewStates.Gone;
+        if (!active || _activeSessionText is null)
+        {
+            return;
+        }
+
+        var roleText = GetString(_sessionModel.ActiveRole == DeviceRole.Child
+            ? Resource.String.monitoring_role_child
+            : Resource.String.monitoring_role_parent);
+        var text = string.Format(
+            CultureInfo.InvariantCulture,
+            GetString(Resource.String.main_active_session_format),
+            roleText);
+        if (string.Equals(_lastActiveSessionText, text, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _lastActiveSessionText = text;
+        _activeSessionText.Text = text;
     }
 
     /// <summary>

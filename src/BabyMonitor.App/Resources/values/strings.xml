@@ -10,6 +10,9 @@
     <string name="role_parent_button">Я родитель</string>
     <string name="role_parent_hint">Ваш телефон: использует только динамик и воспроизводит звук с телефона у ребёнка.</string>
     <string name="role_media_note">Звук передаётся между двумя телефонами в одной Wi-Fi-сети. Приложение не является медицинским изделием и не заменяет наблюдение взрослого.</string>
+    <string name="main_active_session_format">Мониторинг идёт: {0}</string>
+    <string name="main_active_session_open">Открыть</string>
+    <string name="cd_main_active_session_open">Открыть экран активного мониторинга</string>
 
     <string name="monitoring_label">Мониторинг</string>
     <string name="monitoring_title_child">Режим ребёнка</string>
@@ -80,6 +83,7 @@
     <string name="monitoring_full_screen_status_granted">Полноэкранная тревога разрешена</string>
     <string name="monitoring_full_screen_status_not_granted">Полноэкранная тревога не разрешена</string>
     <string name="cd_monitoring_full_screen_settings">Открыть системные настройки полноэкранных уведомлений</string>
+    <string name="monitoring_role_mismatch">Мониторинг уже идёт в другой роли. Остановите его, чтобы запустить в этой роли.</string>
     <string name="cd_monitoring_open_settings">Открыть настройки приложения</string>
     <string name="monitoring_open_settings">Открыть настройки</string>
     <string name="monitoring_settings_unavailable">Не удалось открыть настройки. Откройте их вручную в настройках телефона.</string>

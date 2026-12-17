@@ -1445,13 +1445,17 @@ public sealed class MonitoringForegroundService : Service
         MediaSessionSnapshot? media,
         bool parentAlarmAcknowledged)
     {
-        var openAppIntent = PackageManager?.GetLaunchIntentForPackage(PackageName ?? string.Empty);
-        if (openAppIntent is not null)
+        // F19: contentIntent ведёт на экран активной сессии с её ролью, а не на выбор роли.
+        // Слой Platform.Android не ссылается на App, поэтому компонент задаётся именем класса.
+        var openSessionIntent = new Intent();
+        if (!string.IsNullOrWhiteSpace(PackageName))
         {
+            openSessionIntent.SetClassName(PackageName, "BabyMonitor.App.MonitoringActivity");
+            openSessionIntent.PutExtra(MonitoringIntentKeys.Role, role.ToString());
             builder.SetContentIntent(PendingIntent.GetActivity(
                 this,
                 OpenRequestCode,
-                openAppIntent,
+                openSessionIntent,
                 PendingIntentFlags.Immutable | PendingIntentFlags.UpdateCurrent));
         }
 

@@ -38,6 +38,16 @@
             android:textColor="@color/monitoring_error_color"
             android:visibility="gone" />
 
+        <!-- F25: при активной сессии другой роли Start заблокирован — показываем понятное пояснение. -->
+        <TextView
+            android:id="@+id/monitoring_notice"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:accessibilityLiveRegion="polite"
+            android:textAppearance="@style/TextAppearance.BabyMonitor.Body"
+            android:visibility="gone" />
+
         <!-- Parent подтверждает тревогу без шторки уведомлений: кнопка видна только при активной тревоге. -->
         <Button
             android:id="@+id/monitoring_acknowledge_alarm"
