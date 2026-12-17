@@ -196,4 +196,41 @@
     <string name="media_session_invalid_role">Звук можно запустить только для роли «Ребёнок» или «Родитель».</string>
     <string name="media_session_trusted_store_failed">Не удалось прочитать список доверенных устройств.</string>
     <string name="media_session_no_trusted_peer">Сначала сопрягите два устройства через QR-код.</string>
+
+    <!-- Task 16 (F35): строки foreground-сервиса и host-адаптера (резолв по имени через AndroidStringResources) -->
+    <string name="fg_channel_name">Мониторинг</string>
+    <string name="fg_channel_description">Постоянное уведомление о работе радионяни</string>
+    <string name="fg_title_child">Радионяня: ребёнок</string>
+    <string name="fg_title_parent">Радионяня: родитель</string>
+    <string name="fg_text_running">Мониторинг активен</string>
+    <string name="fg_text_connecting">Подключение…</string>
+    <string name="fg_text_media_flowing">Звук передаётся</string>
+    <string name="fg_text_degraded">Связь ухудшилась…</string>
+    <string name="fg_text_reconnecting">Переподключение…</string>
+    <string name="fg_text_stopped">Мониторинг остановлен</string>
+    <string name="fg_text_parent_alarm">Связь потеряна!</string>
+    <string name="fg_action_stop_label">Остановить</string>
+    <string name="fg_media_failure_message">Media-сеанс завершился ошибкой.</string>
+    <string name="fg_alarm_channel_name">Тревога связи</string>
+    <string name="fg_alarm_channel_description">Локальная тревога при потере связи с детским устройством</string>
+    <string name="fg_alarm_title">Радионяня: связь потеряна</string>
+    <string name="fg_alarm_text">Нет связи с детским устройством. Проверьте соединение.</string>
+    <string name="fg_alarm_acknowledge_label">Понял</string>
+    <string name="fg_error_start_unavailable">Не удалось запустить foreground service.</string>
+    <string name="fg_error_media_adapter_failure">Media-сеанс недоступен: composition root не инициализирован.</string>
+    <string name="fg_host_invalid_role">Роль не поддерживает foreground-мониторинг.</string>
+    <string name="fg_host_background_start_denied">Запуск мониторинга возможен только при видимом экране приложения.</string>
+    <string name="fg_host_already_running">Уже запущена foreground-сессия с другой ролью.</string>
+    <string name="fg_host_start_unconfirmed">Foreground service не подтвердил запуск.</string>
+    <string name="fg_host_start_not_allowed">Android запретил запуск foreground service из фона.</string>
+    <string name="fg_host_start_failed">Не удалось запустить foreground service.</string>
+    <string name="fg_host_not_running">Нет активной foreground-сессии.</string>
+    <string name="fg_host_stop_unconfirmed">Foreground service не подтвердил остановку.</string>
+    <string name="fg_host_stop_failed">Не удалось остановить foreground service.</string>
+    <string name="fg_host_ack_failed">Не удалось подтвердить тревогу: foreground service недоступен.</string>
+    <string name="fg_host_disposed">Foreground-сессия остановлена.</string>
+    <string name="fg_host_bind_failed">Не удалось подключиться к foreground service.</string>
+    <string name="fg_host_bind_rejected">Android отклонил привязку к foreground service.</string>
+    <string name="fg_host_bind_timeout">Таймаут подключения к foreground service.</string>
+    <string name="fg_host_service_stopped_by_system">Foreground service был остановлен системой.</string>
 </resources>

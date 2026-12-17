@@ -12,6 +12,7 @@ using BabyMonitor.Application.Monitoring;
 using BabyMonitor.Application.Results;
 using BabyMonitor.Domain.Devices;
 using BabyMonitor.Platform.Android.Notifications;
+using BabyMonitor.Platform.Android.Resources;
 using OperationCanceledException = System.OperationCanceledException;
 
 namespace BabyMonitor.Platform.Android.ForegroundServices;
@@ -46,25 +47,7 @@ public sealed class MonitoringForegroundService : Service
     private const int StopRequestCode = 1002;
     private const int OpenRequestCode = 1003;
     private const string ChannelId = "babymonitor_monitoring";
-    private const string ChannelName = "Мониторинг";
-    private const string ChannelDescription = "Постоянное уведомление о работе радионяни";
-    private const string TitleChild = "Радионяня: ребёнок";
-    private const string TitleParent = "Радионяня: родитель";
-    private const string TextRunning = "Мониторинг активен";
-    private const string TextConnecting = "Подключение…";
-    private const string TextMediaFlowing = "Звук передаётся";
-    private const string TextDegraded = "Связь ухудшилась…";
-    private const string TextReconnecting = "Переподключение…";
-    private const string TextStopped = "Мониторинг остановлен";
-    private const string ActionStopLabel = "Остановить";
-    private const string MediaFailureMessage = "Media-сеанс завершился ошибкой.";
-    private const string TextParentAlarm = "Связь потеряна!";
     private const string AlarmChannelId = "babymonitor_parent_alarm_v2";
-    private const string AlarmChannelName = "Тревога связи";
-    private const string AlarmChannelDescription = "Локальная тревога при потере связи с детским устройством";
-    private const string AlarmTitle = "Радионяня: связь потеряна";
-    private const string AlarmText = "Нет связи с детским устройством. Проверьте соединение.";
-    private const string AlarmAcknowledgeLabel = "Понял";
     private const int AlarmNotificationId = 1004;
     private const int AlarmOpenRequestCode = 1005;
     private const int AlarmAcknowledgeRequestCode = 1006;
@@ -73,6 +56,26 @@ public sealed class MonitoringForegroundService : Service
 
     private readonly object _sync = new();
     private readonly LocalBinder _binder;
+    private string _channelName = string.Empty;
+    private string _channelDescription = string.Empty;
+    private string _titleChild = string.Empty;
+    private string _titleParent = string.Empty;
+    private string _textRunning = string.Empty;
+    private string _textConnecting = string.Empty;
+    private string _textMediaFlowing = string.Empty;
+    private string _textDegraded = string.Empty;
+    private string _textReconnecting = string.Empty;
+    private string _textStopped = string.Empty;
+    private string _textParentAlarm = string.Empty;
+    private string _actionStopLabel = string.Empty;
+    private string _mediaFailureMessage = string.Empty;
+    private string _alarmChannelName = string.Empty;
+    private string _alarmChannelDescription = string.Empty;
+    private string _alarmTitle = string.Empty;
+    private string _alarmText = string.Empty;
+    private string _alarmAcknowledgeLabel = string.Empty;
+    private string _errorStartUnavailable = string.Empty;
+    private string _errorMediaAdapterFailure = string.Empty;
     private Handler? _mainHandler;
     private int _destroyed;
     private ForegroundSessionSnapshot? _snapshot;
@@ -123,11 +126,41 @@ public sealed class MonitoringForegroundService : Service
     public override void OnCreate()
     {
         base.OnCreate();
+        LoadStrings();
         _mainHandler = new Handler(Looper.MainLooper!);
         if (OperatingSystem.IsAndroidVersionAtLeast(26))
         {
             CreateNotificationChannelApi26();
         }
+    }
+
+    /// <summary>
+    /// Резолвит строки уведомлений и сообщений из <c>strings.xml</c> по именам из
+    /// <see cref="ForegroundStringKeys"/>. Выполняется один раз в <see cref="OnCreate"/>: к этому
+    /// моменту <c>Context</c> сервиса уже привязан и ресурсы доступны.
+    /// </summary>
+    private void LoadStrings()
+    {
+        _channelName = AndroidStringResources.GetRequired(this, ForegroundStringKeys.ChannelName);
+        _channelDescription = AndroidStringResources.GetRequired(this, ForegroundStringKeys.ChannelDescription);
+        _titleChild = AndroidStringResources.GetRequired(this, ForegroundStringKeys.TitleChild);
+        _titleParent = AndroidStringResources.GetRequired(this, ForegroundStringKeys.TitleParent);
+        _textRunning = AndroidStringResources.GetRequired(this, ForegroundStringKeys.TextRunning);
+        _textConnecting = AndroidStringResources.GetRequired(this, ForegroundStringKeys.TextConnecting);
+        _textMediaFlowing = AndroidStringResources.GetRequired(this, ForegroundStringKeys.TextMediaFlowing);
+        _textDegraded = AndroidStringResources.GetRequired(this, ForegroundStringKeys.TextDegraded);
+        _textReconnecting = AndroidStringResources.GetRequired(this, ForegroundStringKeys.TextReconnecting);
+        _textStopped = AndroidStringResources.GetRequired(this, ForegroundStringKeys.TextStopped);
+        _textParentAlarm = AndroidStringResources.GetRequired(this, ForegroundStringKeys.TextParentAlarm);
+        _actionStopLabel = AndroidStringResources.GetRequired(this, ForegroundStringKeys.ActionStopLabel);
+        _mediaFailureMessage = AndroidStringResources.GetRequired(this, ForegroundStringKeys.MediaFailureMessage);
+        _alarmChannelName = AndroidStringResources.GetRequired(this, ForegroundStringKeys.AlarmChannelName);
+        _alarmChannelDescription = AndroidStringResources.GetRequired(this, ForegroundStringKeys.AlarmChannelDescription);
+        _alarmTitle = AndroidStringResources.GetRequired(this, ForegroundStringKeys.AlarmTitle);
+        _alarmText = AndroidStringResources.GetRequired(this, ForegroundStringKeys.AlarmText);
+        _alarmAcknowledgeLabel = AndroidStringResources.GetRequired(this, ForegroundStringKeys.AlarmAcknowledgeLabel);
+        _errorStartUnavailable = AndroidStringResources.GetRequired(this, ForegroundStringKeys.ErrorStartUnavailable);
+        _errorMediaAdapterFailure = AndroidStringResources.GetRequired(this, ForegroundStringKeys.ErrorMediaAdapterFailure);
     }
 
     /// <inheritdoc />
@@ -228,7 +261,7 @@ public sealed class MonitoringForegroundService : Service
             Publish(new ForegroundSessionSnapshot(
                 role,
                 MonitoringForegroundState.Failed,
-                new Error(ForegroundSessionErrorCodes.ServiceUnavailable, "Не удалось запустить foreground service.")));
+                new Error(ForegroundSessionErrorCodes.ServiceUnavailable, _errorStartUnavailable)));
             StopSelf();
         }
     }
@@ -239,7 +272,7 @@ public sealed class MonitoringForegroundService : Service
         {
             PublishMediaFailure(role, new Error(
                 MediaSessionErrorCodes.AdapterFailure,
-                "Media-сеанс недоступен: composition root не инициализирован."));
+                _errorMediaAdapterFailure));
             return;
         }
 
@@ -348,7 +381,7 @@ public sealed class MonitoringForegroundService : Service
             PostToMain(() => PublishMediaFailureIfCurrent(
                 role,
                 generation,
-                new Error(MediaSessionErrorCodes.AdapterFailure, MediaFailureMessage)));
+                new Error(MediaSessionErrorCodes.AdapterFailure, _mediaFailureMessage)));
         }
         finally
         {
@@ -507,7 +540,7 @@ public sealed class MonitoringForegroundService : Service
     /// </summary>
     private void PublishFailedMedia(MediaSessionSnapshot media)
     {
-        var error = media.Error ?? new Error(MediaSessionErrorCodes.AdapterFailure, MediaFailureMessage);
+        var error = media.Error ?? new Error(MediaSessionErrorCodes.AdapterFailure, _mediaFailureMessage);
         Publish(new ForegroundSessionSnapshot(media.Role, MonitoringForegroundState.Failed, error, media));
 
         if (media.Role is DeviceRole.Parent && media.ParentAlarmActive)
@@ -736,9 +769,9 @@ public sealed class MonitoringForegroundService : Service
             return;
         }
 
-        var channel = new NotificationChannel(ChannelId, ChannelName, NotificationImportance.Low)
+        var channel = new NotificationChannel(ChannelId, _channelName, NotificationImportance.Low)
         {
-            Description = ChannelDescription
+            Description = _channelDescription
         };
         channel.SetShowBadge(false);
         manager.CreateNotificationChannel(channel);
@@ -782,10 +815,10 @@ public sealed class MonitoringForegroundService : Service
 
         var channel = new NotificationChannel(
             AlarmChannelId,
-            AlarmChannelName,
+            _alarmChannelName,
             NotificationImportance.High)
         {
-            Description = AlarmChannelDescription
+            Description = _alarmChannelDescription
         };
         channel.EnableVibration(true);
         channel.EnableLights(true);
@@ -1330,8 +1363,8 @@ public sealed class MonitoringForegroundService : Service
             PendingIntentFlags.Immutable | PendingIntentFlags.UpdateCurrent);
 
         builder
-            .SetContentTitle(AlarmTitle)
-            .SetContentText(AlarmText)
+            .SetContentTitle(_alarmTitle)
+            .SetContentText(_alarmText)
             .SetSmallIcon(global::Android.Resource.Drawable.IcDialogAlert)
             .SetAutoCancel(false)
             .SetOngoing(true)
@@ -1339,7 +1372,7 @@ public sealed class MonitoringForegroundService : Service
 
         builder.AddAction(new Notification.Action.Builder(
             Icon.CreateWithResource(this, global::Android.Resource.Drawable.IcDialogAlert),
-            AlarmAcknowledgeLabel,
+            _alarmAcknowledgeLabel,
             acknowledgePendingIntent).Build());
 
         return builder.Build();
@@ -1378,7 +1411,7 @@ public sealed class MonitoringForegroundService : Service
 #pragma warning restore CA1422
     }
 
-    private static string GetNotificationText(
+    private string GetNotificationText(
         MonitoringForegroundState state,
         MediaSessionSnapshot? media,
         bool parentAlarmAcknowledged)
@@ -1387,22 +1420,22 @@ public sealed class MonitoringForegroundService : Service
         {
             if (media.Role is DeviceRole.Parent && media.ParentAlarmActive && !parentAlarmAcknowledged)
             {
-                return TextParentAlarm;
+                return _textParentAlarm;
             }
 
             return media.State switch
             {
-                MediaSessionState.MediaFlowing => TextMediaFlowing,
-                MediaSessionState.Degraded => TextDegraded,
-                MediaSessionState.Reconnecting => TextReconnecting,
-                MediaSessionState.Failed => TextStopped,
-                MediaSessionState.Stopped => TextStopped,
-                MediaSessionState.Idle => state is MonitoringForegroundState.Running ? TextRunning : TextStopped,
-                _ => TextConnecting
+                MediaSessionState.MediaFlowing => _textMediaFlowing,
+                MediaSessionState.Degraded => _textDegraded,
+                MediaSessionState.Reconnecting => _textReconnecting,
+                MediaSessionState.Failed => _textStopped,
+                MediaSessionState.Stopped => _textStopped,
+                MediaSessionState.Idle => state is MonitoringForegroundState.Running ? _textRunning : _textStopped,
+                _ => _textConnecting
             };
         }
 
-        return state is MonitoringForegroundState.Running ? TextRunning : TextStopped;
+        return state is MonitoringForegroundState.Running ? _textRunning : _textStopped;
     }
 
     private Notification PopulateNotification(
@@ -1430,7 +1463,7 @@ public sealed class MonitoringForegroundService : Service
             PendingIntentFlags.Immutable | PendingIntentFlags.UpdateCurrent);
 
         builder
-            .SetContentTitle(role is DeviceRole.Child ? TitleChild : TitleParent)
+            .SetContentTitle(role is DeviceRole.Child ? _titleChild : _titleParent)
             .SetContentText(GetNotificationText(state, media, parentAlarmAcknowledged))
             .SetSmallIcon(global::Android.Resource.Drawable.IcDialogInfo)
             .SetOngoing(state is MonitoringForegroundState.Running)
@@ -1445,7 +1478,7 @@ public sealed class MonitoringForegroundService : Service
 
         builder.AddAction(new Notification.Action.Builder(
             Icon.CreateWithResource(this, global::Android.Resource.Drawable.IcDialogInfo),
-            ActionStopLabel,
+            _actionStopLabel,
             stopPendingIntent).Build());
 
         return builder.Build();

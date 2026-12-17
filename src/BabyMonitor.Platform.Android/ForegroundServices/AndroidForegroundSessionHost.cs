@@ -7,6 +7,7 @@ using BabyMonitor.Application.Abstractions.Discovery;
 using BabyMonitor.Application.Abstractions.Monitoring;
 using BabyMonitor.Application.Results;
 using BabyMonitor.Domain.Devices;
+using BabyMonitor.Platform.Android.Resources;
 
 namespace BabyMonitor.Platform.Android.ForegroundServices;
 
@@ -90,14 +91,14 @@ public sealed class AndroidForegroundSessionHost : IForegroundSessionHost, IDisp
         if (role is not (DeviceRole.Child or DeviceRole.Parent))
         {
             return Result<ForegroundSessionSnapshot>.Failure(
-                new Error(ForegroundSessionErrorCodes.InvalidRole, "Роль не поддерживает foreground-мониторинг."));
+                new Error(ForegroundSessionErrorCodes.InvalidRole, HostString(ForegroundStringKeys.HostInvalidRole)));
         }
 
         if (!_activityVisibility.IsVisible)
         {
             return Result<ForegroundSessionSnapshot>.Failure(new Error(
                 ForegroundSessionErrorCodes.BackgroundStartDenied,
-                "Запуск мониторинга возможен только при видимом экране приложения."));
+                HostString(ForegroundStringKeys.HostBackgroundStartDenied)));
         }
 
         var permission = await _notificationPermission.EnsureGrantedAsync(cancellationToken);
@@ -138,7 +139,7 @@ public sealed class AndroidForegroundSessionHost : IForegroundSessionHost, IDisp
                 ? Result<ForegroundSessionSnapshot>.Success(existing)
                 : Result<ForegroundSessionSnapshot>.Failure(new Error(
                     ForegroundSessionErrorCodes.AlreadyRunning,
-                    "Уже запущена foreground-сессия с другой ролью."));
+                    HostString(ForegroundStringKeys.HostAlreadyRunning)));
         }
 
         var completion = new TaskCompletionSource<Result<ForegroundSessionSnapshot>>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -167,7 +168,7 @@ public sealed class AndroidForegroundSessionHost : IForegroundSessionHost, IDisp
             {
                 return Result<ForegroundSessionSnapshot>.Failure(new Error(
                     ForegroundSessionErrorCodes.BackgroundStartDenied,
-                    "Запуск мониторинга возможен только при видимом экране приложения."));
+                    HostString(ForegroundStringKeys.HostBackgroundStartDenied)));
             }
 
             var intent = new Intent(_context, typeof(MonitoringForegroundService))
@@ -190,21 +191,21 @@ public sealed class AndroidForegroundSessionHost : IForegroundSessionHost, IDisp
             Log.Warn(LogTag, "Foreground service did not confirm start in time.");
             return Result<ForegroundSessionSnapshot>.Failure(new Error(
                 ForegroundSessionErrorCodes.ServiceUnavailable,
-                "Foreground service не подтвердил запуск."));
+                HostString(ForegroundStringKeys.HostStartUnconfirmed)));
         }
         catch (ForegroundServiceStartNotAllowedException exception)
         {
             Log.Warn(LogTag, "Foreground service start not allowed: " + exception.GetType().Name);
             return Result<ForegroundSessionSnapshot>.Failure(new Error(
                 ForegroundSessionErrorCodes.BackgroundStartDenied,
-                "Android запретил запуск foreground service из фона."));
+                HostString(ForegroundStringKeys.HostStartNotAllowed)));
         }
         catch (Exception exception) when (exception is not System.OperationCanceledException)
         {
             Log.Warn(LogTag, "Foreground service start failed: " + exception.GetType().Name);
             return Result<ForegroundSessionSnapshot>.Failure(new Error(
                 ForegroundSessionErrorCodes.ServiceUnavailable,
-                "Не удалось запустить foreground service."));
+                HostString(ForegroundStringKeys.HostStartFailed)));
         }
         finally
         {
@@ -234,7 +235,7 @@ public sealed class AndroidForegroundSessionHost : IForegroundSessionHost, IDisp
         {
             return Result<ForegroundSessionSnapshot>.Failure(new Error(
                 ForegroundSessionErrorCodes.NotRunning,
-                "Нет активной foreground-сессии."));
+                HostString(ForegroundStringKeys.HostNotRunning)));
         }
 
         var completion = new TaskCompletionSource<Result<ForegroundSessionSnapshot>>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -259,14 +260,14 @@ public sealed class AndroidForegroundSessionHost : IForegroundSessionHost, IDisp
             Log.Warn(LogTag, "Foreground service did not confirm stop in time.");
             return Result<ForegroundSessionSnapshot>.Failure(new Error(
                 ForegroundSessionErrorCodes.ServiceUnavailable,
-                "Foreground service не подтвердил остановку."));
+                HostString(ForegroundStringKeys.HostStopUnconfirmed)));
         }
         catch (Exception exception) when (exception is not System.OperationCanceledException)
         {
             Log.Warn(LogTag, "Foreground service stop failed: " + exception.GetType().Name);
             return Result<ForegroundSessionSnapshot>.Failure(new Error(
                 ForegroundSessionErrorCodes.ServiceUnavailable,
-                "Не удалось остановить foreground service."));
+                HostString(ForegroundStringKeys.HostStopFailed)));
         }
         finally
         {
@@ -294,7 +295,7 @@ public sealed class AndroidForegroundSessionHost : IForegroundSessionHost, IDisp
         return snapshot is null
             ? Result<ForegroundSessionSnapshot>.Failure(new Error(
                 ForegroundSessionErrorCodes.NotRunning,
-                "Нет активной foreground-сессии."))
+                HostString(ForegroundStringKeys.HostNotRunning)))
             : Result<ForegroundSessionSnapshot>.Success(snapshot);
     }
 
@@ -328,7 +329,7 @@ public sealed class AndroidForegroundSessionHost : IForegroundSessionHost, IDisp
             Log.Warn(LogTag, "Foreground service acknowledge failed: " + exception.GetType().Name);
             return Application.Results.Result.Failure(new Error(
                 ForegroundSessionErrorCodes.ServiceUnavailable,
-                "Не удалось подтвердить тревогу: foreground service недоступен."));
+                HostString(ForegroundStringKeys.HostAcknowledgeFailed)));
         }
     }
 
@@ -369,10 +370,19 @@ public sealed class AndroidForegroundSessionHost : IForegroundSessionHost, IDisp
         return error is not null;
     }
 
-    private static Error CreateDisposedError() =>
+    private Error CreateDisposedError() =>
         new(
             ForegroundSessionErrorCodes.ServiceUnavailable,
-            "Foreground-сессия остановлена.");
+            HostString(ForegroundStringKeys.HostDisposed));
+
+    /// <summary>
+    /// Резолвит строку сообщения хоста из <c>strings.xml</c> по имени из
+    /// <see cref="ForegroundStringKeys"/>. Сообщения показываются пользователю через
+    /// <c>UserErrorFormatter</c>, поэтому обязательны: отсутствие ресурса — ошибка сборки
+    /// ресурсов, а не тихая заглушка.
+    /// </summary>
+    private string HostString(string resourceName) =>
+        AndroidStringResources.GetRequired(_context, resourceName);
 
     private async Task<Result<MonitoringForegroundService>> EnsureBoundAsync(CancellationToken cancellationToken)
     {
@@ -411,7 +421,7 @@ public sealed class AndroidForegroundSessionHost : IForegroundSessionHost, IDisp
                     _bindCompletion = null;
                     return Result<MonitoringForegroundService>.Failure(new Error(
                         ForegroundSessionErrorCodes.ServiceUnavailable,
-                        "Не удалось подключиться к foreground service."));
+                        HostString(ForegroundStringKeys.HostBindFailed)));
                 }
 
                 if (!bound)
@@ -419,7 +429,7 @@ public sealed class AndroidForegroundSessionHost : IForegroundSessionHost, IDisp
                     _bindCompletion = null;
                     return Result<MonitoringForegroundService>.Failure(new Error(
                         ForegroundSessionErrorCodes.ServiceUnavailable,
-                        "Android отклонил привязку к foreground service."));
+                        HostString(ForegroundStringKeys.HostBindRejected)));
                 }
 
             }
@@ -443,7 +453,7 @@ public sealed class AndroidForegroundSessionHost : IForegroundSessionHost, IDisp
 
             return Result<MonitoringForegroundService>.Failure(new Error(
                 ForegroundSessionErrorCodes.ServiceUnavailable,
-                "Таймаут подключения к foreground service."));
+                HostString(ForegroundStringKeys.HostBindTimeout)));
         }
     }
 
@@ -482,7 +492,7 @@ public sealed class AndroidForegroundSessionHost : IForegroundSessionHost, IDisp
             UpdateCurrent(new ForegroundSessionSnapshot(
                 current.Role,
                 MonitoringForegroundState.Failed,
-                new Error(ForegroundSessionErrorCodes.ServiceUnavailable, "Foreground service был остановлен системой.")));
+                new Error(ForegroundSessionErrorCodes.ServiceUnavailable, HostString(ForegroundStringKeys.HostServiceStoppedBySystem))));
         }
     }
 
