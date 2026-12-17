@@ -25,6 +25,9 @@ public sealed partial class MonitoringMediaCoordinator
         var currentCapture = capture;
         var captureBackoff = new AudioRecoveryBackoff();
         var nextCaptureRetryAt = _timeProvider.GetUtcNow();
+        // D8 (F24): локальный индикатор Child — детектор уровня по захваченному PCM (только
+        // LevelPercent для снимка, attention не используется; настройки по умолчанию).
+        var childLevelDetector = new AudioLevelDetector();
         if (capture is null)
         {
             nextCaptureRetryAt += captureBackoff.NextDelay();
@@ -217,6 +220,8 @@ public sealed partial class MonitoringMediaCoordinator
                     for (var offset = 0; offset < bytesRead; offset += pcmFrameBytes)
                     {
                         mediaCts.Token.ThrowIfCancellationRequested();
+                        childLevelDetector.Process(pcmBuffer.AsSpan(offset, pcmFrameBytes));
+                        UpdateAudioLevelPercent(childLevelDetector.LevelPercent, mediaCts.Token);
                         int encodedBytes;
                         try
                         {

@@ -31,19 +31,28 @@ internal sealed class MediaSessionFactory : IMonitoringMediaSessionFactory
     private readonly IPairingKeyStore _keyStore = new AndroidKeystorePairingKeyStore();
     private readonly AndroidTrustedDeviceStore _trustedStore;
     private readonly TimeProvider _timeProvider = TimeProvider.System;
+    private readonly IAudioDetectionSettings? _detectionSettings;
     private readonly ICryDetectionSettings? _crySettings;
 
     /// <summary>Создаёт фабрику media-сеансов приложения.</summary>
     /// <param name="context">Android context (Application; Activity не удерживается).</param>
+    /// <param name="detectionSettings">
+    /// Необязательный источник настроек детектора громкости Parent (D13: пресет чувствительности
+    /// и авто-калибровка); null — настройки по умолчанию.
+    /// </param>
     /// <param name="crySettings">
     /// Необязательный источник тумблера «Распознавать плач (ИИ)» (D14); null — ИИ включён.
     /// </param>
     /// <exception cref="ArgumentNullException"><paramref name="context"/> равен null.</exception>
-    public MediaSessionFactory(Context context, ICryDetectionSettings? crySettings = null)
+    public MediaSessionFactory(
+        Context context,
+        IAudioDetectionSettings? detectionSettings = null,
+        ICryDetectionSettings? crySettings = null)
     {
         ArgumentNullException.ThrowIfNull(context);
         _context = context.ApplicationContext ?? context;
         _trustedStore = new AndroidTrustedDeviceStore(_context);
+        _detectionSettings = detectionSettings;
         _crySettings = crySettings;
     }
 
@@ -127,6 +136,7 @@ internal sealed class MediaSessionFactory : IMonitoringMediaSessionFactory
                 // то же значение, что и transport (иначе алерты/детект срабатывают раньше времени).
                 heartbeatTimeout: transportOptions.HeartbeatTimeout,
                 cleanupFailureObserver: cleanupFailureObserver,
+                detectionSettings: _detectionSettings,
                 cryClassifier: cryClassifier,
                 crySettings: _crySettings);
 

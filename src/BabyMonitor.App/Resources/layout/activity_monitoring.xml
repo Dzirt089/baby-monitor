@@ -70,7 +70,7 @@
             android:text="@string/monitoring_open_settings"
             android:visibility="gone" />
 
-        <!-- Индикатор уровня звука Parent (Phase 1.2): только для роли Parent. -->
+        <!-- Индикатор уровня звука (Phase 1.2, D8/F24): Parent — уровень воспроизводимого звука, Child — локальный уровень захвата. -->
         <LinearLayout
             android:id="@+id/monitoring_audio_level_section"
             android:layout_width="match_parent"
@@ -102,6 +102,68 @@
                 android:padding="0dp"
                 android:progress="0"
                 android:progressDrawable="@drawable/level_meter" />
+        </LinearLayout>
+
+        <!-- D13: чувствительность детектора громкости Parent. Секция видна только роли Parent. -->
+        <LinearLayout
+            android:id="@+id/monitoring_sensitivity_section"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:background="@drawable/bg_card"
+            android:orientation="vertical"
+            android:padding="@dimen/card_padding"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/monitoring_sensitivity_title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/monitoring_sensitivity_title"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Title" />
+
+            <SeekBar
+                android:id="@+id/monitoring_sensitivity"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:contentDescription="@string/cd_monitoring_sensitivity"
+                android:max="4"
+                android:minWidth="48dp"
+                android:progress="2" />
+
+            <TextView
+                android:id="@+id/monitoring_sensitivity_value"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:accessibilityLiveRegion="polite"
+                android:text="@string/monitoring_sensitivity_value_format"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Body" />
+
+            <TextView
+                android:id="@+id/monitoring_sensitivity_note"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="@string/monitoring_sensitivity_note"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Caption" />
+
+            <CheckBox
+                android:id="@+id/monitoring_auto_calibrate"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:minHeight="48dp"
+                android:text="@string/monitoring_auto_calibrate"
+                android:textSize="15sp" />
+
+            <CheckBox
+                android:id="@+id/monitoring_cry_ai"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:minHeight="48dp"
+                android:text="@string/monitoring_cry_ai"
+                android:textSize="15sp" />
         </LinearLayout>
 
         <TextView
@@ -295,6 +357,16 @@
             android:layout_marginTop="12dp"
             android:minHeight="48dp"
             android:text="@string/monitoring_keep_screen_on"
+            android:textSize="15sp" />
+
+        <!-- D7/F23: ночью экран приглушается (ScreenBrightness = 0.15f), яркость восстанавливается при уходе с экрана. -->
+        <CheckBox
+            android:id="@+id/monitoring_dim_screen"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:minHeight="48dp"
+            android:text="@string/monitoring_dim_screen"
             android:textSize="15sp" />
 
         <TextView

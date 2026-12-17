@@ -268,6 +268,141 @@ public sealed class ScreenRedesignTests
     }
 
     [Fact]
+    public void Секция_чувствительности_и_ночной_режим_имеют_элементы_и_строки()
+    {
+        var monitoring = LoadLayout("activity_monitoring.xml");
+
+        var dimScreen = FindById(monitoring, "@+id/monitoring_dim_screen");
+        Assert.NotNull(dimScreen);
+        Assert.Equal("CheckBox", dimScreen!.Name.LocalName);
+        Assert.Equal("@string/monitoring_dim_screen", (string?)dimScreen.Attribute(AndroidNamespace + "text"));
+        Assert.Equal("48dp", (string?)dimScreen.Attribute(AndroidNamespace + "minHeight"));
+
+        var section = FindById(monitoring, "@+id/monitoring_sensitivity_section");
+        Assert.NotNull(section);
+        Assert.Equal("gone", (string?)section!.Attribute(AndroidNamespace + "visibility"));
+
+        var seekBar = FindById(monitoring, "@+id/monitoring_sensitivity");
+        Assert.NotNull(seekBar);
+        Assert.Equal("SeekBar", seekBar!.Name.LocalName);
+        var contentDescription = (string?)seekBar.Attribute(AndroidNamespace + "contentDescription");
+        Assert.False(
+            string.IsNullOrWhiteSpace(contentDescription),
+            "monitoring_sensitivity: SeekBar должен иметь android:contentDescription для TalkBack.");
+        Assert.Equal("4", (string?)seekBar.Attribute(AndroidNamespace + "max"));
+
+        var value = FindById(monitoring, "@+id/monitoring_sensitivity_value");
+        Assert.NotNull(value);
+        Assert.Equal("TextView", value!.Name.LocalName);
+        Assert.Equal("polite", (string?)value.Attribute(AndroidNamespace + "accessibilityLiveRegion"));
+        Assert.Equal(
+            "@string/monitoring_sensitivity_value_format",
+            (string?)value.Attribute(AndroidNamespace + "text"));
+
+        foreach (var (id, expectedText) in new[]
+        {
+            ("@+id/monitoring_auto_calibrate", "@string/monitoring_auto_calibrate"),
+            ("@+id/monitoring_cry_ai", "@string/monitoring_cry_ai"),
+        })
+        {
+            var checkBox = FindById(monitoring, id);
+            Assert.NotNull(checkBox);
+            Assert.Equal("CheckBox", checkBox!.Name.LocalName);
+            Assert.Equal(expectedText, (string?)checkBox.Attribute(AndroidNamespace + "text"));
+            Assert.Equal("48dp", (string?)checkBox.Attribute(AndroidNamespace + "minHeight"));
+        }
+
+        var strings = LoadStrings();
+        foreach (var name in new[]
+        {
+            "monitoring_dim_screen",
+            "monitoring_sensitivity_title",
+            "monitoring_sensitivity_value_format",
+            "monitoring_sensitivity_very_low",
+            "monitoring_sensitivity_low",
+            "monitoring_sensitivity_normal",
+            "monitoring_sensitivity_high",
+            "monitoring_sensitivity_very_high",
+            "monitoring_auto_calibrate",
+            "monitoring_cry_ai",
+            "monitoring_sensitivity_note",
+            "monitoring_sound_check_title",
+            "monitoring_sound_check_message",
+            "monitoring_sound_check_ok",
+            "cd_monitoring_sensitivity",
+        })
+        {
+            Assert.True(
+                strings.TryGetValue(name, out var stringValue) && !string.IsNullOrWhiteSpace(stringValue),
+                $"strings.xml: нет строки {name}.");
+        }
+
+        var source = File.ReadAllText(
+            ArchitectureTestSupport.GetPathFromRoot("src/BabyMonitor.App/MonitoringActivity.cs"));
+        foreach (var token in new[]
+        {
+            "DimScreenKey",
+            "ApplyScreenDim",
+            "ScreenBrightness",
+            "sound_check_shown",
+            "ShowSoundCheckIfNeeded",
+            "monitoring_dim_screen",
+            "monitoring_sensitivity_section",
+            "monitoring_sensitivity",
+            "monitoring_auto_calibrate",
+            "monitoring_cry_ai",
+        })
+        {
+            Assert.True(
+                source.Contains(token, StringComparison.Ordinal),
+                $"MonitoringActivity.cs: нет обращения к {token}.");
+        }
+
+        var storePath = ArchitectureTestSupport.GetPathFromRoot(
+            "src/BabyMonitor.App/Composition/AudioDetectionSettingsStore.cs");
+        Assert.True(File.Exists(storePath), "Не найден AudioDetectionSettingsStore.");
+        var storeSource = File.ReadAllText(storePath, System.Text.Encoding.UTF8);
+        foreach (var token in new[]
+        {
+            "IAudioDetectionSettings",
+            "ICryDetectionSettings",
+            "babymonitor_ui",
+            "audio_sensitivity",
+            "audio_auto_calibrate",
+            "cry_ai_enabled",
+            "AudioSensitivityPresets.CreateOptions",
+            "SetSensitivity",
+            "SetAutoCalibrate",
+            "SetCryAiEnabled",
+        })
+        {
+            Assert.True(
+                storeSource.Contains(token, StringComparison.Ordinal),
+                $"AudioDetectionSettingsStore.cs: нет {token}.");
+        }
+
+        var factorySource = File.ReadAllText(
+            ArchitectureTestSupport.GetPathFromRoot("src/BabyMonitor.App/Composition/MediaSessionFactory.cs"));
+        Assert.Contains("IAudioDetectionSettings", factorySource, StringComparison.Ordinal);
+        Assert.Contains("detectionSettings:", factorySource, StringComparison.Ordinal);
+        var applicationSource = File.ReadAllText(
+            ArchitectureTestSupport.GetPathFromRoot("src/BabyMonitor.App/BabyMonitorApplication.cs"));
+        Assert.Contains("AudioDetectionSettingsStore", applicationSource, StringComparison.Ordinal);
+    }
+
+    private static XElement? FindById(XDocument document, string id) =>
+        document.Descendants().SingleOrDefault(element =>
+            string.Equals((string?)element.Attribute(AndroidNamespace + "id"), id, StringComparison.Ordinal));
+
+    private static Dictionary<string, string> LoadStrings() =>
+        XDocument.Load(ArchitectureTestSupport.GetPathFromRoot("src/BabyMonitor.App/Resources/values/strings.xml"))
+            .Descendants()
+            .Where(element => element.Name.LocalName == "string")
+            .Select(element => (Name: (string?)element.Attribute("name"), Value: element.Value))
+            .Where(item => !string.IsNullOrWhiteSpace(item.Name))
+            .ToDictionary(item => item.Name!, item => item.Value, StringComparer.Ordinal);
+
+    [Fact]
     public void Прогрессбары_доступны_для_TalkBack()
     {
         var violations = new List<string>();

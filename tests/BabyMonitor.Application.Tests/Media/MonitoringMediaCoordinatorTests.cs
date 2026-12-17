@@ -1350,13 +1350,58 @@ public sealed class MonitoringMediaCoordinatorTests
     }
 
     [Fact]
-    public async Task Child_держит_AudioLevelPercent_ноль_во_время_media_flow()
+    public async Task Child_локальный_уровень_растёт_на_громких_кадрах_и_сбрасывается_Stop()
     {
         var harness = new Harness();
         harness.Listener.TransportFactory = () => new FakeRealtimeTransportSession();
         await using var coordinator = harness.Create(DeviceRole.Child);
-        await StartFlowingChildAsync(harness, coordinator);
+        var (_, capture) = await StartFlowingChildAsync(harness, coordinator);
 
+        // D8 (F24): Child считает локальный уровень по захваченному PCM (только для индикатора,
+        // без отправки). Кадр 0x7F7F = 32639 — громкий звук; FakeAudioCaptureSession копирует
+        // кадры в pcmBuffer, и детектор Child должен поднять AudioLevelPercent.
+        var loudFrame = new byte[AudioFormat.Default.Frame20MsBytes];
+        Array.Fill(loudFrame, (byte)0x7F);
+        for (var index = 0; index < 20; index++)
+        {
+            capture.PushPcm(loudFrame);
+            harness.Time.Advance(TimeSpan.FromMilliseconds(250));
+            await Task.Delay(5);
+        }
+
+        await WaitUntilAsync(
+            () => coordinator.Snapshot is { } snapshot && snapshot.AudioLevelPercent > 0,
+            "локальный AudioLevelPercent Child поднялся на громких кадрах");
+        Assert.True(
+            coordinator.Snapshot!.AudioLevelPercent > 0,
+            $"Ожидался ненулевой AudioLevelPercent Child, факт: {coordinator.Snapshot.AudioLevelPercent}.");
+
+        var stop = await coordinator.StopAsync(CancellationToken.None);
+
+        Assert.Equal(MediaSessionState.Stopped, stop.Value.State);
+        Assert.Equal(0, stop.Value.AudioLevelPercent);
+        Assert.Equal(0, coordinator.Snapshot!.AudioLevelPercent);
+    }
+
+    [Fact]
+    public async Task Child_тишина_держит_локальный_уровень_в_нуле()
+    {
+        var harness = new Harness();
+        harness.Listener.TransportFactory = () => new FakeRealtimeTransportSession();
+        await using var coordinator = harness.Create(DeviceRole.Child);
+        var (_, capture) = await StartFlowingChildAsync(harness, coordinator);
+
+        var silentFrame = new byte[AudioFormat.Default.Frame20MsBytes];
+        for (var index = 0; index < 10; index++)
+        {
+            capture.PushPcm(silentFrame);
+            harness.Time.Advance(TimeSpan.FromMilliseconds(250));
+            await Task.Delay(5);
+        }
+
+        await WaitUntilAsync(
+            () => (coordinator.Snapshot!.Telemetry?.SentFrames ?? 0) >= 10,
+            "Child отправил кадры тишины");
         Assert.Equal(0, coordinator.Snapshot!.AudioLevelPercent);
     }
 

@@ -32,6 +32,11 @@ public sealed class MonitoringActivity : PermissionActivity
 
     private const string UiPreferencesName = "babymonitor_ui";
     private const string KeepScreenOnKey = "keep_screen_on";
+    private const string DimScreenKey = "dim_screen";
+    private const string SoundCheckShownKey = "sound_check_shown";
+    private const float DimScreenBrightness = 0.15f;
+    private const float BrightnessDefault = -1f;
+    private const int SensitivityMaxProgress = 4;
 
     private readonly EventHandler _modelChangedHandler;
     private readonly CancellationTokenSource _lifetime = new();
@@ -47,10 +52,16 @@ public sealed class MonitoringActivity : PermissionActivity
     private View? _audioLevelSection;
     private TextView? _audioLevelLabel;
     private ProgressBar? _audioLevel;
+    private View? _sensitivitySection;
+    private SeekBar? _sensitivity;
+    private TextView? _sensitivityValue;
+    private CheckBox? _autoCalibrate;
+    private CheckBox? _cryAi;
     private Button? _start;
     private Button? _stop;
     private Button? _acknowledgeAlarm;
     private AlertDialog? _stopDialog;
+    private AlertDialog? _soundCheckDialog;
     private TextView? _batteryStatus;
     private View? _dndCard;
     private TextView? _dndStatus;
@@ -60,13 +71,19 @@ public sealed class MonitoringActivity : PermissionActivity
     private Button? _fullScreenSettings;
     private AndroidNotificationPolicyAccess? _notificationPolicyAccess;
     private CheckBox? _keepScreenOn;
+    private CheckBox? _dimScreen;
+    private AudioDetectionSettingsStore? _audioDetectionSettings;
     private DeviceRole _role;
     private string? _lastStatusText;
     private string? _lastDiagnosticsText;
     private string? _lastErrorText;
     private string? _lastNoticeText;
     private string? _lastAudioLevelLabelText;
+    private string? _lastSensitivityText;
     private int _lastAudioLevelPercent = -1;
+    private bool _screenDimmed;
+    private float _previousScreenBrightness = BrightnessDefault;
+    private bool _soundCheckShownThisScreen;
 
     /// <summary>Создаёт Activity.</summary>
     public MonitoringActivity()
@@ -121,6 +138,13 @@ public sealed class MonitoringActivity : PermissionActivity
         _fullScreenSettings = FindViewById<Button>(Resource.Id.monitoring_full_screen_settings);
         _notificationPolicyAccess = new AndroidNotificationPolicyAccess(this);
         _keepScreenOn = FindViewById<CheckBox>(Resource.Id.monitoring_keep_screen_on);
+        _dimScreen = FindViewById<CheckBox>(Resource.Id.monitoring_dim_screen);
+        _sensitivitySection = FindViewById<View>(Resource.Id.monitoring_sensitivity_section);
+        _sensitivity = FindViewById<SeekBar>(Resource.Id.monitoring_sensitivity);
+        _sensitivityValue = FindViewById<TextView>(Resource.Id.monitoring_sensitivity_value);
+        _autoCalibrate = FindViewById<CheckBox>(Resource.Id.monitoring_auto_calibrate);
+        _cryAi = FindViewById<CheckBox>(Resource.Id.monitoring_cry_ai);
+        _audioDetectionSettings = (Application as BabyMonitorApplication)?.AudioDetectionSettings;
 
         var composition = MonitoringComposition.Create(this, _role);
         _host = composition.Host;
@@ -152,12 +176,39 @@ public sealed class MonitoringActivity : PermissionActivity
             keepScreenOn.CheckedChange += OnKeepScreenOnCheckedChanged;
         }
 
+        var dimScreen = _dimScreen;
+        if (dimScreen is not null)
+        {
+            dimScreen.Checked = ReadDimScreenPreference();
+            dimScreen.CheckedChange += OnDimScreenCheckedChanged;
+        }
+
+        RenderAudioSettings();
+        var sensitivity = _sensitivity;
+        if (sensitivity is not null)
+        {
+            sensitivity.ProgressChanged += OnSensitivityProgressChanged;
+        }
+
+        var autoCalibrate = _autoCalibrate;
+        if (autoCalibrate is not null)
+        {
+            autoCalibrate.CheckedChange += OnAutoCalibrateCheckedChanged;
+        }
+
+        var cryAi = _cryAi;
+        if (cryAi is not null)
+        {
+            cryAi.CheckedChange += OnCryAiCheckedChanged;
+        }
+
         if (_permissionSettings is not null)
         {
             _permissionSettings.Click += (_, _) => OpenApplicationSettings();
         }
 
         ApplyKeepScreenOn();
+        ApplyScreenDim();
         RenderBatteryStatus();
         RenderDndStatus();
         RenderFullScreenStatus();
@@ -179,10 +230,31 @@ public sealed class MonitoringActivity : PermissionActivity
             }
         }
 
+        var dimScreen = _dimScreen;
+        if (dimScreen is not null)
+        {
+            var dimmed = ReadDimScreenPreference();
+            if (dimScreen.Checked != dimmed)
+            {
+                dimScreen.Checked = dimmed;
+            }
+        }
+
         ApplyKeepScreenOn();
+        ApplyScreenDim();
         RenderBatteryStatus();
         RenderDndStatus();
+        RenderAudioSettings();
         RenderFullScreenStatus();
+    }
+
+    /// <inheritdoc />
+    protected override void OnPause()
+    {
+        // D7/F23: яркость окна принадлежит Activity — при уходе с экрана возвращаем прежнюю,
+        // чтобы ночной режим не влиял на системные экраны и другие приложения.
+        RestoreScreenBrightness();
+        base.OnPause();
     }
 
     /// <inheritdoc />
@@ -201,8 +273,11 @@ public sealed class MonitoringActivity : PermissionActivity
     protected override void OnDestroy()
     {
         _lifetime.Cancel();
+        RestoreScreenBrightness();
         _stopDialog?.Dismiss();
         _stopDialog = null;
+        _soundCheckDialog?.Dismiss();
+        _soundCheckDialog = null;
         if (_model is not null)
         {
             _model.Changed -= _modelChangedHandler;
@@ -248,6 +323,201 @@ public sealed class MonitoringActivity : PermissionActivity
         Window?.SetFlags(
             WindowManagerFlags.KeepScreenOn,
             ReadKeepScreenOnPreference() ? WindowManagerFlags.KeepScreenOn : 0);
+    }
+
+    private void OnDimScreenCheckedChanged(object? sender, CompoundButton.CheckedChangeEventArgs args)
+    {
+        WriteDimScreenPreference(args.IsChecked);
+        ApplyScreenDim();
+    }
+
+    private bool ReadDimScreenPreference()
+    {
+        var preferences = GetSharedPreferences(UiPreferencesName, FileCreationMode.Private);
+        return preferences?.GetBoolean(DimScreenKey, false) ?? false;
+    }
+
+    private void WriteDimScreenPreference(bool enabled)
+    {
+        var editor = GetSharedPreferences(UiPreferencesName, FileCreationMode.Private)?.Edit();
+        if (editor is null)
+        {
+            return;
+        }
+
+        editor.PutBoolean(DimScreenKey, enabled);
+        editor.Apply();
+    }
+
+    /// <summary>
+    /// D7/F23: ночной режим приглушает экран (ScreenBrightness = 0.15f). Прежняя яркость
+    /// запоминается один раз и восстанавливается в <see cref="OnPause"/>/<see cref="OnDestroy"/>,
+    /// а при повторном включении после OnResume применяется снова из сохранённой настройки.
+    /// </summary>
+    private void ApplyScreenDim()
+    {
+        var window = Window;
+        if (window?.Attributes is not { } attributes)
+        {
+            return;
+        }
+
+        if (ReadDimScreenPreference())
+        {
+            if (!_screenDimmed)
+            {
+                _previousScreenBrightness = attributes.ScreenBrightness;
+                _screenDimmed = true;
+            }
+
+            attributes.ScreenBrightness = DimScreenBrightness;
+            window.Attributes = attributes;
+            return;
+        }
+
+        RestoreScreenBrightness();
+    }
+
+    private void RestoreScreenBrightness()
+    {
+        if (!_screenDimmed)
+        {
+            return;
+        }
+
+        _screenDimmed = false;
+        var window = Window;
+        if (window?.Attributes is not { } attributes)
+        {
+            return;
+        }
+
+        attributes.ScreenBrightness = _previousScreenBrightness;
+        window.Attributes = attributes;
+        _previousScreenBrightness = BrightnessDefault;
+    }
+
+    private void OnSensitivityProgressChanged(object? sender, SeekBar.ProgressChangedEventArgs args)
+    {
+        if (args.FromUser)
+        {
+            var preset = (AudioSensitivityPreset)Math.Clamp(args.Progress, 0, SensitivityMaxProgress);
+            _audioDetectionSettings?.SetSensitivity(preset);
+        }
+
+        RenderSensitivityValue(args.Progress);
+    }
+
+    private void OnAutoCalibrateCheckedChanged(object? sender, CompoundButton.CheckedChangeEventArgs args)
+    {
+        _audioDetectionSettings?.SetAutoCalibrate(args.IsChecked);
+    }
+
+    private void OnCryAiCheckedChanged(object? sender, CompoundButton.CheckedChangeEventArgs args)
+    {
+        _audioDetectionSettings?.SetCryAiEnabled(args.IsChecked);
+    }
+
+    /// <summary>
+    /// D13/D14: секция «Чувствительность» и чекбоксы ИИ — только для Parent; значения берутся из
+    /// общего хранилища настроек (тот же экземпляр получает координатор media-сеанса).
+    /// </summary>
+    private void RenderAudioSettings()
+    {
+        var isParent = _role is DeviceRole.Parent;
+        if (_sensitivitySection is not null)
+        {
+            _sensitivitySection.Visibility = isParent ? ViewStates.Visible : ViewStates.Gone;
+        }
+
+        if (!isParent)
+        {
+            return;
+        }
+
+        var store = _audioDetectionSettings;
+        var sensitivity = _sensitivity;
+        if (store is not null && sensitivity is not null)
+        {
+            var progress = (int)store.Sensitivity;
+            if (sensitivity.Progress != progress)
+            {
+                sensitivity.Progress = progress;
+            }
+        }
+
+        RenderSensitivityValue(sensitivity?.Progress ?? (int)(store?.Sensitivity ?? AudioSensitivityPreset.Normal));
+        if (_autoCalibrate is not null && store is not null && _autoCalibrate.Checked != store.AutoCalibrate)
+        {
+            _autoCalibrate.Checked = store.AutoCalibrate;
+        }
+
+        if (_cryAi is not null && store is not null && _cryAi.Checked != store.CryAiEnabled)
+        {
+            _cryAi.Checked = store.CryAiEnabled;
+        }
+    }
+
+    private void RenderSensitivityValue(int progress)
+    {
+        if (_sensitivityValue is null)
+        {
+            return;
+        }
+
+        var preset = (AudioSensitivityPreset)Math.Clamp(progress, 0, SensitivityMaxProgress);
+        var presetLabel = GetString(MapSensitivityLabel(preset));
+        var text = string.Format(
+            System.Globalization.CultureInfo.InvariantCulture,
+            GetString(Resource.String.monitoring_sensitivity_value_format),
+            presetLabel);
+        SetTextIfChanged(_sensitivityValue, text, ref _lastSensitivityText);
+    }
+
+    private static int MapSensitivityLabel(AudioSensitivityPreset preset) => preset switch
+    {
+        AudioSensitivityPreset.VeryLow => Resource.String.monitoring_sensitivity_very_low,
+        AudioSensitivityPreset.Low => Resource.String.monitoring_sensitivity_low,
+        AudioSensitivityPreset.High => Resource.String.monitoring_sensitivity_high,
+        AudioSensitivityPreset.VeryHigh => Resource.String.monitoring_sensitivity_very_high,
+        _ => Resource.String.monitoring_sensitivity_normal
+    };
+
+    /// <summary>
+    /// D9/F34: одноразовая подсказка «Проверьте звук» показывается после первого перехода
+    /// сеанса в «звук передаётся»/Running; флаг <c>sound_check_shown</c> хранится в babymonitor_ui.
+    /// </summary>
+    private void ShowSoundCheckIfNeeded(ForegroundSessionSnapshot snapshot)
+    {
+        var started = snapshot.State is MonitoringForegroundState.Running
+            || snapshot.Media is { State: MediaSessionState.MediaFlowing };
+        if (!started || _soundCheckShownThisScreen || _soundCheckDialog is { IsShowing: true })
+        {
+            return;
+        }
+
+        var preferences = GetSharedPreferences(UiPreferencesName, FileCreationMode.Private);
+        if (preferences?.GetBoolean(SoundCheckShownKey, false) == true)
+        {
+            _soundCheckShownThisScreen = true;
+            return;
+        }
+
+        _soundCheckShownThisScreen = true;
+        var editor = preferences?.Edit();
+        if (editor is not null)
+        {
+            editor.PutBoolean(SoundCheckShownKey, true);
+            editor.Apply();
+        }
+
+        var builder = new AlertDialog.Builder(this);
+        builder.SetTitle(Resource.String.monitoring_sound_check_title);
+        builder.SetMessage(Resource.String.monitoring_sound_check_message);
+        builder.SetPositiveButton(Resource.String.monitoring_sound_check_ok, (_, _) => { _soundCheckDialog = null; });
+        var dialog = builder.Create();
+        _soundCheckDialog = dialog;
+        dialog?.Show();
     }
 
     /// <summary>
@@ -586,7 +856,9 @@ public sealed class MonitoringActivity : PermissionActivity
             _progress.Visibility = _model.IsBusy ? ViewStates.Visible : ViewStates.Gone;
         }
 
-        var showAudioLevel = _role is DeviceRole.Parent;
+        // D8/F24: индикатор уровня показывается для обеих ролей — Parent видит воспроизводимый
+        // звук, Child — локальный уровень захваченного микрофона (без передачи/записи).
+        var showAudioLevel = _role is DeviceRole.Child or DeviceRole.Parent;
         if (_audioLevelSection is not null)
         {
             _audioLevelSection.Visibility = showAudioLevel ? ViewStates.Visible : ViewStates.Gone;
@@ -626,6 +898,11 @@ public sealed class MonitoringActivity : PermissionActivity
         {
             _acknowledgeAlarm.Visibility = showUnacknowledgedAlarm ? ViewStates.Visible : ViewStates.Gone;
             _acknowledgeAlarm.Enabled = showUnacknowledgedAlarm && !_model.IsBusy && _model.IsInitialized;
+        }
+
+        if (snapshot is not null)
+        {
+            ShowSoundCheckIfNeeded(snapshot);
         }
     }
 
