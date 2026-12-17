@@ -1,20 +1,20 @@
 namespace BabyMonitor.Application.Media;
 
 /// <summary>
-/// РџРѕС‚РѕРєРѕР±РµР·РѕРїР°СЃРЅРѕРµ РёР·РјРµРЅСЏРµРјРѕРµ СЃРѕСЃС‚РѕСЏРЅРёРµ С‚РµР»РµРјРµС‚СЂРёРё media-СЃРµР°РЅСЃР° (F13): СЃС‡С‘С‚С‡РёРєРё РєР°РґСЂРѕРІ,
-/// РїРµСЂРµРїРѕРґРєР»СЋС‡РµРЅРёР№, РїСЂРѕРїСѓС‰РµРЅРЅС‹С… Рё РІРѕСЃСЃС‚Р°РЅРѕРІР»РµРЅРЅС‹С… FEC РєР°РґСЂРѕРІ Рё РІСЂРµРјСЏ РїРѕСЃР»РµРґРЅРµРіРѕ РєР°РґСЂР°.
-/// Р’С‹РЅРµСЃРµРЅРѕ РёР· <see cref="MonitoringMediaCoordinator"/>; <see cref="Build"/> СЃРѕР±РёСЂР°РµС‚ immutable
-/// <see cref="MediaSessionTelemetry"/>. РќРµ СЃРѕРґРµСЂР¶РёС‚ Р°СѓРґРёРѕРґР°РЅРЅС‹С…, СЃРµРєСЂРµС‚РѕРІ Рё PII.
+/// Потокобезопасное изменяемое состояние телеметрии media-сеанса (F13): счётчики кадров,
+/// переподключений, пропущенных и восстановленных FEC кадров и время последнего кадра.
+/// Вынесено из <see cref="MonitoringMediaCoordinator"/>; <see cref="Build"/> собирает immutable
+/// <see cref="MediaSessionTelemetry"/>. Не содержит аудиоданных, секретов и PII.
 /// </summary>
 /// <remarks>
 /// <para>
-/// Р’СЃРµ РёР·РјРµРЅРµРЅРёСЏ СЃС‡С‘С‚С‡РёРєРѕРІ РІС‹РїРѕР»РЅСЏСЋС‚СЃСЏ С‡РµСЂРµР· <see cref="Interlocked"/>: <c>Record*</c> РјРѕРіСѓС‚
-/// РІС‹Р·С‹РІР°С‚СЊСЃСЏ РёР· media-С†РёРєР»Р° Рё watchdog-РїРѕС‚РѕРєР° РѕРґРЅРѕРІСЂРµРјРµРЅРЅРѕ СЃ РїСѓР±Р»РёРєР°С†РёРµР№ СЃРЅРёРјРєР°.
+/// Все изменения счётчиков выполняются через <see cref="Interlocked"/>: <c>Record*</c> могут
+/// вызываться из media-цикла и watchdog-потока одновременно с публикацией снимка.
 /// </para>
 /// <para>
-/// <see cref="Reset"/> РѕР±РЅСѓР»СЏРµС‚ СЃС‡С‘С‚С‡РёРєРё Рё С„РёРєСЃРёСЂСѓРµС‚ РјРѕРјРµРЅС‚ СЃС‚Р°СЂС‚Р° СЃРµР°РЅСЃР°. Р”Рѕ РїРµСЂРІРѕРіРѕ
-/// <see cref="Reset"/> РІСЂРµРјСЏ СЃС‚Р°СЂС‚Р° СЃС‡РёС‚Р°РµС‚СЃСЏ СЂР°РІРЅС‹Рј С‚РµРєСѓС‰РµРјСѓ РІСЂРµРјРµРЅРё <see cref="TimeProvider"/>,
-/// РїРѕСЌС‚РѕРјСѓ uptime РЅРµ РѕС‚СЂРёС†Р°С‚РµР»РµРЅ Рё РїРѕСЃР»Рµ <c>Record*</c> РґРѕ СЃС‚Р°СЂС‚Р°.
+/// <see cref="Reset"/> обнуляет счётчики и фиксирует момент старта сеанса. До первого
+/// <see cref="Reset"/> время старта считается равным текущему времени <see cref="TimeProvider"/>,
+/// поэтому uptime не отрицателен и после <c>Record*</c> до старта.
 /// </para>
 /// </remarks>
 public sealed class MediaSessionTelemetryState
@@ -29,9 +29,9 @@ public sealed class MediaSessionTelemetryState
     private long _lastMediaFrameAtUnixMilliseconds = -1;
     private long _startedAtUnixMilliseconds;
 
-    /// <summary>РЎРѕР·РґР°С‘С‚ СЃРѕСЃС‚РѕСЏРЅРёРµ С‚РµР»РµРјРµС‚СЂРёРё media-СЃРµР°РЅСЃР°.</summary>
-    /// <param name="timeProvider">РРЅР¶РµРєС‚РёСЂРѕРІР°РЅРЅРѕРµ РІСЂРµРјСЏ (fake РІ С‚РµСЃС‚Р°С…).</param>
-    /// <exception cref="ArgumentNullException"><paramref name="timeProvider"/> СЂР°РІРµРЅ null.</exception>
+    /// <summary>Создаёт состояние телеметрии media-сеанса.</summary>
+    /// <param name="timeProvider">Инжектированное время (fake в тестах).</param>
+    /// <exception cref="ArgumentNullException"><paramref name="timeProvider"/> равен null.</exception>
     public MediaSessionTelemetryState(TimeProvider timeProvider)
     {
         ArgumentNullException.ThrowIfNull(timeProvider);
@@ -39,7 +39,7 @@ public sealed class MediaSessionTelemetryState
         _startedAtUnixMilliseconds = timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
     }
 
-    /// <summary>Р’СЂРµРјСЏ РїРѕСЃР»РµРґРЅРµРіРѕ СѓСЃРїРµС€РЅРѕРіРѕ media-РєР°РґСЂР°; null, РµСЃР»Рё РєР°РґСЂРѕРІ РµС‰С‘ РЅРµ Р±С‹Р»Рѕ.</summary>
+    /// <summary>Время последнего успешного media-кадра; null, если кадров ещё не было.</summary>
     public DateTimeOffset? LastMediaFrameAt
     {
         get
@@ -50,9 +50,9 @@ public sealed class MediaSessionTelemetryState
     }
 
     /// <summary>
-    /// РћР±РЅСѓР»СЏРµС‚ РІСЃРµ СЃС‡С‘С‚С‡РёРєРё, РјРѕРјРµРЅС‚ РїРѕСЃР»РµРґРЅРµРіРѕ РєР°РґСЂР° Рё С„РёРєСЃРёСЂСѓРµС‚ РјРѕРјРµРЅС‚ СЃС‚Р°СЂС‚Р° СЃРµР°РЅСЃР°.
+    /// Обнуляет все счётчики, момент последнего кадра и фиксирует момент старта сеанса.
     /// </summary>
-    /// <param name="now">РњРѕРјРµРЅС‚ СЃС‚Р°СЂС‚Р° media-СЃРµР°РЅСЃР°.</param>
+    /// <param name="now">Момент старта media-сеанса.</param>
     public void Reset(DateTimeOffset now)
     {
         Interlocked.Exchange(ref _sentFrames, 0);
@@ -64,37 +64,37 @@ public sealed class MediaSessionTelemetryState
         Interlocked.Exchange(ref _startedAtUnixMilliseconds, now.ToUnixTimeMilliseconds());
     }
 
-    /// <summary>РЈС‡РёС‚С‹РІР°РµС‚ СѓСЃРїРµС€РЅРѕ РѕС‚РїСЂР°РІР»РµРЅРЅС‹Р№ Р°СѓРґРёРѕРєР°РґСЂ (Child).</summary>
+    /// <summary>Учитывает успешно отправленный аудиокадр (Child).</summary>
     public void RecordSent()
     {
         Interlocked.Increment(ref _sentFrames);
         RecordMediaFrameTimestamp();
     }
 
-    /// <summary>РЈС‡РёС‚С‹РІР°РµС‚ РїСЂРёРЅСЏС‚С‹Р№ Р°СѓРґРёРѕРєР°РґСЂ (Parent).</summary>
+    /// <summary>Учитывает принятый аудиокадр (Parent).</summary>
     public void RecordReceived()
     {
         Interlocked.Increment(ref _receivedFrames);
         RecordMediaFrameTimestamp();
     }
 
-    /// <summary>РЈС‡РёС‚С‹РІР°РµС‚ РїРѕРїС‹С‚РєСѓ Р°РІС‚РѕРјР°С‚РёС‡РµСЃРєРѕРіРѕ РїРµСЂРµРїРѕРґРєР»СЋС‡РµРЅРёСЏ.</summary>
+    /// <summary>Учитывает попытку автоматического переподключения.</summary>
     public void RecordReconnectAttempt() => Interlocked.Increment(ref _reconnectAttempts);
 
-    /// <summary>РЈС‡РёС‚С‹РІР°РµС‚ РїСЂРѕРїСѓС‰РµРЅРЅС‹Р№ Р±РёС‚С‹Р№ РёР»Рё РЅРµ РІРѕСЃСЃС‚Р°РЅРѕРІР»РµРЅРЅС‹Р№ FEC Р°СѓРґРёРѕРєР°РґСЂ (Parent).</summary>
+    /// <summary>Учитывает пропущенный битый или не восстановленный FEC аудиокадр (Parent).</summary>
     public void RecordDropped() => Interlocked.Increment(ref _droppedFrames);
 
-    /// <summary>РЈС‡РёС‚С‹РІР°РµС‚ РєР°РґСЂ, РІРѕСЃСЃС‚Р°РЅРѕРІР»РµРЅРЅС‹Р№ РёР· in-band FEC РїСЂРµРґС‹РґСѓС‰РµРіРѕ РєР°РґСЂР° (Parent).</summary>
+    /// <summary>Учитывает кадр, восстановленный из in-band FEC предыдущего кадра (Parent).</summary>
     public void RecordRecovered() => Interlocked.Increment(ref _recoveredFrames);
 
     /// <summary>
-    /// РЎРѕР±РёСЂР°РµС‚ immutable СЃРЅРёРјРѕРє С‚РµР»РµРјРµС‚СЂРёРё: СЃС‡С‘С‚С‡РёРєРё, uptime РѕС‚ РїРѕСЃР»РµРґРЅРµРіРѕ <see cref="Reset"/>
-    /// Рё РІСЂРµРјСЏ РїРѕСЃР»РµРґРЅРµРіРѕ media-РєР°РґСЂР°. Uptime РЅРёРєРѕРіРґР° РЅРµ РѕС‚СЂРёС†Р°С‚РµР»РµРЅ.
+    /// Собирает immutable снимок телеметрии: счётчики, uptime от последнего <see cref="Reset"/>
+    /// и время последнего media-кадра. Uptime никогда не отрицателен.
     /// </summary>
-    /// <param name="timeProvider">РРЅР¶РµРєС‚РёСЂРѕРІР°РЅРЅРѕРµ РІСЂРµРјСЏ РґР»СЏ СЂР°СЃС‡С‘С‚Р° uptime.</param>
-    /// <param name="lastMediaFrameAt">Р’СЂРµРјСЏ РїРѕСЃР»РµРґРЅРµРіРѕ СѓСЃРїРµС€РЅРѕРіРѕ media-РєР°РґСЂР° Р»РёР±Рѕ null.</param>
-    /// <returns>РЎРЅРёРјРѕРє С‚РµР»РµРјРµС‚СЂРёРё; РІСЃРµ СЃС‡С‘С‚С‡РёРєРё РЅРµРѕС‚СЂРёС†Р°С‚РµР»СЊРЅС‹.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="timeProvider"/> СЂР°РІРµРЅ null.</exception>
+    /// <param name="timeProvider">Инжектированное время для расчёта uptime.</param>
+    /// <param name="lastMediaFrameAt">Время последнего успешного media-кадра либо null.</param>
+    /// <returns>Снимок телеметрии; все счётчики неотрицательны.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="timeProvider"/> равен null.</exception>
     public MediaSessionTelemetry Build(TimeProvider timeProvider, DateTimeOffset? lastMediaFrameAt)
     {
         ArgumentNullException.ThrowIfNull(timeProvider);
