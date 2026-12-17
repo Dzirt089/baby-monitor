@@ -56,13 +56,6 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
     private const int MaxPeerAcceptAttempts = 5;
     private const int MaxPeerConnectCandidates = 5;
 
-    private static readonly TimeSpan MediaWatchdogPeriod = TimeSpan.FromMilliseconds(500);
-
-    /// <summary>
-    /// D2: на reconnect-попытке первый аудиокадр ждётся дольше первичного MediaTimeout (2 с):
-    /// медленный старт Child или пересоздание playback не должны срывать попытку за 2 с.
-    /// </summary>
-    private static readonly TimeSpan ReconnectFirstFrameTimeout = TimeSpan.FromSeconds(8);
     private static readonly TimeSpan AlarmWatchdogPeriod = TimeSpan.FromMilliseconds(500);
     private static readonly TimeSpan LiveSnapshotRefreshPeriod = TimeSpan.FromSeconds(1);
     private const int AudioLevelPublishIntervalMilliseconds = 100;
@@ -2409,7 +2402,7 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
         }
     }
 
-    private ITimer StartMediaWatchdog(
+    private MediaSessionWatchdog StartMediaWatchdog(
         TaskCompletionSource<Error> failure,
         bool[] mediaFlowing,
         bool[] heartbeatSeen,
@@ -2417,86 +2410,16 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
         DateTimeOffset connectedAt,
         bool isReconnect)
     {
-        var startedAt = _timeProvider.GetUtcNow();
-        return _timeProvider.CreateTimer(
-            _ => OnMediaWatchdogTick(
-                failure,
-                mediaFlowing,
-                heartbeatSeen,
-                attemptGeneration,
-                startedAt,
-                connectedAt,
-                isReconnect),
-            null,
-            MediaWatchdogPeriod,
-            MediaWatchdogPeriod);
-    }
-
-    private void OnMediaWatchdogTick(
-        TaskCompletionSource<Error> failure,
-        bool[] mediaFlowing,
-        bool[] heartbeatSeen,
-        long attemptGeneration,
-        DateTimeOffset startedAt,
-        DateTimeOffset connectedAt,
-        bool isReconnect)
-    {
-        if (Volatile.Read(ref _disposed))
-        {
-            return;
-        }
-
-        var now = _timeProvider.GetUtcNow();
-        var health = _healthMonitor.Evaluate(_role);
-
-        // Control heartbeat проверяется независимо от media flow (FR-001/FR-002 007): сначала
-        // «ни одного heartbeat с начала попытки», затем «heartbeat был, но control-канал потерян».
-        // Typed heartbeat_missed отделён от media stall: это разные причины деградации.
-        if (!Volatile.Read(ref heartbeatSeen[0]))
-        {
-            if (now - startedAt >= _healthMonitor.HeartbeatTimeout)
-            {
-                failure.TrySetResult(CreateHeartbeatMissedError());
-            }
-        }
-        else if (health.Control is SessionChannelState.Lost)
-        {
-            failure.TrySetResult(CreateHeartbeatMissedError());
-        }
-
-        if (_role is DeviceRole.Parent)
-        {
-            // Локальная тревога Parent не зависит от Child: evaluator использует только TimeProvider.
-            _parentLossAlarm.Evaluate();
-        }
-
-        if (!Volatile.Read(ref mediaFlowing[0]))
-        {
-            // Первый аудиокадр ещё не пришёл: если media path не подтвердился за порог, это
-            // «signaling поднят, звука нет» — Degraded/Reconnecting (FR-018/FR-021). Проверка
-            // отдельная от SessionHealthMonitor, потому что при полном отсутствии кадров media
-            // оценивается как Inactive, а не Stalled. Порог отсчитывается от PublishConnected
-            // попытки; на reconnect-попытке он увеличен (D2), чтобы медленный старт Child или
-            // пересоздание playback не срывали попытку за 2 с.
-            var mediaTimeout = isReconnect ? ReconnectFirstFrameTimeout : _healthMonitor.MediaTimeout;
-            if (now - connectedAt >= mediaTimeout
-                && failure.TrySetResult(new Error(
-                    RealtimeTransportErrorCodes.MediaFlowLost,
-                    "Media path не подтвердился: первый аудиокадр не пришёл.")))
-            {
-                ActivateMediaAlarm(attemptGeneration);
-            }
-
-            return;
-        }
-
-        if (health.Media is AudioFlowState.Stalled
-            && failure.TrySetResult(new Error(
-                RealtimeTransportErrorCodes.MediaFlowLost,
-                "Media flow остановился: аудиокадры не поступают.")))
-        {
-            ActivateMediaAlarm(attemptGeneration);
-        }
+        var watchdog = new MediaSessionWatchdog(
+            _role,
+            _healthMonitor,
+            _timeProvider,
+            connectedAt,
+            isReconnect,
+            onFailure: error => failure.TrySetResult(error),
+            onAlarm: () => ActivateMediaAlarm(attemptGeneration));
+        watchdog.Start(mediaFlowing, heartbeatSeen, attemptGeneration);
+        return watchdog;
     }
 
     private void PublishAdvertising(bool initial)
@@ -2975,10 +2898,6 @@ public sealed class MonitoringMediaCoordinator : IDisposable, IAsyncDisposable
     private static Error CreateMediaFlowLostError() => new(
         RealtimeTransportErrorCodes.MediaFlowLost,
         "Media flow потерян.");
-
-    private static Error CreateHeartbeatMissedError() => new(
-        RealtimeTransportErrorCodes.HeartbeatMissed,
-        "Control heartbeat не поступает: связь с peer потеряна.");
 
     private static Error CreateReconnectTimeoutError() => new(
         RealtimeTransportErrorCodes.SignalingTimeout,
