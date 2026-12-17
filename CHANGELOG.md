@@ -1,10 +1,14 @@
-# Changelog
+﻿# Changelog
 
 Все заметные изменения проекта описываются в этом файле.
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 версионирование — [SemVer](https://semver.org/lang/ru/).
 
 ## [Unreleased]
+
+_Следующая версия._
+
+## [0.7.0] - 2026-12-17
 
 ### Added
 
@@ -164,6 +168,7 @@
 
 ### Fixed
 
+- **Исправления после device-прогона 2026-12-17 (API 31)**: `EdgeToEdgeInsets` возвращает `WindowInsets.Consumed`, устраняя двойной отступ ActionBar и обрезку заголовков Home/Pairing/Update; `MonitoringForegroundService` создаёт `AndroidNotificationPolicyAccess` лениво в `OnCreate` (устранён `NotSupportedException` первого запуска); CI корректно разбирает `Line coverage` с ведущими пробелами в `Summary.txt`.
 - **Исправления по золотому стандарту 2026-12-17**: терминальный отказ попытки не маскируется
   отменой/ошибкой `DisposeAsync` (F04: отменяется только receive-подписка, не `mediaCts`);
   битый/слишком длинный Opus-кадр не превращается в `SessionLost` (F16); `SetAttention(false)` не
@@ -210,13 +215,15 @@
 
 - **«Семейный продукт — золотой стандарт» (2026-12-17):** build Release — 0 warnings/0 errors;
   `dotnet test --no-build -c Release` — Domain 48, Architecture 142, Infrastructure 244,
-  Application 584, всего **1018/1018**; `dotnet format --verify-no-changes --no-restore` на
+  Application 584, всего **1019/1019**; `dotnet format --verify-no-changes --no-restore` на
   временной копии без `global.json` — exit 0 (после исправления 9 FINALNEWLINE и порядка using в
   `QrCameraScanner.cs`); `git diff --check` — чисто;
   `dotnet list package --vulnerable --include-transitive` — уязвимых пакетов нет (exit 0).
-  Device-прогон новых функций (звонки/ducking/ИИ/DND/ночной режим/Back/Child/TalkBack/OnnxRuntime
-  в APK, 100 циклов/8h soak/battery) **не выполнялся** и не заявляется PASS: пункты §F–§I чеклиста
-  ожидают владельца (Task 24).
+  Частичный device-прогон на одном устройстве (Huawei MIS-LX9, Android 12 / API 31): установка,
+  запуск без crash, Home/Pairing/Update, исправленный edge-to-edge и отсутствие обрезания текста —
+  см. `docs/operations/device-test-results-2026-12-17.md`; парные сценарии (звонки/ducking/ИИ/DND/
+  ночной режим/Back/Child/TalkBack/OnnxRuntime в APK, 100 циклов/8h soak/battery) **NOT RUN** —
+  нужен второй телефон, пункты §F–§I ожидают владельца (Task 24).
 - Build Release: 0 warnings, 0 errors. Тесты (прогон после «Семейного продукта» и ревью-доработок):
   Domain 48, Architecture 119, Application 437, Infrastructure 232 — всего **836/836**;
   `dotnet format --verify-no-changes --no-restore` на временной копии без `global.json` —
@@ -230,8 +237,6 @@
   стор-ревью и юридическая проверка privacy/terms — на другой машине/владельцем.
   Store-этап (раздел 3 аудита: флейвор без auto-update, legal/URL/контакты, ассеты, Play-декларации,
   closed testing, 16 KB/bundletool) отложен по решению владельца.
-
-_Следующая версия._
 
 ## [0.6.0] - 2026-12-14
 
