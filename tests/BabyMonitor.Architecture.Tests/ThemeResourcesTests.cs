@@ -308,6 +308,55 @@ public sealed class ThemeResourcesTests
     }
 
     [Fact]
+    public void Карточка_DND_Parent_имеет_элементы_и_строки()
+    {
+        var monitoring = LoadLayout("activity_monitoring.xml");
+        var dndCard = FindById(monitoring, "@+id/monitoring_dnd_card");
+        Assert.NotNull(dndCard);
+        Assert.Equal("gone", (string?)dndCard!.Attribute(AndroidNamespace + "visibility"));
+
+        var dndStatus = FindById(monitoring, "@+id/monitoring_dnd_status");
+        Assert.NotNull(dndStatus);
+        Assert.Equal("polite", (string?)dndStatus!.Attribute(AndroidNamespace + "accessibilityLiveRegion"));
+        Assert.Equal("@string/monitoring_dnd_status_not_granted", (string?)dndStatus.Attribute(AndroidNamespace + "text"));
+
+        var dndButton = FindById(monitoring, "@+id/monitoring_dnd_settings");
+        Assert.NotNull(dndButton);
+        Assert.Equal("@string/monitoring_dnd_button", (string?)dndButton!.Attribute(AndroidNamespace + "text"));
+        Assert.Equal("@string/cd_monitoring_dnd_settings", (string?)dndButton.Attribute(AndroidNamespace + "contentDescription"));
+
+        var strings = LoadStrings();
+        foreach (var name in new[]
+        {
+            "monitoring_dnd_title",
+            "monitoring_dnd_body",
+            "monitoring_dnd_button",
+            "monitoring_dnd_status_granted",
+            "monitoring_dnd_status_not_granted",
+            "cd_monitoring_dnd_settings",
+        })
+        {
+            Assert.True(strings.TryGetValue(name, out var value) && !string.IsNullOrWhiteSpace(value), $"strings.xml: нет строки {name}.");
+        }
+
+        var activitySource = File.ReadAllText(ArchitectureTestSupport.GetPathFromRoot("src/BabyMonitor.App/MonitoringActivity.cs"));
+        Assert.Contains("AndroidNotificationPolicyAccess", activitySource, StringComparison.Ordinal);
+        Assert.Contains("RenderDndStatus", activitySource, StringComparison.Ordinal);
+        Assert.Contains("monitoring_dnd_card", activitySource, StringComparison.Ordinal);
+
+        var serviceSource = File.ReadAllText(ArchitectureTestSupport.GetPathFromRoot("src/BabyMonitor.Platform.Android/ForegroundServices/MonitoringForegroundService.cs"));
+        Assert.Contains("SetBypassDnd", serviceSource, StringComparison.Ordinal);
+        Assert.Contains("IsGranted", serviceSource, StringComparison.Ordinal);
+        Assert.Contains("SetFullScreenIntent", serviceSource, StringComparison.Ordinal);
+
+        var helperPath = "src/BabyMonitor.Platform.Android/Notifications/AndroidNotificationPolicyAccess.cs";
+        Assert.True(File.Exists(ArchitectureTestSupport.GetPathFromRoot(helperPath)), "Не найден AndroidNotificationPolicyAccess.");
+        var helperSource = File.ReadAllText(ArchitectureTestSupport.GetPathFromRoot(helperPath));
+        Assert.Contains("IsNotificationPolicyAccessGranted", helperSource, StringComparison.Ordinal);
+        Assert.Contains("ActionNotificationPolicyAccessSettings", helperSource, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Экран_обновления_показывает_числовой_процент()
     {
         var text = FindById(LoadLayout("activity_update.xml"), "@+id/update_progress_text");

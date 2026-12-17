@@ -68,6 +68,12 @@
     <string name="monitoring_battery_status_unknown">Состояние батареи неизвестно</string>
     <string name="monitoring_keep_screen_on">Не гасить экран</string>
     <string name="cd_monitoring_battery_settings">Открыть системные настройки батареи</string>
+    <string name="monitoring_dnd_title">Тревога в тихом режиме</string>
+    <string name="monitoring_dnd_body">Чтобы тревога «Связь потеряна!» звучала и при включённом режиме «Не беспокоить», разрешите приложению доступ к режиму «Не беспокоить».</string>
+    <string name="monitoring_dnd_button">Разрешить тревогу в тихом режиме</string>
+    <string name="monitoring_dnd_status_granted">Доступ к режиму «Не беспокоить» разрешён</string>
+    <string name="monitoring_dnd_status_not_granted">Доступ к режиму «Не беспокоить» не разрешён</string>
+    <string name="cd_monitoring_dnd_settings">Открыть системные настройки доступа к режиму «Не беспокоить»</string>
     <string name="cd_monitoring_open_settings">Открыть настройки приложения</string>
     <string name="monitoring_open_settings">Открыть настройки</string>
     <string name="monitoring_settings_unavailable">Не удалось открыть настройки. Откройте их вручную в настройках телефона.</string>

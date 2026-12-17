@@ -15,6 +15,7 @@ using BabyMonitor.Application.Monitoring;
 using BabyMonitor.Application.Results;
 using BabyMonitor.Domain.Devices;
 using BabyMonitor.Platform.Android.ForegroundServices;
+using BabyMonitor.Platform.Android.Notifications;
 using AndroidUri = Android.Net.Uri;
 
 namespace BabyMonitor.App;
@@ -50,6 +51,10 @@ public sealed class MonitoringActivity : PermissionActivity
     private Button? _acknowledgeAlarm;
     private AlertDialog? _stopDialog;
     private TextView? _batteryStatus;
+    private View? _dndCard;
+    private TextView? _dndStatus;
+    private Button? _dndSettings;
+    private AndroidNotificationPolicyAccess? _notificationPolicyAccess;
     private CheckBox? _keepScreenOn;
     private DeviceRole _role;
     private string? _lastStatusText;
@@ -102,6 +107,10 @@ public sealed class MonitoringActivity : PermissionActivity
         _stop = FindViewById<Button>(Resource.Id.monitoring_stop);
         _acknowledgeAlarm = FindViewById<Button>(Resource.Id.monitoring_acknowledge_alarm);
         _batteryStatus = FindViewById<TextView>(Resource.Id.monitoring_battery_status);
+        _dndCard = FindViewById<View>(Resource.Id.monitoring_dnd_card);
+        _dndStatus = FindViewById<TextView>(Resource.Id.monitoring_dnd_status);
+        _dndSettings = FindViewById<Button>(Resource.Id.monitoring_dnd_settings);
+        _notificationPolicyAccess = new AndroidNotificationPolicyAccess(this);
         _keepScreenOn = FindViewById<CheckBox>(Resource.Id.monitoring_keep_screen_on);
 
         var composition = MonitoringComposition.Create(this, _role);
@@ -119,6 +128,10 @@ public sealed class MonitoringActivity : PermissionActivity
         }
         FindViewById<Button>(Resource.Id.monitoring_diagnostics)!.Click += (_, _) => OpenDiagnostics();
         FindViewById<Button>(Resource.Id.monitoring_battery_settings)!.Click += (_, _) => OpenBatterySettings();
+        if (_dndSettings is not null)
+        {
+            _dndSettings.Click += (_, _) => OpenDndSettings();
+        }
         var keepScreenOn = _keepScreenOn;
         if (keepScreenOn is not null)
         {
@@ -133,6 +146,7 @@ public sealed class MonitoringActivity : PermissionActivity
 
         ApplyKeepScreenOn();
         RenderBatteryStatus();
+        RenderDndStatus();
         Render();
         _initialization = InitializeAsync();
     }
@@ -153,6 +167,7 @@ public sealed class MonitoringActivity : PermissionActivity
 
         ApplyKeepScreenOn();
         RenderBatteryStatus();
+        RenderDndStatus();
     }
 
     /// <inheritdoc />
@@ -246,6 +261,32 @@ public sealed class MonitoringActivity : PermissionActivity
             ? Resource.String.monitoring_battery_status_ignoring
             : Resource.String.monitoring_battery_status_restricted);
     }
+
+    /// <summary>
+    /// Карточка DND только для Parent: показывает, выдан ли доступ к политике уведомлений,
+    /// и перепроверяется в OnResume после возврата из системных настроек (F18/D6).
+    /// </summary>
+    private void RenderDndStatus()
+    {
+        if (_dndCard is null)
+        {
+            return;
+        }
+
+        var showDnd = _role is DeviceRole.Parent;
+        _dndCard.Visibility = showDnd ? ViewStates.Visible : ViewStates.Gone;
+        if (!showDnd || _dndStatus is null)
+        {
+            return;
+        }
+
+        var granted = _notificationPolicyAccess?.IsGranted() == true;
+        _dndStatus.Text = GetString(granted
+            ? Resource.String.monitoring_dnd_status_granted
+            : Resource.String.monitoring_dnd_status_not_granted);
+    }
+
+    private void OpenDndSettings() => _notificationPolicyAccess?.OpenSettings();
 
     private async Task InitializeAsync()
     {

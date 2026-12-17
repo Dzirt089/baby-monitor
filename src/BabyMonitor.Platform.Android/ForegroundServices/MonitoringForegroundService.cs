@@ -11,6 +11,7 @@ using BabyMonitor.Application.Media;
 using BabyMonitor.Application.Monitoring;
 using BabyMonitor.Application.Results;
 using BabyMonitor.Domain.Devices;
+using BabyMonitor.Platform.Android.Notifications;
 using OperationCanceledException = System.OperationCanceledException;
 
 namespace BabyMonitor.Platform.Android.ForegroundServices;
@@ -90,11 +91,14 @@ public sealed class MonitoringForegroundService : Service
     // Поколение запуска звука: Start/Stop под _sync инкрементируют его, чтобы старт,
     // начатый до Stop, не мог присвоить/запустить Ringtone или запланировать повтор после остановки.
     private long _alarmSoundGeneration;
+    // F18/D6: доступ к политике уведомлений (DND) для канала тревоги; сам сервис — Context.
+    private readonly AndroidNotificationPolicyAccess _notificationPolicyAccess;
 
     /// <summary>Создаёт сервис; Android создаёт его без зависимостей приложения.</summary>
     public MonitoringForegroundService()
     {
         _binder = new LocalBinder(this);
+        _notificationPolicyAccess = new AndroidNotificationPolicyAccess(this);
     }
 
     /// <summary>Уведомление об изменении снимка; подписывается host через binder.</summary>
@@ -788,6 +792,12 @@ public sealed class MonitoringForegroundService : Service
         channel.SetShowBadge(true);
         // Без звука канала: Ringtone/повтор играем сами, иначе звук наложится дважды.
         channel.SetSound(null, null);
+        // F18/D6: обход Do Not Disturb — только при выданном пользователем доступе к политике
+        // уведомлений. Иначе не вызываем SetBypassDnd: alarm остаётся high-importance (fallback).
+        if (_notificationPolicyAccess.IsGranted())
+        {
+            channel.SetBypassDnd(true);
+        }
 
         manager.CreateNotificationChannel(channel);
     }
@@ -1292,11 +1302,16 @@ public sealed class MonitoringForegroundService : Service
         var openAppIntent = PackageManager?.GetLaunchIntentForPackage(PackageName ?? string.Empty);
         if (openAppIntent is not null)
         {
-            builder.SetContentIntent(PendingIntent.GetActivity(
+            var openPendingIntent = PendingIntent.GetActivity(
                 this,
                 AlarmOpenRequestCode,
                 openAppIntent,
-                PendingIntentFlags.Immutable | PendingIntentFlags.UpdateCurrent));
+                PendingIntentFlags.Immutable | PendingIntentFlags.UpdateCurrent);
+            builder.SetContentIntent(openPendingIntent);
+            // F18/D6: критическая тревога открывает полноэкранный alarm поверх заблокированного
+            // экрана. USE_FULL_SCREEN_INTENT заявлен в манифесте; без выданного пользователем
+            // доступа (Android 14+) система деградирует до high-importance heads-up.
+            builder.SetFullScreenIntent(openPendingIntent, true);
         }
 
         var acknowledgeIntent = new Intent(this, typeof(MonitoringForegroundService))

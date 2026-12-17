@@ -25,6 +25,8 @@ public sealed class AndroidManifestTests
         "android.permission.CAMERA",
         "android.permission.REQUEST_INSTALL_PACKAGES",
         "android.permission.VIBRATE",
+        "android.permission.ACCESS_NOTIFICATION_POLICY",
+        "android.permission.USE_FULL_SCREEN_INTENT",
     ];
 
     private static readonly string[] ForbiddenPermissions =

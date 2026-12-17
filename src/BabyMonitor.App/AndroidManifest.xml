@@ -25,6 +25,13 @@
   <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
   <!-- 2026-12-16: вибрация high-importance канала тревоги Parent. -->
   <uses-permission android:name="android.permission.VIBRATE" />
+  <!-- 2026-12-16 (F18/D6): тревога Parent в тихом режиме (DND) и полноэкранный alarm.
+       ACCESS_NOTIFICATION_POLICY — доступ к политике уведомлений: только им канал тревоги
+       может получить SetBypassDnd(true); выдаётся пользователем в системных настройках.
+       USE_FULL_SCREEN_INTENT — full-screen intent для критического alarm (Android 14+ пользователь
+       может отозвать; без него система деградирует до high-importance уведомления). -->
+  <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+  <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
 
   <!-- Pairing UI работает и без камеры (paste-fallback); camera hardware не обязателен. -->
   <uses-feature android:name="android.hardware.camera.any" android:required="false" />
