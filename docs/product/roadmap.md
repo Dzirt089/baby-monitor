@@ -1,7 +1,7 @@
 ﻿# Roadmap: Радионяня (Baby Monitor)
 
 **Обновлено**: 2026-12-17
-**Текущая фаза**: v0.7.0; Phase 0–3 выполнены (v0.6.0, звонки и ducking); «Семейный продукт» (2026-12-16) реализован (docs/superpowers/specs/2026-12-16-family-product-design.md); «Семейный продукт — золотой стандарт» (2026-12-17, 43 находки аудита) — код и автотесты готовы, device-прогон новых функций — по чеклисту §F–§I, ОЖИДАЕТ ВЛАДЕЛЬЦА (не заявлен PASS); 007 device hardening — In Progress; 008 release readiness / Store-этап — owner-gated и отложен по решению владельца; 009 auto-update — In Progress
+**Текущая фаза**: v0.7.1; Phase 0–3 выполнены (v0.6.0, звонки и ducking); «Семейный продукт» (2026-12-16) реализован (docs/superpowers/specs/2026-12-16-family-product-design.md); «Семейный продукт — золотой стандарт» (2026-12-17, 43 находки аудита) — код и автотесты готовы, device-прогон новых функций — по чеклисту §F–§I, ОЖИДАЕТ ВЛАДЕЛЬЦА (не заявлен PASS); 007 device hardening — In Progress; 008 release readiness / Store-этап — owner-gated и отложен по решению владельца; 009 auto-update — In Progress
 **Ранее**: v0.3.1 подтверждена на двух реальных Huawei (слышимость подтверждена владельцем, 2026-11-08); v0.4.7 — 10 s Wi-Fi flap → auto-recovery 26 s (T053 retest PASS); видимость репозитория — по решению владельца
 
 Допустимые статусы milestone: Proposed, Ready, In Progress, Blocked, Done.

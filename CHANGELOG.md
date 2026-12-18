@@ -8,6 +8,16 @@
 
 _Следующая версия._
 
+## [0.7.1] - 2026-12-18
+
+### Fixed
+
+- **Release workflow (store AAB)**: шаг `Publish signed store AAB` выбирает только
+  `artifacts/store-aab/*-Signed.aab`: `dotnet publish -p:AndroidPackageFormat=aab` выпускает
+  ещё неподписанный `.aab` и APK, из-за чего прежний `ls artifacts/store-aab/*.aab` ломал
+  `test -s` и ронял релиз v0.7.0; `Upload store AAB` теперь загружает только подписанный AAB и
+  checksum. Проверка подписи использует `jarsigner -verify` без `-strict` (self-signed
+  Android-сертификат даёт exit 4 под `-strict`); debug-сертификат по-прежнему отклоняется.
 ## [0.7.0] - 2026-12-17
 
 ### Added

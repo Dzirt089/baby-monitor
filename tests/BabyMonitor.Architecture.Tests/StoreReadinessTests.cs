@@ -306,9 +306,9 @@ public sealed class StoreReadinessTests
                 "AndroidPackageFormat=aab",
                 "AndroidKeyStore=true",
                 "artifacts/store-aab",
+                "*-Signed.aab",
                 "jarsigner",
                 "app-release.aab.sha256",
-                "-strict",
                 "jar verified",
             })
             {
@@ -317,11 +317,26 @@ public sealed class StoreReadinessTests
                     violations.Add($"signed store AAB: нет «{marker}»");
                 }
             }
+
+            if (signedBlock.Contains("jarsigner -verify -strict", StringComparison.Ordinal))
+            {
+                violations.Add("signed store AAB: jarsigner -verify -strict отклоняет self-signed Android-сертификат");
+            }
         }
 
         if (!workflow.Contains("store-aab", StringComparison.Ordinal))
         {
             violations.Add("signed store AAB: нет artifact «store-aab»");
+        }
+
+        var uploadBlock = FindStepBlock(workflow, "Upload store AAB");
+        if (uploadBlock is null)
+        {
+            violations.Add("нет шага «Upload store AAB»");
+        }
+        else if (!uploadBlock.Contains("artifacts/store-aab/*-Signed.aab", StringComparison.Ordinal))
+        {
+            violations.Add("Upload store AAB: должен загружать только artifacts/store-aab/*-Signed.aab");
         }
 
         var releaseBlock = FindRange(workflow, "name: Create GitHub Release", "name: Remove temporary signing keystore");

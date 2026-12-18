@@ -499,15 +499,18 @@ jobs:
             -p:BabyMonitorVersionMinor="$VERSION_MINOR" \
             -p:BabyMonitorVersionPatch="$VERSION_PATCH" \
             -o artifacts/store-aab
-          AAB="$(ls artifacts/store-aab/*.aab)"
-          test -s "$AAB"
+          AAB="$(ls artifacts/store-aab/*-Signed.aab 2>/dev/null || true)"
+          if [ -z "$AAB" ] || [ ! -s "$AAB" ]; then
+            echo "::error::Signed store AAB not found at artifacts/store-aab/*-Signed.aab"
+            exit 1
+          fi
           set +e
-          VERIFY_OUTPUT="$(jarsigner -verify -strict "$AAB" 2>&1)"
+          VERIFY_OUTPUT="$(jarsigner -verify "$AAB" 2>&1)"
           VERIFY_STATUS=$?
           set -e
           echo "$VERIFY_OUTPUT"
           if [ "$VERIFY_STATUS" -ne 0 ]; then
-            echo "::error::Store AAB signature verification failed (jarsigner -verify -strict exit $VERIFY_STATUS)"
+            echo "::error::Store AAB signature verification failed (jarsigner exit $VERIFY_STATUS)"
             exit 1
           fi
           if ! printf '%s\n' "$VERIFY_OUTPUT" | grep -Eq '^jar verified\.$'; then
@@ -530,7 +533,7 @@ jobs:
             echo "::error::Store AAB is signed with the Android debug certificate; refusing to publish"
             exit 1
           fi
-          (cd artifacts/store-aab && sha256sum ./*.aab > app-release.aab.sha256 && cat app-release.aab.sha256)
+          (cd artifacts/store-aab && sha256sum ./*-Signed.aab > app-release.aab.sha256 && cat app-release.aab.sha256)
           # AAB — только artifact workflow; в GitHub Release он не прикладывается и update-manifest.json не меняет.
 
       - name: Upload store AAB
@@ -538,7 +541,7 @@ jobs:
         with:
           name: store-aab
           path: |
-            artifacts/store-aab/*.aab
+            artifacts/store-aab/*-Signed.aab
             artifacts/store-aab/app-release.aab.sha256
           retention-days: 14
           if-no-files-found: error
