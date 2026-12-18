@@ -15,7 +15,7 @@
           3 HIGH DoS-уязвимости, 10.0.17 — проверенная актуальная. Транзитивные зависимости
           (Concentus, BouncyCastle, DnsClient, Makaretu.Dns.Multicast, SIPSorcery.WebSocketSharp,
           SIPSorceryMedia.Abstractions) отражены в THIRD-PARTY-NOTICES. -->
-    <PackageVersion Include="SIPSorcery" Version="10.0.17" />
+    <PackageVersion Include="SIPSorcery" Version="10.0.22" />
 
     <!-- Оффлайн-нейродетектор плача (D14, прямое решение владельца): ONNX Runtime, MIT,
          нативные библиотеки для Android (runtimes/android/native/onnxruntime.aar) и win-x64
