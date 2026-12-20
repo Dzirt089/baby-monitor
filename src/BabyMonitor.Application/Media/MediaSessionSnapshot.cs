@@ -28,8 +28,12 @@ public sealed record MediaSessionSnapshot
     /// <param name="audioLevelPercent">
     /// Сглаженный индикатор уровня звука Parent в процентах (0..100); 0 — тишина.
     /// </param>
+    /// <param name="cryAiDiagnostics">
+    /// Диагностика ИИ плача Parent либо null, если данных ещё нет; для роли Child запрещена.
+    /// </param>
     /// <exception cref="ArgumentException">
-    /// Некорректная роль, ошибка не по состоянию, неверный формат fingerprint или тревога Parent у Child.
+    /// Некорректная роль, ошибка не по состоянию, неверный формат fingerprint, тревога Parent или
+    /// диагностика ИИ плача у Child.
     /// </exception>
     /// <exception cref="ArgumentOutOfRangeException">Уровень звука вне диапазона 0..100.</exception>
     /// <exception cref="ArgumentNullException">Для состояния Failed не передана ошибка.</exception>
@@ -42,7 +46,8 @@ public sealed record MediaSessionSnapshot
         string? sessionId = null,
         MediaSessionTelemetry? telemetry = null,
         bool parentAlarmActive = false,
-        int audioLevelPercent = 0)
+        int audioLevelPercent = 0,
+        CryAiDiagnostics? cryAiDiagnostics = null)
     {
         if (role is not (DeviceRole.Child or DeviceRole.Parent))
         {
@@ -89,6 +94,13 @@ public sealed record MediaSessionSnapshot
                 "Уровень звука должен быть в диапазоне 0..100.");
         }
 
+        if (cryAiDiagnostics is not null && role is not DeviceRole.Parent)
+        {
+            throw new ArgumentException(
+                "Диагностика ИИ плача допустима только для роли Parent.",
+                nameof(cryAiDiagnostics));
+        }
+
         Role = role;
         State = state;
         Error = error;
@@ -98,6 +110,7 @@ public sealed record MediaSessionSnapshot
         Telemetry = telemetry;
         ParentAlarmActive = parentAlarmActive;
         AudioLevelPercent = audioLevelPercent;
+        CryAiDiagnostics = cryAiDiagnostics;
     }
 
     /// <summary>Роль локального устройства.</summary>
@@ -133,6 +146,12 @@ public sealed record MediaSessionSnapshot
     /// валидирует лишь диапазон 0..100.
     /// </summary>
     public int AudioLevelPercent { get; }
+
+    /// <summary>
+    /// Диагностика ИИ плача Parent (состояние гейта, вероятность последнего инференса,
+    /// подтверждение политикой); null — данных ещё нет либо снимок не относится к Parent.
+    /// </summary>
+    public CryAiDiagnostics? CryAiDiagnostics { get; }
 
     /// <summary>Сеанс активен (запуск, работа или остановка).</summary>
     public bool IsRunning => State is MediaSessionState.Starting or MediaSessionState.Advertising

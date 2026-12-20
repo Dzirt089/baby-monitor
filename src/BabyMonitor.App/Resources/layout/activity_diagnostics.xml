@@ -49,6 +49,14 @@
                 android:textAppearance="@style/TextAppearance.BabyMonitor.Caption" />
 
             <TextView
+                android:id="@+id/diagnostics_cry_ai"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Caption"
+                android:visibility="gone" />
+
+            <TextView
                 android:id="@+id/diagnostics_last_error"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"

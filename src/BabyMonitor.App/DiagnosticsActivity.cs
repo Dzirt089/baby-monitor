@@ -42,6 +42,7 @@ public sealed class DiagnosticsActivity : PermissionActivity
     private TextView? _foregroundText;
     private TextView? _mediaText;
     private TextView? _telemetryText;
+    private TextView? _cryAiText;
     private TextView? _lastErrorText;
     private TextView? _appVersionText;
     private TextView? _errorText;
@@ -84,6 +85,7 @@ public sealed class DiagnosticsActivity : PermissionActivity
         _foregroundText = FindViewById<TextView>(Resource.Id.diagnostics_foreground);
         _mediaText = FindViewById<TextView>(Resource.Id.diagnostics_media);
         _telemetryText = FindViewById<TextView>(Resource.Id.diagnostics_telemetry);
+        _cryAiText = FindViewById<TextView>(Resource.Id.diagnostics_cry_ai);
         _lastErrorText = FindViewById<TextView>(Resource.Id.diagnostics_last_error);
         _appVersionText = FindViewById<TextView>(Resource.Id.diagnostics_app_version);
         _errorText = FindViewById<TextView>(Resource.Id.diagnostics_error);
@@ -290,6 +292,8 @@ public sealed class DiagnosticsActivity : PermissionActivity
                 telemetry.ReconnectAttempts,
                 FormatUptime(telemetry.Uptime));
 
+        RenderCryAi(foreground?.Media?.CryAiDiagnostics);
+
         _lastErrorText!.Text = string.Format(
             CultureInfo.CurrentCulture,
             GetString(Resource.String.diagnostics_last_error_format),
@@ -383,6 +387,45 @@ public sealed class DiagnosticsActivity : PermissionActivity
             uptime.Minutes,
             uptime.Seconds);
     }
+
+    /// <summary>
+    /// Строка ИИ плача показывается только для Parent-снимка с данными (после первого полученного
+    /// кадра); для Child и до появления данных скрыта, чтобы не вводить в заблуждение.
+    /// </summary>
+    private void RenderCryAi(CryAiDiagnostics? cryAi)
+    {
+        if (_cryAiText is null)
+        {
+            return;
+        }
+
+        if (cryAi is null)
+        {
+            _cryAiText.Visibility = ViewStates.Gone;
+            return;
+        }
+
+        _cryAiText.Visibility = ViewStates.Visible;
+        _cryAiText.Text = string.Format(
+            CultureInfo.CurrentCulture,
+            GetString(Resource.String.diagnostics_cry_ai_format),
+            GetString(MapCryAiState(cryAi.State)),
+            cryAi.LastProbability is { } probability
+                ? probability.ToString("F2", CultureInfo.InvariantCulture)
+                : GetString(Resource.String.diagnostics_cry_ai_probability_unknown),
+            GetString(cryAi.CryConfirmed
+                ? Resource.String.diagnostics_cry_ai_yes
+                : Resource.String.diagnostics_cry_ai_no));
+    }
+
+    private static int MapCryAiState(CryAiDiagnosticsState state) => state switch
+    {
+        CryAiDiagnosticsState.Off => Resource.String.diagnostics_cry_ai_off,
+        CryAiDiagnosticsState.WarmingUp => Resource.String.diagnostics_cry_ai_warming_up,
+        CryAiDiagnosticsState.Active => Resource.String.diagnostics_cry_ai_active,
+        CryAiDiagnosticsState.Unavailable => Resource.String.diagnostics_cry_ai_unavailable,
+        _ => Resource.String.diagnostics_cry_ai_unavailable
+    };
 
     private static int MapForegroundState(MonitoringForegroundState state) => state switch
     {

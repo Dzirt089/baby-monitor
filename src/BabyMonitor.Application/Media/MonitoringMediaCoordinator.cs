@@ -122,6 +122,7 @@ public sealed partial class MonitoringMediaCoordinator : IDisposable, IAsyncDisp
     private bool _mediaAlarmActive;
     private long _attemptGeneration;
     private int _audioLevelPercent;
+    private CryAiDiagnostics? _cryAiDiagnostics;
     private long _lastAudioLevelPublishAtUnixMilliseconds = -1;
     private bool _connectedThisRun;
     private int _cryClassifierDisposed;
@@ -344,6 +345,7 @@ public sealed partial class MonitoringMediaCoordinator : IDisposable, IAsyncDisp
                 _mediaAlarmActive = false;
                 _telemetry.Reset(_timeProvider.GetUtcNow());
                 _audioLevelPercent = 0;
+                _cryAiDiagnostics = null;
                 _lastAudioLevelPublishAtUnixMilliseconds = -1;
                 _session = MonitoringSession.Create(Guid.NewGuid().ToString("N"), _role, _timeProvider);
                 startTcs = new TaskCompletionSource<Result<MediaSessionSnapshot>>(

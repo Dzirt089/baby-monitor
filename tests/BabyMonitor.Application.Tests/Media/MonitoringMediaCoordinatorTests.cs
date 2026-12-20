@@ -1476,6 +1476,41 @@ public sealed class MonitoringMediaCoordinatorTests
     }
 
     [Fact]
+    public async Task Parent_при_переходе_в_Reconnecting_сбрасывает_AudioLevelPercent_в_ноль()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        await using var coordinator = harness.Create(DeviceRole.Parent);
+        _ = await StartFlowingParentAsync(harness, coordinator, transport);
+
+        harness.Codec.DecodedPayloadFill = [0x7F];
+        for (var index = 0; index < 10; index++)
+        {
+            transport.RaiseHeartbeat();
+            transport.PushEncodedFrame(new byte[] { 1 });
+            harness.Time.Advance(TimeSpan.FromMilliseconds(250));
+            await Task.Delay(5);
+        }
+
+        await WaitUntilAsync(
+            () => coordinator.Snapshot is { } snapshot && snapshot.AudioLevelPercent > 0,
+            "AudioLevelPercent поднялся перед потерей связи");
+        var loudLevel = coordinator.Snapshot!.AudioLevelPercent;
+        Assert.True(loudLevel > 0, $"Перед потерей связи ожидался ненулевой уровень, факт: {loudLevel}.");
+
+        transport.Fail(new Error(RealtimeTransportErrorCodes.MediaFlowLost, "Media-поток потерян."));
+        var reconnecting = await WaitForStateAsync(coordinator, MediaSessionState.Reconnecting);
+
+        Assert.Equal(0, reconnecting.AudioLevelPercent);
+        Assert.Equal(0, coordinator.Snapshot!.AudioLevelPercent);
+
+        var stop = await coordinator.StopAsync(CancellationToken.None);
+        Assert.Equal(MediaSessionState.Stopped, stop.Value.State);
+    }
+
+    [Fact]
     public async Task Parent_запоздалый_кадр_после_Stop_не_перезаписывает_сброшенный_AudioLevelPercent()
     {
         var harness = new Harness();
@@ -2746,6 +2781,143 @@ public sealed class MonitoringMediaCoordinatorTests
             "DSP fallback включает attention во время прогрева ИИ");
         await AdvanceTimeAsync(harness.Time, TimeSpan.FromMilliseconds(400));
         Assert.Equal(0, classifier.CallCount);
+    }
+
+    [Fact]
+    public async Task Parent_диагностика_ИИ_плача_публикует_состояние_гейта_и_вероятность()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        var classifier = new FakeCryClassifier();
+        classifier.SetProbability(0.92f);
+        var crySettings = new FakeCryDetectionSettings();
+        await using var coordinator = harness.Create(
+            DeviceRole.Parent,
+            cryClassifier: classifier,
+            crySettings: crySettings);
+        await StartFlowingParentAsync(harness, coordinator, transport);
+
+        // Первый кадр обработан → окно ИИ ещё не набрано: состояние WarmingUp, вероятности нет.
+        await WaitUntilAsync(
+            () => coordinator.Snapshot!.CryAiDiagnostics is not null,
+            "диагностика ИИ плача опубликована");
+        Assert.Equal(CryAiDiagnosticsState.WarmingUp, coordinator.Snapshot!.CryAiDiagnostics!.State);
+        Assert.Null(coordinator.Snapshot.CryAiDiagnostics.LastProbability);
+
+        // Набираем окно: 49 кадров дают 47 040 сэмплов при 46 800 нужных, плюс таймер анализа.
+        for (var index = 0; index < 50; index++)
+        {
+            transport.PushEncodedFrame(new byte[] { 1 });
+        }
+
+        await AdvanceTimeAsync(harness.Time, TimeSpan.FromMilliseconds(600));
+        await WaitUntilAsync(() => classifier.CallCount >= 1, "ИИ выполнил первый инференс");
+        await AdvanceTimeAsync(harness.Time, TimeSpan.FromMilliseconds(200));
+        transport.PushEncodedFrame(new byte[] { 1 });
+        await WaitUntilAsync(
+            () => coordinator.Snapshot!.CryAiDiagnostics is { State: CryAiDiagnosticsState.Active } current
+                && current.LastProbability is not null,
+            "диагностика ИИ плача: активен с вероятностью");
+        var active = coordinator.Snapshot!.CryAiDiagnostics!;
+        Assert.Equal(CryAiDiagnosticsState.Active, active.State);
+        Assert.InRange(active.LastProbability!.Value, 0.9f, 1f);
+
+        // Два подтверждения подряд (policy confirmations=2) → плач подтверждён.
+        await AdvanceTimeAsync(harness.Time, TimeSpan.FromMilliseconds(600));
+        transport.PushEncodedFrame(new byte[] { 1 });
+        await WaitUntilAsync(
+            () => coordinator.Snapshot!.CryAiDiagnostics is { CryConfirmed: true },
+            "диагностика ИИ плача: плач подтверждён");
+    }
+
+    [Fact]
+    public async Task Parent_диагностика_ИИ_плача_показывает_неподтверждение_и_DSP_fallback()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        var classifier = new FakeCryClassifier();
+        classifier.SetProbability(0.05f);
+        var crySettings = new FakeCryDetectionSettings();
+        await using var coordinator = harness.Create(
+            DeviceRole.Parent,
+            cryClassifier: classifier,
+            crySettings: crySettings);
+        await StartFlowingParentAsync(harness, coordinator, transport);
+
+        for (var index = 0; index < 50; index++)
+        {
+            transport.PushEncodedFrame(new byte[] { 1 });
+        }
+
+        await AdvanceTimeAsync(harness.Time, TimeSpan.FromMilliseconds(600));
+        await WaitUntilAsync(() => classifier.CallCount >= 1, "ИИ выполнил первый инференс");
+        await AdvanceTimeAsync(harness.Time, TimeSpan.FromMilliseconds(200));
+        transport.PushEncodedFrame(new byte[] { 1 });
+        await WaitUntilAsync(
+            () => coordinator.Snapshot!.CryAiDiagnostics is { State: CryAiDiagnosticsState.Active } d
+                && d.LastProbability is not null,
+            "ИИ плача активен с вероятностью");
+        var active = coordinator.Snapshot!.CryAiDiagnostics!;
+        Assert.InRange(active.LastProbability!.Value, 0f, 0.1f);
+        Assert.False(active.CryConfirmed);
+
+        // Сломанный классификатор → состояние Unavailable (DSP-fallback), без подтверждения.
+        var failing = new Harness();
+        var failingTransport = new FakeRealtimeTransportSession();
+        failing.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(failingTransport));
+        var failingClassifier = new FakeCryClassifier { AlwaysFail = true };
+        await using var failingCoordinator = failing.Create(
+            DeviceRole.Parent,
+            cryClassifier: failingClassifier,
+            crySettings: new FakeCryDetectionSettings());
+        await StartFlowingParentAsync(failing, failingCoordinator, failingTransport);
+        for (var index = 0; index < 50; index++)
+        {
+            failingTransport.PushEncodedFrame(new byte[] { 1 });
+        }
+
+        await AdvanceTimeAsync(failing.Time, TimeSpan.FromMilliseconds(600));
+        await WaitUntilAsync(() => failingClassifier.CallCount >= 1, "ИИ попытался выполнить инференс");
+        await AdvanceTimeAsync(failing.Time, TimeSpan.FromMilliseconds(200));
+        failingTransport.PushEncodedFrame(new byte[] { 1 });
+        await WaitUntilAsync(
+            () => failingCoordinator.Snapshot!.CryAiDiagnostics is { State: CryAiDiagnosticsState.Unavailable },
+            "диагностика ИИ плача показывает DSP-fallback");
+        var unavailable = failingCoordinator.Snapshot!.CryAiDiagnostics!;
+        Assert.False(unavailable.CryConfirmed);
+        Assert.Null(unavailable.LastProbability);
+
+        // Выключенный тумблер ИИ → Off (attention решает только DSP-порог).
+        var offHarness = new Harness();
+        var offTransport = new FakeRealtimeTransportSession();
+        offHarness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(offTransport));
+        var offSettings = new FakeCryDetectionSettings { CryAiEnabled = false };
+        await using var offCoordinator = offHarness.Create(
+            DeviceRole.Parent,
+            cryClassifier: new FakeCryClassifier(),
+            crySettings: offSettings);
+        await StartFlowingParentAsync(offHarness, offCoordinator, offTransport);
+        await WaitUntilAsync(
+            () => offCoordinator.Snapshot!.CryAiDiagnostics is { State: CryAiDiagnosticsState.Off },
+            "диагностика ИИ плача показывает выключенный тумблер");
+        Assert.False(offCoordinator.Snapshot!.CryAiDiagnostics!.CryConfirmed);
+    }
+
+    [Fact]
+    public async Task Parent_диагностика_ИИ_плача_не_публикуется_для_Child()
+    {
+        var harness = new Harness();
+        harness.Listener.TransportFactory = () => new FakeRealtimeTransportSession();
+        await using var coordinator = harness.Create(DeviceRole.Child);
+        await StartFlowingChildAsync(harness, coordinator);
+
+        Assert.Null(coordinator.Snapshot!.CryAiDiagnostics);
     }
 
     [Fact]

@@ -301,4 +301,65 @@ public sealed class DiagnosticsReportBuilderTests
                 trustedDeviceCount: 0,
                 appVersion: "  "));
     }
+
+    private static ForegroundSessionSnapshot ParentWithCryAi(CryAiDiagnostics cryAi)
+    {
+        var media = new MediaSessionSnapshot(
+            DeviceRole.Parent,
+            MediaSessionState.MediaFlowing,
+            peerFingerprintShort: "abcdef12",
+            health: new SessionHealth(SessionChannelState.Connected, AudioFlowState.Flowing, false, true),
+            sessionId: "sess-1",
+            cryAiDiagnostics: cryAi);
+        return new ForegroundSessionSnapshot(DeviceRole.Parent, MonitoringForegroundState.Running, media: media);
+    }
+
+    [Fact]
+    public void Build_Добавляет_Диагностику_ИИ_Плача_Для_Parent()
+    {
+        var report = DiagnosticsReportBuilder.Build(
+            DeviceRole.Parent,
+            ParentWithCryAi(new CryAiDiagnostics(CryAiDiagnosticsState.Active, 0.87f, cryConfirmed: true)),
+            trustedDeviceCount: 1,
+            appVersion: "0.7.1");
+
+        Assert.Contains("ИИ плача: активен", report);
+        Assert.Contains("Вероятность плача: 0.87", report);
+        Assert.Contains("Плач подтверждён: да", report);
+    }
+
+    [Theory]
+    [InlineData(CryAiDiagnosticsState.Off, "выключен")]
+    [InlineData(CryAiDiagnosticsState.WarmingUp, "окно не набрано")]
+    [InlineData(CryAiDiagnosticsState.Unavailable, "недоступен (DSP-fallback)")]
+    public void Build_Описывает_Неактивные_Состояния_ИИ_Плача(CryAiDiagnosticsState state, string expected)
+    {
+        var report = DiagnosticsReportBuilder.Build(
+            DeviceRole.Parent,
+            ParentWithCryAi(new CryAiDiagnostics(state, null, cryConfirmed: false)),
+            trustedDeviceCount: 0,
+            appVersion: "0.7.1");
+
+        Assert.Contains("ИИ плача: " + expected, report);
+        Assert.Contains("Вероятность плача: н/д", report);
+        Assert.Contains("Плач подтверждён: нет", report);
+    }
+
+    [Fact]
+    public void Build_Без_Данных_ИИ_Плача_Не_Добавляет_Строки_И_Плача()
+    {
+        var childReport = DiagnosticsReportBuilder.Build(
+            DeviceRole.Child,
+            RunningForeground(DeviceRole.Child, HealthyMedia(DeviceRole.Child)),
+            trustedDeviceCount: 0,
+            appVersion: "0.7.1");
+        var parentWithoutCry = DiagnosticsReportBuilder.Build(
+            DeviceRole.Parent,
+            RunningForeground(DeviceRole.Parent, HealthyMedia(DeviceRole.Parent)),
+            trustedDeviceCount: 0,
+            appVersion: "0.7.1");
+
+        Assert.DoesNotContain("ИИ плача", childReport);
+        Assert.DoesNotContain("ИИ плача", parentWithoutCry);
+    }
 }

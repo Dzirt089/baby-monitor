@@ -608,6 +608,7 @@ public sealed partial class MonitoringMediaCoordinator
                             if (_role is DeviceRole.Parent)
                             {
                                 UpdateAudioLevelPercent(levelDetector.LevelPercent, mediaCts.Token);
+                                UpdateCryAiDiagnostics(cryDetector, mediaCts.Token);
                             }
 
                             if (attention != attentionActive)

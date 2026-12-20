@@ -164,6 +164,14 @@
     <string name="diagnostics_media_format">Звук: {0}</string>
     <string name="diagnostics_telemetry_format">Метрики: отправлено {0} · получено {1} · переподключений {2} · время работы {3}</string>
     <string name="diagnostics_telemetry_none">Метрики: н/д</string>
+    <string name="diagnostics_cry_ai_format">ИИ плача: {0} · вероятность: {1} · подтверждён: {2}</string>
+    <string name="diagnostics_cry_ai_off">выключен</string>
+    <string name="diagnostics_cry_ai_warming_up">окно не набрано</string>
+    <string name="diagnostics_cry_ai_active">активен</string>
+    <string name="diagnostics_cry_ai_unavailable">недоступен (DSP-fallback)</string>
+    <string name="diagnostics_cry_ai_probability_unknown">н/д</string>
+    <string name="diagnostics_cry_ai_yes">да</string>
+    <string name="diagnostics_cry_ai_no">нет</string>
     <string name="diagnostics_app_version_format">Версия приложения: {0}</string>
     <string name="diagnostics_trusted_title">Доверенные устройства</string>
     <string name="diagnostics_trusted_empty">Нет доверенных устройств</string>

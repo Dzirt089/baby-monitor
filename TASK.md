@@ -48,6 +48,27 @@
   DND/full-screen D6, возврат в сессию, Pairing Back-guard/шаги, ночной режим/Child-индикатор/
   проверка звука, ActionBar insets/доступность, строки сервиса в `strings.xml`, декомпозиция
   координатора, guard-тесты и CI-порог покрытия 60 %.
+- 2026-12-20 — device-прогон v0.7.1 на двух устройствах (Huawei BTK-W09 Parent + Huawei CTR-LX1
+  Child, Android 12/API 31): сопряжение по QR (paste-путь, code 871510), мониторинг и звук
+  (level/пакеты/диагностика), Stop/повторный старт, обрыв Wi-Fi → D1 reconnect + тревога/«Понял»,
+  экран выключен 30 с, права (Parent без RECORD_AUDIO), ночной режим/чекбоксы; найден и исправлен
+  дефект — устаревший `AudioLevelPercent` в `Reconnecting` (сброс в 0, +1 тест, 1020/1020).
+  Первый старт Parent после долгой паузы один раз упал `PeerUnavailable` (stale mDNS candidate,
+  T007a bounded 250 мс), повторный старт успешен — наблюдение без изменения контракта.
+- 2026-12-20 — device-проверка ducking (v0.7.1, Parent BTK-W09 с Bookmate, Child CTR-LX1): на
+  громком звуке рядом с Child (владелец) при выключенных «Распознавать плач (ИИ)» и «Подстраиваться
+  под фоновый шум» радионяня запросила AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK (granted), система
+  приглушила Bookmate (`duckPlayers winner=10311 loser=10170`, `ducking player piid:6671`), после
+  стихания фокус отпущен и Bookmate восстановлен (`unduckUid 10170`, `unducking piid:6671`); тихий
+  тон (amp 0.02) attention не вызвал; с включённым по умолчанию ИИ плача attention гейтится
+  `IsCryConfirmed` — тон 1000 Гц (пик ~69%) attention не включает; настройки возвращены как были.
+  С холодным телом не проверялись: звонки, Bluetooth/наушники, ИИ на реальном плаче.
+- 2026-12-20 — наблюдаемость ИИ плача (2026-12-20-cry-ai-diagnostics, одобрено): в снимок
+  `MediaSessionSnapshot` (Parent) и «Диагностику» добавлены «ИИ плача: активен|окно не набрано|
+  недоступен (DSP-fallback)|выключен», «Вероятность плача: 0.xx», «Плач подтверждён: да/нет»
+  (модель `CryAiDiagnostics`, публикация в координаторе, экран/отчёт); +24 теста, всего 1044/1044,
+  build Release 0/0, format/чистый vuln/diff. APK `bm-apk3` (SHA-256 `be586a23…`) установлен на
+  Parent; device-проверка «Диагностики» приостановлена: планшет Parent на экране блокировки PIN.
 - 2026-12-17 — Task 23 (F43): README (честный статус без device-PASS), CHANGELOG `[Unreleased]`,
   DECISIONS (сводка D1–D14), roadmap/vision, device-checklist §I, внешний `family-product-audit-2026-12-16.md`
   (статусы F01–F43: 37 исправлено кодом/тестом/документацией, 6 device-only ожидают владельца),
@@ -63,6 +84,7 @@ F09/F42/D13/D14 — Task 24).
 
 `Одобрение плана: 2026-12-16, владелец: «давай разделим, сейчас реализуем и фиксируем везде реализацию "Семейный продукт", а затем уже стор» — спека и план 2026-12-16-family-product одобрены.`
 `Одобрение плана: 2026-12-16, владелец: «приступай к реализации» — спека docs/superpowers/specs/2026-12-16-family-product-gold-audit.md и план docs/superpowers/plans/2026-12-16-family-product-gold.md одобрены (включая оффлайн-нейродетектор плача на телефоне, D14).`
+`Одобрение плана: 2026-12-20, владелец: «Да» — спека docs/superpowers/specs/2026-12-20-cry-ai-diagnostics.md и план docs/superpowers/plans/2026-12-20-cry-ai-diagnostics.md одобрены.`
 
 ## Спека
 

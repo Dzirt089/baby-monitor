@@ -55,10 +55,40 @@ public static class DiagnosticsReportBuilder
         lines.AppendLine("Доверенных устройств: " + trustedDeviceCount.ToString(CultureInfo.InvariantCulture));
         lines.AppendLine("Ошибка: " + FormatError(foreground?.Error ?? media?.Error));
         lines.AppendLine("Health: " + FormatHealth(media?.Health));
+        AppendCryAi(lines, media?.CryAiDiagnostics);
         lines.Append("Телеметрия: " + FormatTelemetry(media?.Telemetry));
 
         return lines.ToString();
     }
+
+    /// <summary>
+    /// Строки диагностики ИИ плача добавляются только для Parent-снимка, где они заполнены:
+    /// для Child и до первого полученного кадра отчёт остаётся прежним.
+    /// </summary>
+    private static void AppendCryAi(StringBuilder lines, CryAiDiagnostics? cryAi)
+    {
+        if (cryAi is null)
+        {
+            return;
+        }
+
+        lines.AppendLine("ИИ плача: " + FormatCryAiState(cryAi.State));
+        lines.AppendLine("Вероятность плача: " + FormatCryAiProbability(cryAi.LastProbability));
+        lines.AppendLine("Плач подтверждён: " + FormatActive(cryAi.CryConfirmed));
+    }
+
+    private static string FormatCryAiState(CryAiDiagnosticsState state) => state switch
+    {
+        CryAiDiagnosticsState.Off => "выключен",
+        CryAiDiagnosticsState.WarmingUp => "окно не набрано",
+        CryAiDiagnosticsState.Active => "активен",
+        CryAiDiagnosticsState.Unavailable => "недоступен (DSP-fallback)",
+        _ => Missing,
+    };
+
+    private static string FormatCryAiProbability(float? probability) => probability is { } value
+        ? value.ToString("F2", CultureInfo.InvariantCulture)
+        : Missing;
 
     /// <summary>
     /// Ошибка живёт либо в foreground-сессии, либо в media-сеансе; показываем первую найденную

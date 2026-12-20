@@ -243,6 +243,11 @@ public sealed partial class MonitoringMediaCoordinator
             {
                 session.BeginReconnecting();
             }
+
+            // В переподключении воспроизводимого звука нет: устаревший уровень не должен
+            // оставаться в снимке, иначе UI показывает ненулевой «Уровень звука» при обрыве связи.
+            _audioLevelPercent = 0;
+            _cryAiDiagnostics = null;
         });
     }
 
@@ -374,7 +379,8 @@ public sealed partial class MonitoringMediaCoordinator
             _session?.Id,
             _session is null ? null : BuildTelemetryLocked(),
             IsParentAlarmActiveLocked(state, error),
-            _audioLevelPercent);
+            _audioLevelPercent,
+            _cryAiDiagnostics);
     }
 
     /// <summary>
@@ -417,6 +423,81 @@ public sealed partial class MonitoringMediaCoordinator
         {
             handler?.Invoke(this, snapshot);
         }
+    }
+
+    /// <summary>
+    /// Записывает диагностику ИИ плача Parent под тем же lock, что и терминальный снимок:
+    /// поздний опрос не должен оживить данные после остановки, переподключения или освобождения.
+    /// Снимок пересоздаётся только при фактической смене состояния/вероятности, чтобы не плодить
+    /// события на каждый 20-мс кадр; при <paramref name="cryDetector"/> = null публикуется
+    /// состояние по настройкам (Off/Unavailable).
+    /// </summary>
+    private void UpdateCryAiDiagnostics(CryDetector? cryDetector, CancellationToken token)
+    {
+        if (_role is not DeviceRole.Parent)
+        {
+            return;
+        }
+
+        var state = DetermineCryAiState(cryDetector);
+        float? probability = state is CryAiDiagnosticsState.Active
+            ? cryDetector!.LastProbability
+            : null;
+        var confirmed = state is CryAiDiagnosticsState.Active && cryDetector!.IsCryConfirmed;
+
+        MediaSessionSnapshot? snapshot = null;
+        EventHandler<MediaSessionSnapshot>? handler = null;
+        lock (_sync)
+        {
+            if (_disposed
+                || _stopRequested
+                || token.IsCancellationRequested
+                || _snapshot is null
+                || _snapshot.IsTerminal)
+            {
+                return;
+            }
+
+            if (_cryAiDiagnostics is { } current
+                && current.State == state
+                && current.CryConfirmed == confirmed
+                && Nullable.Equals(current.LastProbability, probability))
+            {
+                return;
+            }
+
+            _cryAiDiagnostics = new CryAiDiagnostics(state, probability, confirmed);
+            snapshot = CreateSnapshotLocked(_snapshot.State, _snapshot.Error);
+            _snapshot = snapshot;
+            handler = SnapshotChanged;
+        }
+
+        if (snapshot is not null)
+        {
+            handler?.Invoke(this, snapshot);
+        }
+    }
+
+    /// <summary>
+    /// Состояние гейта ИИ плача по настройке и текущему детектору: выключенный тумблер даёт
+    /// Off (DSP без гейта), отсутствующий/упавший классификатор — Unavailable (DSP-fallback),
+    /// неполное окно до первого успешного инференса — WarmingUp, иначе Active.
+    /// </summary>
+    private CryAiDiagnosticsState DetermineCryAiState(CryDetector? cryDetector)
+    {
+        if (!(_crySettings?.CryAiEnabled ?? true))
+        {
+            return CryAiDiagnosticsState.Off;
+        }
+
+        if (cryDetector is null || !cryDetector.IsAvailable)
+        {
+            return CryAiDiagnosticsState.Unavailable;
+        }
+
+        return cryDetector.IsReady
+            ? CryAiDiagnosticsState.Active
+            : CryAiDiagnosticsState.WarmingUp;
     }
 
     private static void PruneCompleted(List<Task> pendingTasks)
