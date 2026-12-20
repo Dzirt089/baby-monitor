@@ -213,7 +213,10 @@ public sealed class UpdateActivity : PermissionActivity
             _progressText.Visibility = downloading ? ViewStates.Visible : ViewStates.Gone;
             if (downloading)
             {
-                _progressText.Text = GetString(Resource.String.update_progress_percent_format, downloadPercent);
+                _progressText.Text = string.Format(
+                    CultureInfo.CurrentCulture,
+                    GetString(Resource.String.update_progress_percent_format),
+                    downloadPercent);
                 AnnounceProgressMilestone(downloadPercent);
             }
             else
@@ -269,7 +272,10 @@ public sealed class UpdateActivity : PermissionActivity
         _lastAnnouncedMilestone = milestone;
 #pragma warning disable CA1422 // AnnounceForAccessibility устарел на API 36, но для API 24–36 (мин. няня) — единственный способ озвучить прогресс TalkBack.
         _progressText.AnnounceForAccessibility(
-            GetString(Resource.String.update_progress_percent_format, downloadPercent));
+            string.Format(
+                CultureInfo.CurrentCulture,
+                GetString(Resource.String.update_progress_percent_format),
+                downloadPercent));
 #pragma warning restore CA1422
     }
 

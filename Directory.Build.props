@@ -12,10 +12,10 @@
     <EnableNETAnalyzers>true</EnableNETAnalyzers>
     <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
 
-    <!-- Единый источник версии (сейчас 0.7.2). Релизный workflow передаёт значения из SemVer-тега. -->
+    <!-- Единый источник версии (сейчас 0.7.3). Релизный workflow передаёт значения из SemVer-тега. -->
     <BabyMonitorVersionMajor>0</BabyMonitorVersionMajor>
     <BabyMonitorVersionMinor>7</BabyMonitorVersionMinor>
-    <BabyMonitorVersionPatch>2</BabyMonitorVersionPatch>
+    <BabyMonitorVersionPatch>3</BabyMonitorVersionPatch>
     <VersionPrefix>$(BabyMonitorVersionMajor).$(BabyMonitorVersionMinor).$(BabyMonitorVersionPatch)</VersionPrefix>
     <BabyMonitorVersionCode>$([MSBuild]::Add($([MSBuild]::Add($([MSBuild]::Multiply($(BabyMonitorVersionMajor), 10000)), $([MSBuild]::Multiply($(BabyMonitorVersionMinor), 100)))), $(BabyMonitorVersionPatch)))</BabyMonitorVersionCode>
 

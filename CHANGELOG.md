@@ -8,6 +8,17 @@
 
 _Следующая версия._
 
+## [0.7.3] - 2026-12-20
+
+### Fixed
+
+- **Падение приложения при «Скачать и установить» на экране «Обновления»**: `UpdateActivity`
+  вызывал `GetString(update_progress_percent_format, downloadPercent)` — Android-перегрузку с
+  Java-`String.format`, которая падала с `UnknownFormatConversionException: Conversion = 'End of
+  String'` на .NET-строке «Загрузка обновления: {0}%» при первом кадре прогресса (а также в
+  озвучке TalkBack). Теперь форматирование через `string.Format(..., GetString(id),
+  downloadPercent)`; добавлен architecture-guard-тест `AndroidFormatStringUsageTests`.
+
 ## [0.7.2] - 2026-12-20
 
 ### Added

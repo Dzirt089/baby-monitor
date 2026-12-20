@@ -69,6 +69,13 @@
   (модель `CryAiDiagnostics`, публикация в координаторе, экран/отчёт); +24 теста, всего 1044/1044,
   build Release 0/0, format/чистый vuln/diff. APK `bm-apk3` (SHA-256 `be586a23…`) установлен на
   Parent; device-проверка «Диагностики» приостановлена: планшет Parent на экране блокировки PIN.
+- 2026-12-20 — выпущен v0.7.2 (main `f748908`, tag `v0.7.2`, CI+Release success, GitHub Release с
+  APK/checksum/manifest); на Parent установлен релизный APK 0.7.2 (подпись совпала, установка
+  поверх прошла). Найден и исправлен дефект «Скачать и установить» на экране «Обновления»:
+  `UpdateActivity` вызывал `GetString(update_progress_percent_format, downloadPercent)` с
+  Java-форматом → `UnknownFormatConversionException` (падение при первом кадре загрузки);
+  заменено на `string.Format(..., GetString(id), downloadPercent)`, +guard-тест
+  `AndroidFormatStringUsageTests`, версия поднята до 0.7.3.
 - 2026-12-17 — Task 23 (F43): README (честный статус без device-PASS), CHANGELOG `[Unreleased]`,
   DECISIONS (сводка D1–D14), roadmap/vision, device-checklist §I, внешний `family-product-audit-2026-12-16.md`
   (статусы F01–F43: 37 исправлено кодом/тестом/документацией, 6 device-only ожидают владельца),
