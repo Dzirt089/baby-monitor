@@ -75,7 +75,12 @@
   `UpdateActivity` вызывал `GetString(update_progress_percent_format, downloadPercent)` с
   Java-форматом → `UnknownFormatConversionException` (падение при первом кадре загрузки);
   заменено на `string.Format(..., GetString(id), downloadPercent)`, +guard-тест
-  `AndroidFormatStringUsageTests`, версия поднята до 0.7.3.
+  `AndroidFormatStringUsageTests`, версия поднята до 0.7.3. Выпущен v0.7.3 (main `7dcdd5b`, tag
+  `v0.7.3`, Release run 50660866702 success, APK SHA-256 `c2315033…bf4ca`). Установлен на два
+  телефона: Child CTR-LX1 (`WKUYD22914002755`, было 0.7.1) и Honor YAL-L21 Android 10
+  (`BQL0220312001474`, было 0.5.0, versionCode 500, сертификат совпал `7704f4de…`) — оба 0.7.3
+  (703), запускаются без падений; на Honor экран «Обновления» → «Проверить обновления» → «У вас
+  последняя версия». Планшет Parent (BTK-W09) в adb не подключён — на нём остаётся 0.7.2.
 - 2026-12-17 — Task 23 (F43): README (честный статус без device-PASS), CHANGELOG `[Unreleased]`,
   DECISIONS (сводка D1–D14), roadmap/vision, device-checklist §I, внешний `family-product-audit-2026-12-16.md`
   (статусы F01–F43: 37 исправлено кодом/тестом/документацией, 6 device-only ожидают владельца),
