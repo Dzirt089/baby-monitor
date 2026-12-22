@@ -17,9 +17,10 @@ public sealed class ApkUpdateDownloader : IUpdatePackageDownloader
 
     private const string TempFilePrefix = "babymonitor-update-";
     private const string TempFileSuffix = ".apk.tmp";
+    private const string ApkFileSuffix = ".apk";
     private const int BufferBytes = 81920;
 
-    private static readonly TimeSpan StaleTempFileAge = TimeSpan.FromHours(24);
+    private static readonly TimeSpan StaleCacheFileAge = TimeSpan.FromHours(24);
     private static readonly Uri ReleaseDownloadBaseUri = new(ReleaseDownloadBaseUrl, UriKind.Absolute);
 
     private readonly HttpClient _httpClient;
@@ -29,7 +30,7 @@ public sealed class ApkUpdateDownloader : IUpdatePackageDownloader
     /// <summary>Создаёт загрузчик APK в кэш.</summary>
     /// <param name="httpClient">Инжектированный HttpClient (владелец — composition root; адаптер не освобождает).</param>
     /// <param name="cacheDirectory">Каталог внутреннего кэша для APK (создаётся при необходимости).</param>
-    /// <param name="timeProvider">Источник времени для очистки устаревших temp-файлов; по умолчанию system.</param>
+    /// <param name="timeProvider">Источник времени для очистки устаревших файлов кэша; по умолчанию system.</param>
     /// <exception cref="ArgumentNullException"><paramref name="httpClient"/> равен <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException">Каталог кэша пуст или некорректен.</exception>
     /// <exception cref="InvalidOperationException">Базовый URL ассетов не является HTTPS.</exception>
@@ -57,10 +58,7 @@ public sealed class ApkUpdateDownloader : IUpdatePackageDownloader
         cancellationToken.ThrowIfCancellationRequested();
 
         // Защитная перепроверка полей (манифест мог прийти не от этого source-адаптера).
-        if (manifest.SizeBytes <= 0
-            || manifest.SizeBytes > UpdateLimits.MaxApkSizeBytes
-            || !UpdateLimits.IsValidSha256(manifest.Sha256)
-            || !UpdateLimits.IsSafeApkAssetName(manifest.ApkAssetName))
+        if (AppUpdateManifestValidator.Validate(manifest) is not null)
         {
             return Result<DownloadedUpdatePackage>.Failure(InvalidManifestError());
         }
@@ -95,7 +93,17 @@ public sealed class ApkUpdateDownloader : IUpdatePackageDownloader
             return Result<DownloadedUpdatePackage>.Failure(DownloadFailedError());
         }
 
-        TryCleanupStaleTempFiles();
+        TryCleanupStaleCacheFiles(finalPath);
+
+        cancellationToken.ThrowIfCancellationRequested();
+        if (await HasValidCachedApkAsync(finalPath, manifest, cancellationToken).ConfigureAwait(false))
+        {
+            progress?.Report(1.0);
+            return Result<DownloadedUpdatePackage>.Success(new DownloadedUpdatePackage(manifest, finalPath));
+        }
+
+        // Повреждённый/неполный файл с именем актуального ассета не оставляем в кэше.
+        TryDeleteFile(finalPath);
 
         // LOW: HttpClient.Timeout не ограничивает чтение уже полученного потока — общий bounded timeout
         // на всю загрузку (через TimeProvider, как и очистка temp); caller cancellation сохраняется.
@@ -218,18 +226,61 @@ public sealed class ApkUpdateDownloader : IUpdatePackageDownloader
         return uri;
     }
 
-    private void TryCleanupStaleTempFiles()
+    private static async Task<bool> HasValidCachedApkAsync(
+        string finalPath,
+        AppUpdateManifest manifest,
+        CancellationToken cancellationToken)
     {
-        var cutoffUtc = (_timeProvider.GetUtcNow() - StaleTempFileAge).UtcDateTime;
         try
         {
-            foreach (var path in Directory.EnumerateFiles(_cacheDirectory, TempFilePrefix + "*" + TempFileSuffix))
+            var fileInfo = new FileInfo(finalPath);
+            if (!fileInfo.Exists || fileInfo.Length != manifest.SizeBytes)
             {
+                return false;
+            }
+
+            await using var stream = new FileStream(
+                finalPath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.Read,
+                BufferBytes,
+                useAsync: true);
+            var hash = await SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false);
+            var actualSha256 = Convert.ToHexString(hash);
+            return string.Equals(actualSha256, manifest.Sha256, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    private void TryCleanupStaleCacheFiles(string currentFinalPath)
+    {
+        var cutoffUtc = (_timeProvider.GetUtcNow() - StaleCacheFileAge).UtcDateTime;
+        try
+        {
+            foreach (var path in Directory.EnumerateFiles(_cacheDirectory))
+            {
+                var isTemp = path.EndsWith(TempFileSuffix, StringComparison.OrdinalIgnoreCase);
+                var isFinal = !isTemp
+                    && path.EndsWith(ApkFileSuffix, StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(path, currentFinalPath, StringComparison.OrdinalIgnoreCase);
+                if (!isTemp && !isFinal)
+                {
+                    continue;
+                }
+
                 try
                 {
                     if (File.GetLastWriteTimeUtc(path) < cutoffUtc)
                     {
-                        File.Delete(path);
+                        TryDeleteFile(path);
                     }
                 }
                 catch (IOException)

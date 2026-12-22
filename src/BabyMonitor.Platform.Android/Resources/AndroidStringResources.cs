@@ -4,11 +4,11 @@ using AndroidResources = Android.Content.Res.Resources;
 namespace BabyMonitor.Platform.Android.Resources;
 
 /// <summary>
-/// Резолв строковых ресурсов Android по имени (snake_case из <c>ForegroundStringKeys</c>).
-/// Нужен слою Platform.Android, который не ссылается на App и потому не может обращаться к
-/// сгенерированным <c>Resource.String.*</c>; имя ресурса лежит в Application-константах, а
-/// значения — в <c>src/BabyMonitor.App/Resources/values/strings.xml</c>. Резолв идёт через
-/// <see cref="AndroidResources.GetIdentifier(string, string?, string?)"/>.
+/// Резолв строковых ресурсов Android по имени (snake_case из <c>ForegroundStringKeys</c> и
+/// <c>PlatformStringKeys</c>). Нужен слою Platform.Android, который не ссылается на App и потому
+/// не может обращаться к сгенерированным <c>Resource.String.*</c>; имена ресурсов лежат в
+/// Application-константах, а значения — в <c>src/BabyMonitor.App/Resources/values/strings.xml</c>.
+/// Резолв идёт через <see cref="AndroidResources.GetIdentifier(string, string?, string?)"/>.
 /// </summary>
 public static class AndroidStringResources
 {
@@ -21,7 +21,7 @@ public static class AndroidStringResources
     /// из-за отсутствующего ресурса.
     /// </summary>
     /// <param name="context">Android context приложения (сервис или host-адаптер).</param>
-    /// <param name="name">Имя строкового ресурса (snake_case, из <c>ForegroundStringKeys</c>).</param>
+    /// <param name="name">Имя строкового ресурса (snake_case, из <c>ForegroundStringKeys</c> или <c>PlatformStringKeys</c>).</param>
     /// <param name="fallback">Значение на случай отсутствия ресурса.</param>
     /// <returns>Локализованная строка либо <paramref name="fallback"/>.</returns>
     public static string Get(Context context, string name, string fallback)
@@ -44,7 +44,7 @@ public static class AndroidStringResources
     /// guard-тесте, а не тихо подменялся заглушкой.
     /// </summary>
     /// <param name="context">Android context приложения.</param>
-    /// <param name="name">Имя строкового ресурса (snake_case, из <c>ForegroundStringKeys</c>).</param>
+    /// <param name="name">Имя строкового ресурса (snake_case, из <c>ForegroundStringKeys</c> или <c>PlatformStringKeys</c>).</param>
     /// <returns>Локализованная строка из ресурсов.</returns>
     /// <exception cref="InvalidOperationException">Ресурс с указанным именем не найден.</exception>
     public static string GetRequired(Context context, string name)

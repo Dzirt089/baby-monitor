@@ -1,7 +1,9 @@
 using Android.Content;
 using Android.Content.PM;
 using BabyMonitor.Application.Abstractions.Discovery;
+using BabyMonitor.Application.Abstractions.Localization;
 using BabyMonitor.Application.Results;
+using BabyMonitor.Platform.Android.Resources;
 
 namespace BabyMonitor.Platform.Android.Permissions;
 
@@ -40,6 +42,6 @@ public sealed class ContextLocalNetworkPermission : ILocalNetworkPermission
             ? Result<bool>.Success(true)
             : Result<bool>.Failure(new Error(
                 DiscoveryErrorCodes.PermissionDenied,
-                "Нет разрешения на доступ к локальной сети.")));
+                AndroidStringResources.GetRequired(_context, PlatformStringKeys.PermissionLocalNetworkDenied))));
     }
 }

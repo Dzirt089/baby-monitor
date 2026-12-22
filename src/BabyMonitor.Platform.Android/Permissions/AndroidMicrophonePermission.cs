@@ -1,7 +1,9 @@
 using Android.Content;
 using Android.Content.PM;
+using BabyMonitor.Application.Abstractions.Localization;
 using BabyMonitor.Application.Abstractions.Monitoring;
 using BabyMonitor.Application.Results;
+using BabyMonitor.Platform.Android.Resources;
 
 namespace BabyMonitor.Platform.Android.Permissions;
 
@@ -44,6 +46,6 @@ public sealed class AndroidMicrophonePermission : IMicrophonePermission
             ? Result<bool>.Success(true)
             : Result<bool>.Failure(new Error(
                 ForegroundSessionErrorCodes.MicrophonePermissionDenied,
-                "Нет разрешения на микрофон: детское устройство не сможет передавать звук."));
+                AndroidStringResources.GetRequired(_context, PlatformStringKeys.PermissionMicrophoneDenied)));
     }
 }

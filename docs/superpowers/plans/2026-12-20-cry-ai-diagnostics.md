@@ -46,5 +46,3 @@
     ложное подтверждение от DSP-fallback;
   - если окажется `Unavailable`/`WarmingUp` — отдельная задача: разобраться с инференсом на
     устройстве (лог `Cry model unavailable`, native lib и т.п.).
-- [ ] 7. Записать результат в `TASK.md` (прогресс) и при необходимости — в
-  `docs/operations/device-test-results-2026-12-20.md`.

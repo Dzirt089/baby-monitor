@@ -47,4 +47,7 @@ public static class AppUpdateErrorCodes
 
     /// <summary>Автоматическая проверка обновлений отключена пользователем.</summary>
     public const string Disabled = "updates.disabled";
+
+    /// <summary>Неожиданная ошибка операции обновления (без технических деталей).</summary>
+    public const string Unexpected = "updates.unexpected";
 }

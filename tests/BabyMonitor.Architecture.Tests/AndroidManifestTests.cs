@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Xml.Linq;
 
 namespace BabyMonitor.Architecture.Tests;
@@ -52,7 +53,7 @@ public sealed class AndroidManifestTests
     }
 
     [Fact]
-    public void Manifest_не_запрашивает_microphone_permissions()
+    public void Manifest_не_содержит_запрещённые_audio_permissions()
     {
         var permissions = ReadPermissions(LoadManifest());
 
@@ -60,41 +61,47 @@ public sealed class AndroidManifestTests
 
         Assert.True(
             forbidden.Count == 0,
-            "Discovery не должен добавлять microphone/audio permissions: " + ArchitectureTestSupport.FormatList(forbidden));
+            "Discovery не должен добавлять forbidden audio permissions: " + ArchitectureTestSupport.FormatList(forbidden));
     }
 
+    [Fact]
+    public void Runtime_ветка_Parent_не_запрашивает_RECORD_AUDIO()
+    {
+        var hostPath = "src/BabyMonitor.Platform.Android/ForegroundServices/AndroidForegroundSessionHost.cs";
+        var hostSource = File.ReadAllText(ArchitectureTestSupport.GetPathFromRoot(hostPath));
+        var masked = CSharpSourceScanner.Scan(hostSource).MaskedSource;
+        var callToken = "_microphonePermission.EnsureGrantedAsync";
+        var callIndexes = FindAllOccurrences(masked, callToken);
+        Assert.NotEmpty(callIndexes);
+
+        foreach (var callIndex in callIndexes)
+        {
+            var branchIndex = masked.LastIndexOf("if (role is DeviceRole.Child)", callIndex, StringComparison.Ordinal);
+            Assert.True(
+                branchIndex >= 0,
+                "Запрос RECORD_AUDIO в AndroidForegroundSessionHost должен находиться внутри ветки Child.");
+            var openBrace = masked.IndexOf('{', branchIndex);
+            Assert.True(openBrace >= 0, "Не найдено тело ветки Child в AndroidForegroundSessionHost.");
+            var closeBrace = CSharpSourceScanner.FindMatching(masked, openBrace, '{', '}');
+            Assert.True(
+                closeBrace > openBrace && callIndex > openBrace && callIndex < closeBrace,
+                "AndroidForegroundSessionHost не должен запрашивать RECORD_AUDIO вне ветки DeviceRole.Child: Parent не открывает микрофон.");
+        }
+
+        var servicePath = "src/BabyMonitor.Platform.Android/ForegroundServices/MonitoringForegroundService.cs";
+        var serviceSource = File.ReadAllText(ArchitectureTestSupport.GetPathFromRoot(servicePath));
+        Assert.Contains("role is DeviceRole.Child", serviceSource, StringComparison.Ordinal);
+        Assert.Contains("? ForegroundService.TypeMicrophone", serviceSource, StringComparison.Ordinal);
+        Assert.Contains(": ForegroundService.TypeMediaPlayback", serviceSource, StringComparison.Ordinal);
+    }
 
     [Fact]
     public void Merged_manifest_объявляет_foreground_service_с_типами_microphone_и_mediaPlayback()
     {
-        var candidates = new[]
-        {
-            "src/BabyMonitor.App/obj/Debug/net10.0-android/AndroidManifest.xml",
-            "src/BabyMonitor.App/obj/Release/net10.0-android/AndroidManifest.xml",
-        }
-        .Select(relative => ArchitectureTestSupport.GetPathFromRoot(relative))
-        .Where(File.Exists)
-        .ToArray();
-        Assert.True(candidates.Length > 0, "Merged AndroidManifest.xml не найден: architecture test требует предварительного build.");
-
-        XDocument? merged = null;
-        foreach (var path in candidates)
-        {
-            var document = XDocument.Load(path);
-            var hasService = document.Descendants()
-                .Any(element => element.Name.LocalName == "service"
-                    && ((string?)element.Attribute(AndroidNamespace + "name"))?.EndsWith("MonitoringForegroundService", StringComparison.Ordinal) == true);
-            if (hasService)
-            {
-                merged = document;
-                break;
-            }
-        }
-
-        Assert.NotNull(merged);
-        var service = merged!.Descendants()
+        var merged = LoadMergedManifest();
+        var service = merged.Descendants()
             .Single(element => element.Name.LocalName == "service"
-                && ((string?)element.Attribute(AndroidNamespace + "name"))!.EndsWith("MonitoringForegroundService", StringComparison.Ordinal));
+                && ((string?)element.Attribute(AndroidNamespace + "name"))?.EndsWith("MonitoringForegroundService", StringComparison.Ordinal) == true);
         Assert.Equal("false", (string?)service.Attribute(AndroidNamespace + "exported"));
         var serviceType = (string?)service.Attribute(AndroidNamespace + "foregroundServiceType") ?? string.Empty;
         Assert.Contains("microphone", serviceType, StringComparison.Ordinal);
@@ -243,6 +250,103 @@ public sealed class AndroidManifestTests
     }
 
     [Fact]
+    public void Merged_manifest_явно_запрещает_cleartext_или_задаёт_безопасный_networkSecurityConfig()
+    {
+        var merged = LoadMergedManifest();
+        var application = merged.Root?.Elements().SingleOrDefault(element => element.Name.LocalName == "application");
+        Assert.NotNull(application);
+
+        var usesCleartextTraffic = (string?)application!.Attribute(AndroidNamespace + "usesCleartextTraffic");
+        var networkSecurityConfig = (string?)application.Attribute(AndroidNamespace + "networkSecurityConfig");
+        var violations = new List<string>();
+
+        if (string.Equals(usesCleartextTraffic, "true", StringComparison.Ordinal))
+        {
+            violations.Add("usesCleartextTraffic=\"true\" запрещён");
+        }
+
+        var hasSecureConfig = false;
+        if (!string.IsNullOrWhiteSpace(networkSecurityConfig))
+        {
+            const string xmlPrefix = "@xml/";
+            if (!networkSecurityConfig!.StartsWith(xmlPrefix, StringComparison.Ordinal))
+            {
+                violations.Add($"networkSecurityConfig='{networkSecurityConfig}' должен ссылаться на @xml/...");
+            }
+            else
+            {
+                var configName = networkSecurityConfig[xmlPrefix.Length..];
+                var configPath = ArchitectureTestSupport.GetPathFromRoot($"src/BabyMonitor.App/Resources/xml/{configName}.xml");
+                if (!File.Exists(configPath))
+                {
+                    violations.Add($"networkSecurityConfig ссылается на отсутствующий файл Resources/xml/{configName}.xml");
+                }
+                else
+                {
+                    var config = XDocument.Load(configPath);
+                    var baseConfig = config.Root?.Elements().FirstOrDefault(element => element.Name.LocalName == "base-config");
+                    var basePermitted = (string?)baseConfig?.Attribute("cleartextTrafficPermitted");
+                    var domainAllowsCleartext = config.Descendants()
+                        .Where(element => element.Name.LocalName == "domain-config")
+                        .Any(element => string.Equals((string?)element.Attribute("cleartextTrafficPermitted"), "true", StringComparison.Ordinal));
+                    hasSecureConfig = string.Equals(basePermitted, "false", StringComparison.Ordinal) && !domainAllowsCleartext;
+                    if (!hasSecureConfig)
+                    {
+                        violations.Add("networkSecurityConfig должен задавать base-config cleartextTrafficPermitted=\"false\" и не разрешать cleartext в domain-config");
+                    }
+                }
+            }
+        }
+
+        if (!string.Equals(usesCleartextTraffic, "false", StringComparison.Ordinal) && !hasSecureConfig)
+        {
+            violations.Add("нужен явный запрет cleartext: android:usesCleartextTraffic=\"false\" или безопасный networkSecurityConfig");
+        }
+
+        Assert.True(
+            violations.Count == 0,
+            "Merged manifest должен явно запрещать cleartext-трафик: " +
+            ArchitectureTestSupport.FormatList(violations));
+    }
+
+    [Fact]
+    public void Merged_manifest_provider_exported_false()
+    {
+        var merged = LoadMergedManifest();
+        var providers = merged.Descendants().Where(element => element.Name.LocalName == "provider").ToList();
+        Assert.NotEmpty(providers);
+
+        var violations = providers
+            .Where(provider => !string.Equals((string?)provider.Attribute(AndroidNamespace + "exported"), "false", StringComparison.Ordinal))
+            .Select(provider =>
+            {
+                var name = (string?)provider.Attribute(AndroidNamespace + "name") ?? "<без name>";
+                var exported = (string?)provider.Attribute(AndroidNamespace + "exported") ?? "<нет>";
+                return $"{name}: exported={exported}";
+            })
+            .ToList();
+
+        Assert.True(
+            violations.Count == 0,
+            "Все provider в merged manifest должны иметь exported=false: " +
+            ArchitectureTestSupport.FormatList(violations));
+    }
+
+    [Fact]
+    public void Merged_manifest_соответствует_текущей_версии_и_package()
+    {
+        var (merged, path) = LoadFreshMergedManifest();
+        var (versionName, versionCode) = ReadExpectedVersion();
+
+        Assert.Equal(versionName, (string?)merged.Root?.Attribute(AndroidNamespace + "versionName"));
+        Assert.Equal(
+            versionCode.ToString(CultureInfo.InvariantCulture),
+            (string?)merged.Root?.Attribute(AndroidNamespace + "versionCode"));
+        Assert.Equal(ReadApplicationId(), (string?)merged.Root?.Attribute("package"));
+        Assert.True(File.Exists(path), $"Merged manifest не найден: {path}");
+    }
+
+    [Fact]
     public void Merged_manifest_targetSdkVersion_присутствует_и_согласован()
     {
         var merged = LoadMergedManifest();
@@ -260,22 +364,91 @@ public sealed class AndroidManifestTests
         Assert.Equal("24", minSdkText);
     }
 
-    private static XDocument LoadMergedManifest()
+    private static XDocument LoadMergedManifest() => LoadFreshMergedManifest().Document;
+
+    private static (XDocument Document, string Path) LoadFreshMergedManifest()
     {
         var candidates = new[]
         {
-            "src/BabyMonitor.App/obj/Debug/net10.0-android/AndroidManifest.xml",
             "src/BabyMonitor.App/obj/Release/net10.0-android/AndroidManifest.xml",
+            "src/BabyMonitor.App/obj/Debug/net10.0-android/AndroidManifest.xml",
         }
         .Select(relative => ArchitectureTestSupport.GetPathFromRoot(relative))
         .Where(File.Exists)
         .ToArray();
         Assert.True(candidates.Length > 0, "Merged AndroidManifest.xml не найден: architecture test требует предварительного build.");
 
-        // Предпочитаем Release, если он есть; иначе Debug.
-        var preferred = candidates.FirstOrDefault(path => path.Contains($"{Path.DirectorySeparatorChar}Release{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
-            ?? candidates[0];
-        return XDocument.Load(preferred);
+        var (expectedVersionName, expectedVersionCode) = ReadExpectedVersion();
+        var expectedVersionCodeText = expectedVersionCode.ToString(CultureInfo.InvariantCulture);
+        var found = new List<(XDocument Document, string Path)>();
+
+        foreach (var candidatePath in candidates)
+        {
+            var document = XDocument.Load(candidatePath);
+            var versionName = (string?)document.Root?.Attribute(AndroidNamespace + "versionName");
+            var versionCode = (string?)document.Root?.Attribute(AndroidNamespace + "versionCode");
+            if (string.Equals(versionName, expectedVersionName, StringComparison.Ordinal)
+                && string.Equals(versionCode, expectedVersionCodeText, StringComparison.Ordinal))
+            {
+                found.Add((document, candidatePath));
+            }
+        }
+
+        Assert.True(
+            found.Count > 0,
+            $"Merged AndroidManifest.xml устарел: ожидалась версия '{expectedVersionName}' (versionCode {expectedVersionCodeText}), " +
+            $"найдены только: {ArchitectureTestSupport.FormatList(candidates)}. Выполните build текущей версии.");
+        return found[0];
+    }
+
+    private static (string VersionName, int VersionCode) ReadExpectedVersion()
+    {
+        var properties = ArchitectureTestSupport.LoadXml("Directory.Build.props");
+        var major = ReadIntegerProperty(properties, "BabyMonitorVersionMajor");
+        var minor = ReadIntegerProperty(properties, "BabyMonitorVersionMinor");
+        var patch = ReadIntegerProperty(properties, "BabyMonitorVersionPatch");
+        return ($"{major}.{minor}.{patch}", (major * 10000) + (minor * 100) + patch);
+    }
+
+    private static int ReadIntegerProperty(XDocument properties, string propertyName)
+    {
+        var text = properties.Descendants()
+            .FirstOrDefault(element => element.Name.LocalName == propertyName)
+            ?.Value.Trim();
+        Assert.False(string.IsNullOrWhiteSpace(text), $"Directory.Build.props не содержит {propertyName}.");
+        Assert.True(
+            int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value),
+            $"Directory.Build.props: {propertyName}='{text}' не является целым числом.");
+        return value;
+    }
+
+    private static string ReadApplicationId()
+    {
+        var project = ArchitectureTestSupport.LoadXml("src/BabyMonitor.App/BabyMonitor.App.csproj");
+        var applicationId = project.Descendants()
+            .FirstOrDefault(element => element.Name.LocalName == "ApplicationId")
+            ?.Value.Trim();
+        Assert.False(string.IsNullOrWhiteSpace(applicationId), "BabyMonitor.App.csproj не содержит ApplicationId.");
+        return applicationId!;
+    }
+
+    private static List<int> FindAllOccurrences(string source, string token)
+    {
+        var indexes = new List<int>();
+        var index = 0;
+        while (index < source.Length)
+        {
+            var found = source.IndexOf(token, index, StringComparison.Ordinal);
+            if (found < 0)
+            {
+                break;
+            }
+
+            indexes.Add(found);
+            index = found + token.Length;
+        }
+
+        return indexes;
     }
 
     private static XDocument LoadManifest() =>

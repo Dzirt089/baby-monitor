@@ -4,6 +4,7 @@ using BabyMonitor.Application.Pairing;
 using BabyMonitor.Domain.Devices;
 using BabyMonitor.Platform.Android.Permissions;
 using BabyMonitor.Platform.Android.Qr;
+using BabyMonitor.Platform.Android.Resources;
 using BabyMonitor.Platform.Android.Security;
 
 namespace BabyMonitor.App.Composition;
@@ -35,7 +36,9 @@ internal sealed class PairingComposition : IDisposable
 
         Role = role;
         _timeProvider = TimeProvider.System;
-        _keyStore = new AndroidKeystorePairingKeyStore();
+        var applicationContext = activity.ApplicationContext ?? activity;
+        _keyStore = new AndroidKeystorePairingKeyStore(
+            name => AndroidStringResources.GetRequired(applicationContext, name));
         _entropy = new AndroidSecureEntropy();
         _trustedStore = new AndroidTrustedDeviceStore(activity);
         CameraPermission = new AndroidCameraPermission(activity, activity);

@@ -2,7 +2,9 @@ using Android.Content;
 using Android.Net.Nsd;
 using Android.Util;
 using BabyMonitor.Application.Abstractions.Discovery;
+using BabyMonitor.Application.Abstractions.Localization;
 using BabyMonitor.Application.Results;
+using BabyMonitor.Platform.Android.Resources;
 
 namespace BabyMonitor.Platform.Android.Discovery;
 
@@ -49,7 +51,9 @@ public sealed class NsdPeerAdvertiser : IPeerAdvertiser
         if (nsd is null)
         {
             return Result<IPeerAdvertiserSession>.Failure(
-                new Error(DiscoveryErrorCodes.NsdUnavailable, "NSD недоступен на устройстве."));
+                new Error(
+                    DiscoveryErrorCodes.NsdUnavailable,
+                    AndroidStringResources.GetRequired(_context, PlatformStringKeys.DiscoveryNsdUnavailable)));
         }
 
         var session = new NsdPeerAdvertiserSession(_context, nsd, advertisement);
@@ -123,7 +127,9 @@ internal sealed class NsdPeerAdvertiserSession : IPeerAdvertiserSession
         catch (Exception exception)
         {
             Log.Warn(LogTag, "NSD RegisterService failed: " + exception.GetType().Name);
-            return new Error(DiscoveryErrorCodes.NsdUnavailable, "Не удалось зарегистрировать NSD-сервис.");
+            return new Error(
+                DiscoveryErrorCodes.NsdUnavailable,
+                AndroidStringResources.GetRequired(_context, PlatformStringKeys.DiscoveryAdvertiseFailed));
         }
 
         try
@@ -132,7 +138,9 @@ internal sealed class NsdPeerAdvertiserSession : IPeerAdvertiserSession
         }
         catch (TimeoutException)
         {
-            return new Error(DiscoveryErrorCodes.NsdUnavailable, "NSD не подтвердил регистрацию сервиса.");
+            return new Error(
+                DiscoveryErrorCodes.NsdUnavailable,
+                AndroidStringResources.GetRequired(_context, PlatformStringKeys.DiscoveryAdvertiseUnconfirmed));
         }
     }
 

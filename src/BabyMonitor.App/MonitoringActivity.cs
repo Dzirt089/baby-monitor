@@ -1,5 +1,6 @@
 using Android.App;
 using Android.Content;
+using Android.Content.PM;
 using Android.OS;
 using Android.Provider;
 using Android.Util;
@@ -24,7 +25,8 @@ namespace BabyMonitor.App;
 /// Экран мониторинга: start/stop foreground-сессии через Application-модель, состояние и typed
 /// ошибки. Activity только связывает View и команды; строки — в resources.
 /// </summary>
-[Activity(Label = "@string/monitoring_label", Exported = false)]
+[Activity(Label = "@string/monitoring_label", Exported = false, LaunchMode = LaunchMode.SingleTop)]
+[IntentFilter([MonitoringIntentKeys.OpenMonitoringAction], Categories = [Intent.CategoryDefault])]
 public sealed class MonitoringActivity : PermissionActivity
 {
     /// <summary>Intent extra с ролью (Child/Parent).</summary>

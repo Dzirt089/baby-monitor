@@ -113,6 +113,7 @@ public sealed partial class MonitoringMediaCoordinator : IDisposable, IAsyncDisp
     private CancellationTokenSource? _attemptCts;
     private Task? _runTask;
     private TaskCompletionSource<Result<MediaSessionSnapshot>>? _startTcs;
+    private int _startWaiterCount;
     private TaskCompletionSource? _startingPublicationGate;
     private bool _stopRequested;
     private bool _disposed;
@@ -288,6 +289,9 @@ public sealed partial class MonitoringMediaCoordinator : IDisposable, IAsyncDisp
     /// блокировать поток публикации и не пропускать исключения наружу: события поднимаются из
     /// media/reconnect-циклов и таймеров, и заблокированный/бросивший подписчик задерживает
     /// публикацию состояний и Stop. Порядок событий Start→Stop сериализуется координатором.
+    /// Актуальность снимка проверяется перед каждым подписчиком; между проверкой и вызовом
+    /// подписчика возможна узкая гонка с параллельной Stop-публикацией — снимок трактуется как
+    /// состояние на момент публикации.
     /// </summary>
     public event EventHandler<MediaSessionSnapshot>? SnapshotChanged;
 
@@ -296,14 +300,17 @@ public sealed partial class MonitoringMediaCoordinator : IDisposable, IAsyncDisp
     /// сервис опубликован) либо Parent начал discovery; дальнейший прогресс наблюдается через
     /// <see cref="SnapshotChanged"/>. Повторный Start во время активного сеанса идемпотентен.
     /// </summary>
-    /// <param name="cancellationToken">Отмена ожидания готовности; отмена останавливает запущенный сеанс.</param>
+    /// <param name="cancellationToken">
+    /// Отмена ожидания готовности; если других ожидающих StartAsync нет, отмена останавливает
+    /// запущенный сеанс.
+    /// </param>
     /// <returns>Снимок готовности либо типизированная ошибка.</returns>
     /// <exception cref="OperationCanceledException">Ожидание запуска отменено вызывающим кодом.</exception>
     public async Task<Result<MediaSessionSnapshot>> StartAsync(CancellationToken cancellationToken)
     {
         TaskCompletionSource<Result<MediaSessionSnapshot>> startTcs;
         MediaSessionSnapshot? startingSnapshot = null;
-        EventHandler<MediaSessionSnapshot>? startingHandler = null;
+        SnapshotDispatcher? startingHandler = null;
         TaskCompletionSource? startGate = null;
 
         lock (_sync)
@@ -317,7 +324,7 @@ public sealed partial class MonitoringMediaCoordinator : IDisposable, IAsyncDisp
 
             if (_runTask is { IsCompleted: false })
             {
-                if (_snapshot is { State: MediaSessionState.Stopping })
+                if (_stopRequested || _snapshot is { State: MediaSessionState.Stopping })
                 {
                     return Result<MediaSessionSnapshot>.Failure(new Error(
                         MediaSessionErrorCodes.InvalidState,
@@ -354,7 +361,8 @@ public sealed partial class MonitoringMediaCoordinator : IDisposable, IAsyncDisp
                 _runCts = new CancellationTokenSource();
                 var runToken = _runCts.Token;
                 startingSnapshot = SetSnapshotLocked(MediaSessionState.Starting, null);
-                startingHandler = SnapshotChanged;
+                startingHandler = CaptureSnapshotDispatcher();
+                _startWaiterCount = 0;
 
                 // RunAsync не должен успеть опубликовать Advertising/Connected раньше события
                 // Starting: Task.Run стартует только после публикации первого снимка (T047).
@@ -369,32 +377,50 @@ public sealed partial class MonitoringMediaCoordinator : IDisposable, IAsyncDisp
                     },
                     CancellationToken.None);
             }
+
+            _startWaiterCount++;
         }
 
+        var waiterReleased = false;
         try
         {
-            if (startingSnapshot is not null)
+            try
             {
-                startingHandler?.Invoke(this, startingSnapshot);
+                if (startingSnapshot is not null)
+                {
+                    startingHandler?.Invoke(this, startingSnapshot);
+                }
+            }
+            finally
+            {
+                // Гейт открывается всегда: даже если подписчик SnapshotChanged бросил исключение,
+                // принадлежащий координатору RunAsync не должен зависнуть (T047).
+                startGate?.TrySetResult();
+            }
+
+            try
+            {
+                return await startTcs.Task.WaitAsync(cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                // Отмена ожидания одним вызывающим не должна отменять общий запуск, пока на него
+                // ждут другие; сеанс останавливаем, только когда ожидающих не осталось.
+                waiterReleased = true;
+                if (ReleaseStartWaiter(startTcs, stopWhenLast: true, out var runCts, out var runTask))
+                {
+                    await CancelRunAndWaitAsync(runCts, runTask);
+                }
+
+                throw;
             }
         }
         finally
         {
-            // Гейт открывается всегда: даже если подписчик SnapshotChanged бросил исключение,
-            // принадлежащий координатору RunAsync не должен зависнуть (T047).
-            startGate?.TrySetResult();
-        }
-
-        try
-        {
-            return await startTcs.Task.WaitAsync(cancellationToken);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            // Отмена ожидания Start означает, что вызывающий код больше не нуждается в сеансе:
-            // не оставляем бесхозный фоновый запуск.
-            await CancelRunAndWaitAsync();
-            throw;
+            if (!waiterReleased)
+            {
+                ReleaseStartWaiter(startTcs, stopWhenLast: false, out _, out _);
+            }
         }
     }
 
@@ -411,7 +437,7 @@ public sealed partial class MonitoringMediaCoordinator : IDisposable, IAsyncDisp
         CancellationTokenSource? runCts;
         TaskCompletionSource? startingGate;
         MediaSessionSnapshot? stoppingSnapshot = null;
-        EventHandler<MediaSessionSnapshot>? stoppingHandler = null;
+        SnapshotDispatcher? stoppingHandler = null;
         var alreadyTerminal = false;
 
         lock (_sync)
@@ -443,8 +469,13 @@ public sealed partial class MonitoringMediaCoordinator : IDisposable, IAsyncDisp
                     session.BeginStopping();
                 }
 
+                // Остановка снимает live-индикаторы: в Stopping/Stopped не должно оставаться
+                // последнего уровня звука и кри-диагностики.
+                _audioLevelPercent = 0;
+                _cryAiDiagnostics = null;
+                _lastAudioLevelPublishAtUnixMilliseconds = -1;
                 stoppingSnapshot = SetSnapshotLocked(MediaSessionState.Stopping, null);
-                stoppingHandler = SnapshotChanged;
+                stoppingHandler = CaptureSnapshotDispatcher();
             }
 
             runTask = _runTask;
@@ -454,19 +485,25 @@ public sealed partial class MonitoringMediaCoordinator : IDisposable, IAsyncDisp
 
         if (!alreadyTerminal)
         {
-            CancelQuietly(runCts);
-        }
-
-        if (!alreadyTerminal)
-        {
-            // T048 (MEDIUM-A/B PR #26): Stopping публикуется под семафором, который держит и
-            // FinalizeRunAsync для terminal-снимка. Семафор берём ДО ожидания gate, чтобы
-            // RunAsync не мог опубликовать Stopped раньше Stopping; по TimeProvider-таймауту gate
-            // принудительно открывается, чтобы Stop оставался bounded даже при подписчике, который
-            // не вернул управление (нарушение контракта SnapshotChanged).
-            await _terminalPublicationGate.WaitAsync(cancellationToken);
+            // T048 (MEDIUM-A/B PR #26): гейт берём ДО отмены run, иначе RunAsync успевает
+            // опубликовать terminal раньше Stopping. Под тем же гейтом публикуется Stopping
+            // и сериализуются live-снимки; по TimeProvider-таймауту gate принудительно
+            // открывается, чтобы Stop оставался bounded даже при подписчике, который не вернул
+            // управление (нарушение контракта SnapshotChanged).
             try
             {
+                await _terminalPublicationGate.WaitAsync(cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                // Отмена ожидания гейта не должна оставлять сеанс в Stopping: отменяем run.
+                CancelQuietly(runCts);
+                throw;
+            }
+
+            try
+            {
+                CancelQuietly(runCts);
                 if (startingGate is not null)
                 {
                     await AwaitStartingPublicationOrForceAsync(startingGate, cancellationToken);
@@ -676,7 +713,7 @@ public sealed partial class MonitoringMediaCoordinator : IDisposable, IAsyncDisp
             {
                 if (!await WaitForLanNetworkAsync(runToken, publishReconnecting: retryIndex > 0, waitUntilNetwork: established))
                 {
-                    FailUnrecoveredNetwork(retryIndex);
+                    await FailUnrecoveredNetwork(retryIndex);
                     return;
                 }
 
@@ -693,9 +730,12 @@ public sealed partial class MonitoringMediaCoordinator : IDisposable, IAsyncDisp
                 _telemetry.RecordReconnectAttempt();
             }
 
+            // Первичной считается только попытка до установления сессии: после сети
+            // established-сессия обязана идти как reconnect с setup timeout и isReconnect=true.
+            var initialAttempt = !established && retryIndex == 0;
             var outcome = _role is DeviceRole.Child
-                ? await RunChildAttemptAsync(runToken, retryIndex == 0)
-                : await RunParentAttemptAsync(runToken, retryIndex == 0);
+                ? await RunChildAttemptAsync(runToken, initialAttempt)
+                : await RunParentAttemptAsync(runToken, initialAttempt);
 
             // D1 (F11, F12): установленной считается сессия, в которой звук уже шёл (MediaFlowing)
             // или попытка подключилась (PublishConnected) и потеряла сессию (SessionLost, включая
@@ -718,7 +758,7 @@ public sealed partial class MonitoringMediaCoordinator : IDisposable, IAsyncDisp
 
             if (outcome.Kind is AttemptKind.TerminalFailure)
             {
-                FailTerminal(outcome.Error!);
+                await FailTerminal(outcome.Error!);
                 return;
             }
 
@@ -734,7 +774,7 @@ public sealed partial class MonitoringMediaCoordinator : IDisposable, IAsyncDisp
                     if ((!established && networkLossRetries > MaxNetworkLossRetries)
                         || !await WaitForLanNetworkAsync(runToken, publishReconnecting: retryIndex > 0, waitUntilNetwork: established))
                     {
-                        FailUnrecoveredNetwork(retryIndex);
+                        await FailUnrecoveredNetwork(retryIndex);
                         return;
                     }
 
@@ -744,14 +784,14 @@ public sealed partial class MonitoringMediaCoordinator : IDisposable, IAsyncDisp
 
                 if (retryIndex == 0 && !established)
                 {
-                    FailStartup(outcome.Error!);
+                    await FailStartup(outcome.Error!);
                     return;
                 }
 
                 retryIndex++;
                 if (!established && !_reconnectPolicy.CanAttempt(retryIndex))
                 {
-                    FailReconnect(outcome.Error!);
+                    await FailReconnect(outcome.Error!);
                     return;
                 }
 
@@ -770,7 +810,7 @@ public sealed partial class MonitoringMediaCoordinator : IDisposable, IAsyncDisp
                 && outcome.Error is { } mediaError
                 && IsDeviceAudioFailure(mediaError))
             {
-                FailStartup(mediaError);
+                await FailStartup(mediaError);
                 return;
             }
 
@@ -782,7 +822,7 @@ public sealed partial class MonitoringMediaCoordinator : IDisposable, IAsyncDisp
             retryIndex = outcome.MediaFlowing ? 1 : retryIndex + 1;
             if (!established && !_reconnectPolicy.CanAttempt(retryIndex))
             {
-                FailReconnect(outcome.Error!);
+                await FailReconnect(outcome.Error!);
                 return;
             }
         }

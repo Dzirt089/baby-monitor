@@ -15,9 +15,6 @@ public sealed class GitHubReleaseUpdateSource : IAppUpdateSource
     /// <summary>Канонический URL манифеста последнего релиза (только HTTPS, без API/токена).</summary>
     public const string ManifestUrl = "https://github.com/Dzirt089/baby-monitor/releases/latest/download/update-manifest.json";
 
-    /// <summary>Версия схемы манифеста, поддерживаемая клиентом.</summary>
-    internal const int SupportedSchemaVersion = 1;
-
     /// <summary>Таймаут HTTPS-запроса манифеста (через таймер <see cref="TimeProvider"/>).</summary>
     internal static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(20);
 
@@ -145,48 +142,24 @@ public sealed class GitHubReleaseUpdateSource : IAppUpdateSource
                 return Result<AppUpdateManifest>.Failure(InvalidManifestError());
             }
 
-            if (schemaVersion != SupportedSchemaVersion)
+            if (schemaVersion != AppUpdateManifestValidator.SupportedSchemaVersion)
             {
                 return Result<AppUpdateManifest>.Failure(UnsupportedSchemaError());
             }
 
             if (!TryGetRequiredNonEmptyString(root, "packageId", out var packageId)
                 || !TryGetRequiredNonEmptyString(root, "versionName", out var versionName)
-                || !TryGetRequiredInt32(root, "versionCode", out var versionCode))
+                || !TryGetRequiredInt32(root, "versionCode", out var versionCode)
+                || !TryGetRequiredNonEmptyString(root, "apkAssetName", out var apkAssetName)
+                || !TryGetRequiredNonEmptyString(root, "sha256", out var sha256)
+                || !TryGetRequiredInt64(root, "sizeBytes", out var sizeBytes)
+                || !TryGetOptionalString(root, "notes", out var notes)
+                || !TryGetOptionalPublishedAt(root, out var publishedAt))
             {
                 return Result<AppUpdateManifest>.Failure(InvalidManifestError());
             }
 
-            if (!TryGetRequiredNonEmptyString(root, "apkAssetName", out var apkAssetName)
-                || !UpdateLimits.IsSafeApkAssetName(apkAssetName))
-            {
-                return Result<AppUpdateManifest>.Failure(InvalidManifestError());
-            }
-
-            if (!TryGetRequiredNonEmptyString(root, "sha256", out var sha256)
-                || !UpdateLimits.IsValidSha256(sha256))
-            {
-                return Result<AppUpdateManifest>.Failure(InvalidManifestError());
-            }
-
-            if (!TryGetRequiredInt64(root, "sizeBytes", out var sizeBytes)
-                || sizeBytes <= 0
-                || sizeBytes > UpdateLimits.MaxApkSizeBytes)
-            {
-                return Result<AppUpdateManifest>.Failure(InvalidManifestError());
-            }
-
-            if (!TryGetOptionalString(root, "notes", out var notes))
-            {
-                return Result<AppUpdateManifest>.Failure(InvalidManifestError());
-            }
-
-            if (!TryGetOptionalPublishedAt(root, out var publishedAt))
-            {
-                return Result<AppUpdateManifest>.Failure(InvalidManifestError());
-            }
-
-            return Result<AppUpdateManifest>.Success(new AppUpdateManifest(
+            var manifest = new AppUpdateManifest(
                 schemaVersion,
                 packageId,
                 versionName,
@@ -195,7 +168,13 @@ public sealed class GitHubReleaseUpdateSource : IAppUpdateSource
                 sha256.ToLowerInvariant(),
                 sizeBytes,
                 notes,
-                publishedAt));
+                publishedAt);
+            if (AppUpdateManifestValidator.Validate(manifest) is not null)
+            {
+                return Result<AppUpdateManifest>.Failure(InvalidManifestError());
+            }
+
+            return Result<AppUpdateManifest>.Success(manifest);
         }
     }
 

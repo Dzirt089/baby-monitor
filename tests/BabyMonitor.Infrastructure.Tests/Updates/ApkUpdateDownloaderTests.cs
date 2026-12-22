@@ -334,7 +334,7 @@ public sealed class ApkUpdateDownloaderTests
     public async Task Слишком_длинное_имя_апк_отклоняется_без_запроса()
     {
         var apkBytes = UpdateTestData.CreateApkBytes(512);
-        var longName = new string('a', UpdateLimits.MaxApkAssetNameLength) + ".apk";
+        var longName = new string('a', AppUpdateManifestValidator.MaxApkAssetNameLength) + ".apk";
         var manifest = UpdateTestData.CreateManifest(apkBytes, longName);
         var handler = new FakeHttpMessageHandler((_, _) => Task.FromResult(UpdateTestData.BytesResponse(apkBytes)));
         using var httpClient = new HttpClient(handler);
@@ -430,5 +430,151 @@ public sealed class ApkUpdateDownloaderTests
         Assert.True(result.IsSuccess, result.Error?.Code);
         Assert.Equal(apkBytes, await File.ReadAllBytesAsync(finalPath));
         Assert.Single(cache.GetFileNames());
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    [InlineData(2_100_000_001)]
+    public async Task Невалидный_versionCode_манифеста_отклоняется_без_сети(int versionCode)
+    {
+        var apkBytes = UpdateTestData.CreateApkBytes(512);
+        var manifest = new AppUpdateManifest(
+            1,
+            UpdateTestData.PackageId,
+            "0.5.1",
+            versionCode,
+            "BabyMonitor-0.5.1.apk",
+            UpdateTestData.Sha256Hex(apkBytes),
+            apkBytes.Length,
+            null,
+            null);
+        var handler = new FakeHttpMessageHandler((_, _) => Task.FromResult(UpdateTestData.BytesResponse(apkBytes)));
+        using var httpClient = new HttpClient(handler);
+        using var cache = new TempCacheDirectory();
+        var downloader = new ApkUpdateDownloader(httpClient, cache.Path);
+
+        var result = await downloader.DownloadAsync(manifest, null, CancellationToken.None);
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal(AppUpdateErrorCodes.InvalidManifest, result.Error!.Code);
+        Assert.Equal(0, handler.CallCount);
+        Assert.Empty(cache.GetFileNames());
+    }
+
+    [Theory]
+    [InlineData("versionName")]
+    [InlineData("packageId")]
+    [InlineData("notes")]
+    public async Task Слишком_длинные_строки_манифеста_отклоняются_без_сети(string fieldName)
+    {
+        var apkBytes = UpdateTestData.CreateApkBytes(512);
+        var manifest = UpdateTestData.CreateManifest(apkBytes);
+        var oversized = fieldName switch
+        {
+            "versionName" => manifest with { VersionName = new string('v', AppUpdateManifestValidator.MaxVersionNameLength + 1) },
+            "packageId" => manifest with { PackageId = new string('p', AppUpdateManifestValidator.MaxPackageIdLength + 1) },
+            "notes" => manifest with { Notes = new string('n', AppUpdateManifestValidator.MaxNotesLength + 1) },
+            _ => throw new ArgumentOutOfRangeException(nameof(fieldName), fieldName, "Неизвестное поле манифеста.")
+        };
+        var handler = new FakeHttpMessageHandler((_, _) => Task.FromResult(UpdateTestData.BytesResponse(apkBytes)));
+        using var httpClient = new HttpClient(handler);
+        using var cache = new TempCacheDirectory();
+        var downloader = new ApkUpdateDownloader(httpClient, cache.Path);
+
+        var result = await downloader.DownloadAsync(oversized, null, CancellationToken.None);
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal(AppUpdateErrorCodes.InvalidManifest, result.Error!.Code);
+        Assert.Equal(0, handler.CallCount);
+        Assert.Empty(cache.GetFileNames());
+    }
+
+    [Fact]
+    public async Task Сохранённый_валидный_apk_переиспользуется_без_сети()
+    {
+        var apkBytes = UpdateTestData.CreateApkBytes(2048);
+        var manifest = UpdateTestData.CreateManifest(apkBytes);
+        var handler = new FakeHttpMessageHandler((_, _) => Task.FromResult(UpdateTestData.BytesResponse(apkBytes)));
+        using var httpClient = new HttpClient(handler);
+        using var cache = new TempCacheDirectory();
+        var finalPath = Path.Combine(cache.Path, manifest.ApkAssetName);
+        await File.WriteAllBytesAsync(finalPath, apkBytes);
+        var downloader = new ApkUpdateDownloader(httpClient, cache.Path);
+
+        var result = await downloader.DownloadAsync(manifest, null, CancellationToken.None);
+
+        Assert.True(result.IsSuccess, result.Error?.Code);
+        Assert.Equal(0, handler.CallCount);
+        Assert.Equal(finalPath, result.Value.FilePath);
+        Assert.Equal(manifest, result.Value.Manifest);
+        Assert.Equal(apkBytes, await File.ReadAllBytesAsync(finalPath));
+        Assert.Single(cache.GetFileNames());
+    }
+
+    [Fact]
+    public async Task Сохранённый_apk_с_неверным_размером_перекачивается()
+    {
+        var apkBytes = UpdateTestData.CreateApkBytes(2048);
+        var manifest = UpdateTestData.CreateManifest(apkBytes);
+        var handler = new FakeHttpMessageHandler((_, _) => Task.FromResult(UpdateTestData.BytesResponse(apkBytes)));
+        using var httpClient = new HttpClient(handler);
+        using var cache = new TempCacheDirectory();
+        var finalPath = Path.Combine(cache.Path, manifest.ApkAssetName);
+        await File.WriteAllBytesAsync(finalPath, [9, 9, 9]);
+        var downloader = new ApkUpdateDownloader(httpClient, cache.Path);
+
+        var result = await downloader.DownloadAsync(manifest, null, CancellationToken.None);
+
+        Assert.True(result.IsSuccess, result.Error?.Code);
+        Assert.Equal(1, handler.CallCount);
+        Assert.Equal(apkBytes, await File.ReadAllBytesAsync(finalPath));
+        Assert.Single(cache.GetFileNames());
+    }
+
+    [Fact]
+    public async Task Сохранённый_apk_с_неверным_хэшем_перекачивается()
+    {
+        var apkBytes = UpdateTestData.CreateApkBytes(2048);
+        var cachedBytes = apkBytes.Reverse().ToArray();
+        var manifest = UpdateTestData.CreateManifest(apkBytes);
+        var handler = new FakeHttpMessageHandler((_, _) => Task.FromResult(UpdateTestData.BytesResponse(apkBytes)));
+        using var httpClient = new HttpClient(handler);
+        using var cache = new TempCacheDirectory();
+        var finalPath = Path.Combine(cache.Path, manifest.ApkAssetName);
+        await File.WriteAllBytesAsync(finalPath, cachedBytes);
+        var downloader = new ApkUpdateDownloader(httpClient, cache.Path);
+
+        var result = await downloader.DownloadAsync(manifest, null, CancellationToken.None);
+
+        Assert.True(result.IsSuccess, result.Error?.Code);
+        Assert.Equal(1, handler.CallCount);
+        Assert.Equal(apkBytes, await File.ReadAllBytesAsync(finalPath));
+        Assert.Single(cache.GetFileNames());
+    }
+
+    [Fact]
+    public async Task Устаревшие_финальные_apk_удаляются_а_свежие_остаются()
+    {
+        var now = new DateTimeOffset(2026, 11, 8, 12, 0, 0, TimeSpan.Zero);
+        var apkBytes = UpdateTestData.CreateApkBytes(1024);
+        var manifest = UpdateTestData.CreateManifest(apkBytes);
+        var handler = new FakeHttpMessageHandler((_, _) => Task.FromResult(UpdateTestData.BytesResponse(apkBytes)));
+        using var httpClient = new HttpClient(handler);
+        using var cache = new TempCacheDirectory();
+        var oldFinalPath = Path.Combine(cache.Path, "BabyMonitor-0.4.0.apk");
+        var recentFinalPath = Path.Combine(cache.Path, "BabyMonitor-0.4.1.apk");
+        await File.WriteAllBytesAsync(oldFinalPath, [1, 2, 3]);
+        await File.WriteAllBytesAsync(recentFinalPath, [4, 5, 6]);
+        File.SetLastWriteTimeUtc(oldFinalPath, now.UtcDateTime.AddHours(-48));
+        File.SetLastWriteTimeUtc(recentFinalPath, now.UtcDateTime.AddHours(-1));
+        var downloader = new ApkUpdateDownloader(httpClient, cache.Path, new FixedUpdatesTimeProvider(now));
+
+        var result = await downloader.DownloadAsync(manifest, null, CancellationToken.None);
+
+        Assert.True(result.IsSuccess, result.Error?.Code);
+        Assert.False(File.Exists(oldFinalPath), "Устаревший финальный APK должен быть удалён.");
+        Assert.True(File.Exists(recentFinalPath), "Свежий финальный APK не удаляется.");
+        Assert.True(File.Exists(Path.Combine(cache.Path, manifest.ApkAssetName)));
     }
 }

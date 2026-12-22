@@ -1,7 +1,9 @@
 using Android.Content;
 using Android.Net;
 using BabyMonitor.Application.Abstractions.Discovery;
+using BabyMonitor.Application.Abstractions.Localization;
 using BabyMonitor.Application.Results;
+using BabyMonitor.Platform.Android.Resources;
 
 namespace BabyMonitor.Platform.Android.Discovery;
 
@@ -17,13 +19,17 @@ internal static class ConnectivityPrecondition
         var network = connectivity?.ActiveNetwork;
         if (connectivity is null || network is null)
         {
-            return new Error(DiscoveryErrorCodes.WifiUnavailable, "Нет активного сетевого подключения.");
+            return new Error(
+                DiscoveryErrorCodes.WifiUnavailable,
+                AndroidStringResources.GetRequired(context, PlatformStringKeys.ConnectivityNoActiveNetwork));
         }
 
         var capabilities = connectivity.GetNetworkCapabilities(network);
         if (capabilities is null)
         {
-            return new Error(DiscoveryErrorCodes.WifiUnavailable, "Не удалось определить возможности сети.");
+            return new Error(
+                DiscoveryErrorCodes.WifiUnavailable,
+                AndroidStringResources.GetRequired(context, PlatformStringKeys.ConnectivityCapabilitiesFailed));
         }
 
         if (capabilities.HasTransport(TransportType.Wifi) || capabilities.HasTransport(TransportType.Ethernet))
@@ -31,6 +37,8 @@ internal static class ConnectivityPrecondition
             return null;
         }
 
-        return new Error(DiscoveryErrorCodes.WifiUnavailable, "Локальная сеть Wi-Fi/Ethernet недоступна.");
+        return new Error(
+            DiscoveryErrorCodes.WifiUnavailable,
+            AndroidStringResources.GetRequired(context, PlatformStringKeys.ConnectivityLanUnavailable));
     }
 }

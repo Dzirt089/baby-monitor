@@ -3,8 +3,10 @@ using System.Security.Cryptography;
 using Android.Content;
 using Android.Content.PM;
 using Android.Util;
+using BabyMonitor.Application.Abstractions.Localization;
 using BabyMonitor.Application.Results;
 using BabyMonitor.Application.Updates;
+using BabyMonitor.Platform.Android.Resources;
 using AndroidUri = global::Android.Net.Uri;
 using Result = BabyMonitor.Application.Results.Result;
 using Signature = Android.Content.PM.Signature;
@@ -47,24 +49,31 @@ public sealed class AndroidApkUpdateInstaller : IUpdateInstaller
     public async Task<Result> InstallAsync(DownloadedUpdatePackage package, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(package);
+        var keepForRetry = false;
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
 
             if (!File.Exists(package.FilePath))
             {
-                return Failure(AppUpdateErrorCodes.InstallFailed, "Файл обновления не найден.");
+                return Failure(
+                    AppUpdateErrorCodes.InstallFailed,
+                    AndroidStringResources.GetRequired(_context, PlatformStringKeys.UpdateApkFileNotFound));
             }
 
             var archive = _packageManager?.GetPackageArchiveInfo(package.FilePath, GetSignatureFlags());
             if (archive is null)
             {
-                return Failure(AppUpdateErrorCodes.InstallFailed, "APK обновления не читается.");
+                return Failure(
+                    AppUpdateErrorCodes.InstallFailed,
+                    AndroidStringResources.GetRequired(_context, PlatformStringKeys.UpdateApkUnreadable));
             }
 
             if (!string.Equals(archive.PackageName, _packageId, StringComparison.Ordinal))
             {
-                return Failure(AppUpdateErrorCodes.PackageMismatch, "Обновление относится к другому приложению.");
+                return Failure(
+                    AppUpdateErrorCodes.PackageMismatch,
+                    AndroidStringResources.GetRequired(_context, PlatformStringKeys.UpdateApkPackageMismatch));
             }
 
             // Cross-check: содержимое APK должно соответствовать манифесту, по которому он скачан.
@@ -75,20 +84,22 @@ public sealed class AndroidApkUpdateInstaller : IUpdateInstaller
             {
                 return Failure(
                     AppUpdateErrorCodes.InstallFailed,
-                    "APK не соответствует манифесту обновления.");
+                    AndroidStringResources.GetRequired(_context, PlatformStringKeys.UpdateApkManifestMismatch));
             }
 
             var installed = _packageManager?.GetPackageInfo(_packageId, GetSignatureFlags());
             if (installed is null)
             {
-                return Failure(AppUpdateErrorCodes.InstallFailed, "Установленное приложение не найдено.");
+                return Failure(
+                    AppUpdateErrorCodes.InstallFailed,
+                    AndroidStringResources.GetRequired(_context, PlatformStringKeys.UpdateApkInstalledNotFound));
             }
 
             if (archiveVersionCode <= PackageInfoVersionCode.Read(installed))
             {
                 return Failure(
                     AppUpdateErrorCodes.DowngradeOrEqual,
-                    "Версия обновления не новее установленной.");
+                    AndroidStringResources.GetRequired(_context, PlatformStringKeys.UpdateApkVersionNotNewer));
             }
 
             var apkSignatures = GetSha256Signatures(archive);
@@ -97,7 +108,7 @@ public sealed class AndroidApkUpdateInstaller : IUpdateInstaller
             {
                 return Failure(
                     AppUpdateErrorCodes.SignatureMismatch,
-                    "Подпись APK не совпадает с установленным приложением.");
+                    AndroidStringResources.GetRequired(_context, PlatformStringKeys.UpdateApkSignatureMismatch));
             }
 
             cancellationToken.ThrowIfCancellationRequested();
@@ -105,16 +116,20 @@ public sealed class AndroidApkUpdateInstaller : IUpdateInstaller
             if (OperatingSystem.IsAndroidVersionAtLeast(26) && _packageManager?.CanRequestPackageInstalls() is false)
             {
                 OpenUnknownSourcesSettings();
+                // APK нужен для повтора установки после включения разрешения: не удаляем его.
+                keepForRetry = true;
                 return Failure(
                     AppUpdateErrorCodes.UnknownSourcesRequired,
-                    "Разрешите установку из неизвестных источников в настройках и повторите.");
+                    AndroidStringResources.GetRequired(_context, PlatformStringKeys.UpdateApkUnknownSourcesRequired));
             }
 
             return await StartInstallerSessionAsync(package.FilePath, cancellationToken).ConfigureAwait(false);
         }
         catch (PackageManager.NameNotFoundException)
         {
-            return Failure(AppUpdateErrorCodes.InstallFailed, "Установленное приложение не найдено.");
+            return Failure(
+                AppUpdateErrorCodes.InstallFailed,
+                AndroidStringResources.GetRequired(_context, PlatformStringKeys.UpdateApkInstalledNotFound));
         }
         catch (OperationCanceledException)
         {
@@ -123,13 +138,18 @@ public sealed class AndroidApkUpdateInstaller : IUpdateInstaller
         catch (Exception exception)
         {
             Log.Warn(LogTag, "APK update check failed: " + exception.GetType().Name);
-            return Failure(AppUpdateErrorCodes.InstallFailed, "Не удалось проверить обновление.");
+            return Failure(
+                AppUpdateErrorCodes.InstallFailed,
+                AndroidStringResources.GetRequired(_context, PlatformStringKeys.UpdateApkCheckFailed));
         }
         finally
         {
-            // Скачанный APK — временный файл кэша: удаляем на любом пути выхода (успех, ранняя
-            // ошибка, отмена, исключение), чтобы данные не оставались в кэше приложения.
-            TryDeleteFile(package.FilePath);
+            // Скачанный APK — временный файл кэша: удаляем на всех путях выхода, кроме
+            // UnknownSourcesRequired, когда файл сохраняется для повтора установки.
+            if (!keepForRetry)
+            {
+                TryDeleteFile(package.FilePath);
+            }
         }
     }
 
@@ -138,7 +158,9 @@ public sealed class AndroidApkUpdateInstaller : IUpdateInstaller
         var installer = _packageManager?.PackageInstaller;
         if (installer is null)
         {
-            return Failure(AppUpdateErrorCodes.InstallerUnavailable, "PackageInstaller недоступен на устройстве.");
+            return Failure(
+                AppUpdateErrorCodes.InstallerUnavailable,
+                AndroidStringResources.GetRequired(_context, PlatformStringKeys.UpdateApkInstallerUnavailable));
         }
 
         var sessionId = -1;
@@ -156,7 +178,9 @@ public sealed class AndroidApkUpdateInstaller : IUpdateInstaller
             if (session is null)
             {
                 AbandonSession(installer, sessionId);
-                return Failure(AppUpdateErrorCodes.InstallerUnavailable, "Не удалось открыть сессию установки.");
+                return Failure(
+                    AppUpdateErrorCodes.InstallerUnavailable,
+                    AndroidStringResources.GetRequired(_context, PlatformStringKeys.UpdateApkSessionOpenFailed));
             }
 
             try
@@ -173,7 +197,9 @@ public sealed class AndroidApkUpdateInstaller : IUpdateInstaller
                 if (statusReceiver?.IntentSender is null)
                 {
                     AbandonSession(installer, sessionId);
-                    return Failure(AppUpdateErrorCodes.InstallerUnavailable, "Не удалось создать статус установки.");
+                    return Failure(
+                        AppUpdateErrorCodes.InstallerUnavailable,
+                        AndroidStringResources.GetRequired(_context, PlatformStringKeys.UpdateApkStatusCreateFailed));
                 }
 
                 session.Commit(statusReceiver.IntentSender);
@@ -196,7 +222,9 @@ public sealed class AndroidApkUpdateInstaller : IUpdateInstaller
         {
             Log.Warn(LogTag, "APK installer session failed: " + exception.GetType().Name);
             AbandonSession(installer, sessionId);
-            return Failure(AppUpdateErrorCodes.InstallFailed, "Не удалось запустить установку обновления.");
+            return Failure(
+                AppUpdateErrorCodes.InstallFailed,
+                AndroidStringResources.GetRequired(_context, PlatformStringKeys.UpdateApkInstallStartFailed));
         }
     }
 

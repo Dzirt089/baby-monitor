@@ -39,6 +39,10 @@ Environment `release` (секреты в репозиторий не попад�
 - `ANDROID_KEY_PASSWORD`
 - `ANDROID_KEYSTORE_PASSWORD`
 
+Подписанная сборка AAB (как и APK) также требует repo/environment variable
+`RELEASE_SIGNING_CERT_SHA256` — SHA-256 сертификата release keystore для pinning подписи
+(см. [release-runbook.md](release-runbook.md)); без неё release job падает до публикации.
+
 AAB собирается в release workflow (см. `.github/workflows/release.yml`). Артефакты:
 
 - `release-dry-run-aab` — диагностический unsigned AAB (только `workflow_dispatch`), хранение

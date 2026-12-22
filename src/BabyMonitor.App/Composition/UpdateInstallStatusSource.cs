@@ -31,6 +31,11 @@ internal sealed class UpdateInstallStatusSource : IUpdateInstallStatusSource, ID
     /// <inheritdoc />
     public UpdateInstallOutcome? TakeLastOutcome()
     {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return null;
+        }
+
         var snapshot = _store.TakeLastStatus();
         return snapshot is null ? null : MapOutcome(snapshot.Value.Status);
     }
@@ -48,6 +53,11 @@ internal sealed class UpdateInstallStatusSource : IUpdateInstallStatusSource, ID
 
     private void OnPlatformStatusChanged(object? sender, UpdateInstallStatusChangedEventArgs args)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+
         var outcome = MapOutcome(args.Status);
         if (outcome is null)
         {
@@ -61,8 +71,14 @@ internal sealed class UpdateInstallStatusSource : IUpdateInstallStatusSource, ID
             return;
         }
 
-        _store.Clear();
-        handler.Invoke(this, new UpdateInstallOutcomeEventArgs(outcome.Value));
+        var delivery = new UpdateInstallOutcomeEventArgs(outcome.Value);
+        handler.Invoke(this, delivery);
+        if (delivery.Accepted && Volatile.Read(ref _disposed) == 0)
+        {
+            // Persisted-статус очищаем только после принятой live-доставки и только тот снимок,
+            // который совпал по статусу и времени записи с доставленным (защита от гонки с новой записью).
+            _store.Clear(args.Status, args.RecordedAt);
+        }
     }
 
     private static UpdateInstallOutcome? MapOutcome(UpdateInstallStatus status) => status switch

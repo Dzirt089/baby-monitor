@@ -63,6 +63,12 @@ public sealed record SessionHealth
     /// <summary>Воспроизведение активно (истинно только для Parent).</summary>
     public bool PlaybackActive { get; }
 
-    /// <summary>Пользователь должен слышать звук: control здоров и media flow подтверждён.</summary>
-    public bool IsUserHearingAudio => Control is SessionChannelState.Connected && Media is AudioFlowState.Flowing;
+    /// <summary>
+    /// Пользователь должен слышать звук: control здоров, media flow подтверждён и playback активен
+    /// (у Child без playback слышимость не утверждается).
+    /// </summary>
+    public bool IsUserHearingAudio =>
+        Control is SessionChannelState.Connected
+        && Media is AudioFlowState.Flowing
+        && PlaybackActive;
 }

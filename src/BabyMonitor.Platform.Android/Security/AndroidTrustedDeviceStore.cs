@@ -1,10 +1,12 @@
 using System.Text.Json;
 using Android.Content;
 using Android.Util;
+using BabyMonitor.Application.Abstractions.Localization;
 using BabyMonitor.Application.Abstractions.Security;
 using BabyMonitor.Application.Pairing;
 using BabyMonitor.Application.Results;
 using BabyMonitor.Domain.Devices;
+using BabyMonitor.Platform.Android.Resources;
 using AppResult = BabyMonitor.Application.Results.Result;
 
 namespace BabyMonitor.Platform.Android.Security;
@@ -19,7 +21,10 @@ public sealed class AndroidTrustedDeviceStore : ITrustedDeviceStore
     private const string DevicesKey = "trusted_devices_v1";
     private const string LogTag = "BabyMonitor.Security";
 
-    private readonly object _sync = new();
+    // Все экземпляры работают с одним SharedPreferences (PreferencesName), поэтому
+    // чтение-изменение-запись сериализуется общим static lock, а не instance-полем.
+    private static readonly object PreferencesLock = new();
+    private readonly Context _context;
     private readonly ISharedPreferences _preferences;
 
     /// <summary>Создаёт store поверх private SharedPreferences приложения.</summary>
@@ -28,6 +33,7 @@ public sealed class AndroidTrustedDeviceStore : ITrustedDeviceStore
     {
         ArgumentNullException.ThrowIfNull(context);
         var applicationContext = context.ApplicationContext ?? context;
+        _context = applicationContext;
         _preferences = applicationContext.GetSharedPreferences(PreferencesName, FileCreationMode.Private)
             ?? throw new ArgumentException("SharedPreferences недоступны.", nameof(context));
     }
@@ -37,31 +43,43 @@ public sealed class AndroidTrustedDeviceStore : ITrustedDeviceStore
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(fingerprintSha256);
         cancellationToken.ThrowIfCancellationRequested();
-        lock (_sync)
-        {
-            var loaded = Load();
-            if (!loaded.IsSuccess)
+        return Task.Run(
+            () =>
             {
-                return Task.FromResult(Result<PairedDevice?>.Failure(loaded.Error!));
-            }
+                lock (PreferencesLock)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var loaded = Load();
+                    if (!loaded.IsSuccess)
+                    {
+                        return Result<PairedDevice?>.Failure(loaded.Error!);
+                    }
 
-            var match = loaded.Value.FirstOrDefault(device =>
-                string.Equals(device.PeerIdentity.FingerprintSha256, fingerprintSha256, StringComparison.Ordinal));
-            return Task.FromResult(Result<PairedDevice?>.Success(match));
-        }
+                    var match = loaded.Value.FirstOrDefault(device =>
+                        string.Equals(device.PeerIdentity.FingerprintSha256, fingerprintSha256, StringComparison.Ordinal));
+                    return Result<PairedDevice?>.Success(match);
+                }
+            },
+            cancellationToken);
     }
 
     /// <inheritdoc />
     public Task<Result<IReadOnlyList<PairedDevice>>> GetAllAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        lock (_sync)
-        {
-            var loaded = Load();
-            return Task.FromResult(loaded.IsSuccess
-                ? Result<IReadOnlyList<PairedDevice>>.Success(loaded.Value)
-                : Result<IReadOnlyList<PairedDevice>>.Failure(loaded.Error!));
-        }
+        return Task.Run(
+            () =>
+            {
+                lock (PreferencesLock)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var loaded = Load();
+                    return loaded.IsSuccess
+                        ? Result<IReadOnlyList<PairedDevice>>.Success(loaded.Value)
+                        : Result<IReadOnlyList<PairedDevice>>.Failure(loaded.Error!);
+                }
+            },
+            cancellationToken);
     }
 
     /// <inheritdoc />
@@ -69,23 +87,29 @@ public sealed class AndroidTrustedDeviceStore : ITrustedDeviceStore
     {
         ArgumentNullException.ThrowIfNull(device);
         cancellationToken.ThrowIfCancellationRequested();
-        lock (_sync)
-        {
-            var loaded = Load();
-            if (!loaded.IsSuccess)
+        return Task.Run(
+            () =>
             {
-                return Task.FromResult(AppResult.Failure(loaded.Error!));
-            }
+                lock (PreferencesLock)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var loaded = Load();
+                    if (!loaded.IsSuccess)
+                    {
+                        return AppResult.Failure(loaded.Error!);
+                    }
 
-            var devices = loaded.Value
-                .Where(existing => !string.Equals(
-                    existing.PeerIdentity.FingerprintSha256,
-                    device.PeerIdentity.FingerprintSha256,
-                    StringComparison.Ordinal))
-                .ToList();
-            devices.Add(device);
-            return Task.FromResult(Persist(devices));
-        }
+                    var devices = loaded.Value
+                        .Where(existing => !string.Equals(
+                            existing.PeerIdentity.FingerprintSha256,
+                            device.PeerIdentity.FingerprintSha256,
+                            StringComparison.Ordinal))
+                        .ToList();
+                    devices.Add(device);
+                    return Persist(devices);
+                }
+            },
+            cancellationToken);
     }
 
     /// <inheritdoc />
@@ -93,28 +117,34 @@ public sealed class AndroidTrustedDeviceStore : ITrustedDeviceStore
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(fingerprintSha256);
         cancellationToken.ThrowIfCancellationRequested();
-        lock (_sync)
-        {
-            var loaded = Load();
-            if (!loaded.IsSuccess)
+        return Task.Run(
+            () =>
             {
-                return Task.FromResult(AppResult.Failure(loaded.Error!));
-            }
+                lock (PreferencesLock)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var loaded = Load();
+                    if (!loaded.IsSuccess)
+                    {
+                        return AppResult.Failure(loaded.Error!);
+                    }
 
-            var devices = loaded.Value
-                .Where(device => !string.Equals(
-                    device.PeerIdentity.FingerprintSha256,
-                    fingerprintSha256,
-                    StringComparison.Ordinal))
-                .ToList();
-            return Task.FromResult(Persist(devices));
-        }
+                    var devices = loaded.Value
+                        .Where(device => !string.Equals(
+                            device.PeerIdentity.FingerprintSha256,
+                            fingerprintSha256,
+                            StringComparison.Ordinal))
+                        .ToList();
+                    return Persist(devices);
+                }
+            },
+            cancellationToken);
     }
 
     /// <inheritdoc />
     public async Task<Result<bool>> IsTrustedAsync(string fingerprintSha256, CancellationToken cancellationToken)
     {
-        var found = await FindAsync(fingerprintSha256, cancellationToken);
+        var found = await FindAsync(fingerprintSha256, cancellationToken).ConfigureAwait(false);
         return found.IsSuccess
             ? Result<bool>.Success(found.Value is not null)
             : Result<bool>.Failure(found.Error!);
@@ -226,8 +256,10 @@ public sealed class AndroidTrustedDeviceStore : ITrustedDeviceStore
         }
     }
 
-    private static Error StoreFailure() =>
-        new(PairingErrorCodes.StoreFailed, "Не удалось прочитать/сохранить trusted devices.");
+    private Error StoreFailure() =>
+        new(
+            PairingErrorCodes.StoreFailed,
+            AndroidStringResources.GetRequired(_context, PlatformStringKeys.SecurityTrustedStoreFailed));
 
     private sealed class TrustedDeviceDto
     {

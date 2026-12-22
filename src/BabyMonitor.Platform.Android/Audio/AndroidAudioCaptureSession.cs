@@ -1,6 +1,7 @@
 using Android.Media;
 using Android.Util;
 using BabyMonitor.Application.Abstractions.Audio;
+using BabyMonitor.Application.Abstractions.Localization;
 using BabyMonitor.Application.Results;
 using AppAudioFormat = BabyMonitor.Application.Abstractions.Audio.AudioFormat;
 
@@ -28,21 +29,29 @@ internal sealed class AndroidAudioCaptureSession : IAudioCaptureSession
 
     private readonly AudioRecord _record;
     private readonly AppAudioFormat _format;
+    private readonly Func<string, string> _resolveString;
     private readonly BoundedAudioFrameBuffer _buffer;
     private readonly CancellationTokenSource _stopCancellation = new();
     private readonly object _stopGate = new();
     private readonly byte[] _readBuffer;
     private Task? _readLoop;
     private Task? _stopTask;
+    private Task? _deferredRelease;
     private Error? _fault;
     private int _disposed;
 
-    internal AndroidAudioCaptureSession(AudioRecord record, AppAudioFormat format, int capacityFrames)
+    internal AndroidAudioCaptureSession(
+        AudioRecord record,
+        AppAudioFormat format,
+        int capacityFrames,
+        Func<string, string> resolveString)
     {
         ArgumentNullException.ThrowIfNull(record);
         ArgumentNullException.ThrowIfNull(format);
+        ArgumentNullException.ThrowIfNull(resolveString);
         _record = record;
         _format = format;
+        _resolveString = resolveString;
         _buffer = new BoundedAudioFrameBuffer(capacityFrames, format.Frame20MsBytes);
         _readBuffer = new byte[format.Frame20MsBytes];
     }
@@ -65,14 +74,14 @@ internal sealed class AndroidAudioCaptureSession : IAudioCaptureSession
             Log.Warn(LogTag, "AudioRecord.StartRecording failed: " + exception.GetType().Name);
             return new Error(
                 AudioErrorCodes.CaptureUnavailable,
-                "Не удалось включить запись микрофона.");
+                _resolveString(PlatformStringKeys.AudioCaptureRecordStartFailed));
         }
 
         if (_record.RecordingState != RecordState.Recording)
         {
             return new Error(
                 AudioErrorCodes.CaptureUnavailable,
-                "Микрофон не перешёл в состояние записи.");
+                _resolveString(PlatformStringKeys.AudioCaptureRecordStateFailed));
         }
 
         _readLoop = Task.Run(ReadLoopAsync);
@@ -112,9 +121,13 @@ internal sealed class AndroidAudioCaptureSession : IAudioCaptureSession
     /// <inheritdoc />
     public Task StopAsync(CancellationToken cancellationToken) =>
         // Идемпотентность: повторный Stop/Stop после Dispose ждёт уже запущенную очистку.
+        // StopAsync остаётся bounded: отложенная очистка после таймаута здесь не ожидается.
         GetStopTask().WaitAsync(cancellationToken);
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Останавливает сессию и ограниченно (StopTimeout) дожидается отложенного освобождения
+    /// ресурсов, если фоновый read loop не завершился вовремя. Повторный вызов идемпотентен.
+    /// </summary>
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 1)
@@ -123,6 +136,25 @@ internal sealed class AndroidAudioCaptureSession : IAudioCaptureSession
         }
 
         await GetStopTask().ConfigureAwait(false);
+
+        // StopCoreAsync сохраняет задачу отложенной очистки до завершения _stopTask,
+        // поэтому после await GetStopTask() поле можно читать без дополнительной синхронизации.
+        var deferredRelease = _deferredRelease;
+        if (deferredRelease is not null)
+        {
+            try
+            {
+                await deferredRelease.WaitAsync(StopTimeout).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                Log.Warn(LogTag, "Deferred audio release did not complete in time.");
+            }
+            catch (Exception exception)
+            {
+                Log.Warn(LogTag, "Deferred audio release failed: " + exception.GetType().Name);
+            }
+        }
     }
 
     private Task GetStopTask()
@@ -158,10 +190,40 @@ internal sealed class AndroidAudioCaptureSession : IAudioCaptureSession
             }
             catch (TimeoutException)
             {
-                Log.Warn(LogTag, "AudioRecord read loop did not stop in time.");
+                Log.Warn(LogTag, "AudioRecord read loop did not stop in time; deferring release until it exits.");
+                _buffer.Complete();
+                // Задача очистки сохраняется в поле: DisposeAsync ограниченно дождётся её,
+                // а StopAsync остаётся bounded и не ждёт выхода зависшего loop.
+                _deferredRelease = ReleaseAfterLoopAsync(_readLoop);
+                return;
+            }
+            catch (Exception exception)
+            {
+                // Ошибка уже завершившегося loop должна наблюдаться, но не мешать освобождению ресурсов.
+                Log.Warn(LogTag, "AudioRecord read loop faulted during stop: " + exception.GetType().Name);
             }
         }
 
+        ReleaseNativeResources();
+    }
+
+    private async Task ReleaseAfterLoopAsync(Task readLoop)
+    {
+        try
+        {
+            await readLoop.ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            // Continuation не должен ронять очистку: loop мог упасть, в том числе ObjectDisposedException.
+            Log.Warn(LogTag, "AudioRecord read loop faulted after stop timeout: " + exception.GetType().Name);
+        }
+
+        ReleaseNativeResources();
+    }
+
+    private void ReleaseNativeResources()
+    {
         _buffer.Complete();
 
         try
@@ -174,8 +236,23 @@ internal sealed class AndroidAudioCaptureSession : IAudioCaptureSession
         }
         finally
         {
-            _record.Dispose();
-            _stopCancellation.Dispose();
+            try
+            {
+                _record.Dispose();
+            }
+            catch (Exception exception)
+            {
+                Log.Warn(LogTag, "AudioRecord dispose failed: " + exception.GetType().Name);
+            }
+
+            try
+            {
+                _stopCancellation.Dispose();
+            }
+            catch (Exception exception)
+            {
+                Log.Warn(LogTag, "Stop cancellation dispose failed: " + exception.GetType().Name);
+            }
         }
     }
 
@@ -219,7 +296,7 @@ internal sealed class AndroidAudioCaptureSession : IAudioCaptureSession
                         {
                             SetFault(
                                 AudioErrorCodes.CaptureUnavailable,
-                                "Микрофон не отдаёт данные записи.",
+                                _resolveString(PlatformStringKeys.AudioCaptureNoData),
                                 "result=0 repeated");
                             readFailed = true;
                             break;
@@ -278,7 +355,7 @@ internal sealed class AndroidAudioCaptureSession : IAudioCaptureSession
     private void SetFault(int nativeResult) =>
         SetFault(
             AudioErrorCodes.AdapterFailed,
-            "Захват звука прерван ошибкой устройства.",
+            _resolveString(PlatformStringKeys.AudioCaptureDeviceError),
             "result=" + nativeResult);
 
     private void SetFault(string errorCode, string userMessage, string reason)

@@ -15,8 +15,6 @@ namespace BabyMonitor.Application.Updates;
 /// </remarks>
 public sealed class AppUpdateCoordinator
 {
-    private const int SupportedSchemaVersion = 1;
-
     /// <summary>Интервал не чаще которого выполняется автоматическая проверка.</summary>
     private static readonly TimeSpan AutoCheckInterval = TimeSpan.FromHours(24);
 
@@ -126,7 +124,7 @@ public sealed class AppUpdateCoordinator
             }
 
             var manifest = manifestResult.Value;
-            if (manifest.SchemaVersion != SupportedSchemaVersion)
+            if (manifest.SchemaVersion != AppUpdateManifestValidator.SupportedSchemaVersion)
             {
                 return Result<AppUpdateInfo?>.Failure(new Error(
                     AppUpdateErrorCodes.UnsupportedSchema,

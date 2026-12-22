@@ -22,6 +22,15 @@ public sealed class UpdateInstallOutcomeEventArgs : EventArgs
 
     /// <summary>Итог установки.</summary>
     public UpdateInstallOutcome Outcome { get; }
+
+    /// <summary>
+    /// Признак фактического принятия исхода подписчиком. Источник очищает persisted-статус
+    /// только при <see langword="true"/>.
+    /// </summary>
+    public bool Accepted { get; private set; }
+
+    /// <summary>Отмечает, что подписчик применил исход установки.</summary>
+    public void MarkAccepted() => Accepted = true;
 }
 
 /// <summary>
@@ -30,7 +39,10 @@ public sealed class UpdateInstallOutcomeEventArgs : EventArgs
 /// </summary>
 public interface IUpdateInstallStatusSource
 {
-    /// <summary>Live-итог установки изменился (может подниматься с фонового потока).</summary>
+    /// <summary>
+    /// Live-итог установки изменился (может подниматься с фонового потока). Подписчик, применивший
+    /// исход, отмечает это через <see cref="UpdateInstallOutcomeEventArgs.MarkAccepted"/>.
+    /// </summary>
     event EventHandler<UpdateInstallOutcomeEventArgs>? OutcomeChanged;
 
     /// <summary>

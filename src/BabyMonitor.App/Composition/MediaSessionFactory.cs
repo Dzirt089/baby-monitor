@@ -12,6 +12,7 @@ using BabyMonitor.Platform.Android.Audio;
 using BabyMonitor.Platform.Android.Connectivity;
 using BabyMonitor.Platform.Android.Discovery;
 using BabyMonitor.Platform.Android.Permissions;
+using BabyMonitor.Platform.Android.Resources;
 using BabyMonitor.Platform.Android.Security;
 
 namespace BabyMonitor.App.Composition;
@@ -28,7 +29,7 @@ internal sealed class MediaSessionFactory : IMonitoringMediaSessionFactory
     private const string MediaLogTag = "BabyMonitor.Media";
 
     private readonly Context _context;
-    private readonly IPairingKeyStore _keyStore = new AndroidKeystorePairingKeyStore();
+    private readonly IPairingKeyStore _keyStore;
     private readonly AndroidTrustedDeviceStore _trustedStore;
     private readonly TimeProvider _timeProvider = TimeProvider.System;
     private readonly IAudioDetectionSettings? _detectionSettings;
@@ -51,6 +52,8 @@ internal sealed class MediaSessionFactory : IMonitoringMediaSessionFactory
     {
         ArgumentNullException.ThrowIfNull(context);
         _context = context.ApplicationContext ?? context;
+        _keyStore = new AndroidKeystorePairingKeyStore(
+            name => AndroidStringResources.GetRequired(_context, name));
         _trustedStore = new AndroidTrustedDeviceStore(_context);
         _detectionSettings = detectionSettings;
         _crySettings = crySettings;

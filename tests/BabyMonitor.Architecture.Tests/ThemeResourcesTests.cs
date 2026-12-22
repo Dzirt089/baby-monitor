@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 
@@ -61,10 +62,15 @@ public sealed class ThemeResourcesTests
     public void Manifest_использует_тему_Theme_BabyMonitor()
     {
         var manifest = XDocument.Load(ArchitectureTestSupport.GetPathFromRoot("src/BabyMonitor.App/AndroidManifest.xml"));
-        var application = manifest.Root?.Elements().SingleOrDefault(element => element.Name.LocalName == "application");
-
-        Assert.NotNull(application);
-        var theme = (string?)application!.Attribute(AndroidNamespace + "theme");
+        var applications = manifest.Root?
+            .Elements()
+            .Where(element => element.Name.LocalName == "application")
+            .ToList() ?? [];
+        Assert.True(
+            applications.Count == 1,
+            $"AndroidManifest.xml: ожидался ровно один <application>, найдено {applications.Count}.");
+        var application = applications[0];
+        var theme = (string?)application.Attribute(AndroidNamespace + "theme");
 
         Assert.True(
             string.Equals(theme, "@style/Theme.BabyMonitor", StringComparison.Ordinal),
@@ -259,11 +265,11 @@ public sealed class ThemeResourcesTests
             Assert.True(File.Exists(path), $"Файл темы не найден: {relativePath}.");
             var style = LoadStyle(path, "Theme.BabyMonitor");
             Assert.NotNull(style);
-            var item = style!.Elements().SingleOrDefault(element =>
-                element.Name.LocalName == "item"
-                && string.Equals((string?)element.Attribute("name"), "android:windowLightNavigationBar", StringComparison.Ordinal));
-            Assert.True(item is not null, $"{relativePath}: нет android:windowLightNavigationBar.");
-            Assert.Equal(expected, item!.Value.Trim());
+            var items = FindStyleItems(style!, "android:windowLightNavigationBar");
+            Assert.True(
+                items.Count == 1,
+                $"{relativePath}: ожидался ровно один item android:windowLightNavigationBar, найдено {items.Count}.");
+            Assert.Equal(expected, items[0].Value.Trim());
         }
 
         // API 24–26 не знают атрибута: в базовых values/values-night его быть не должно.
@@ -273,9 +279,168 @@ public sealed class ThemeResourcesTests
             "src/BabyMonitor.App/Resources/values-night/themes.xml",
         })
         {
-            var text = File.ReadAllText(ArchitectureTestSupport.GetPathFromRoot(relativePath));
-            Assert.DoesNotContain("windowLightNavigationBar", text, StringComparison.Ordinal);
+            var document = XDocument.Load(ArchitectureTestSupport.GetPathFromRoot(relativePath));
+            var hasItem = document
+                .Descendants()
+                .Any(element => element.Name.LocalName == "item"
+                    && string.Equals(
+                        (string?)element.Attribute("name"),
+                        "android:windowLightNavigationBar",
+                        StringComparison.Ordinal));
+            Assert.False(
+                hasItem,
+                $"{relativePath}: item android:windowLightNavigationBar допустим только в values-v27/values-night-v27.");
         }
+    }
+
+    [Fact]
+    public void Базовая_тема_API24_26_задаёт_тёмный_navigationBarColor_без_windowLightNavigationBar()
+    {
+        var violations = new List<string>();
+        foreach (var (themePath, colorsPath) in new[]
+                 {
+                     (
+                         "src/BabyMonitor.App/Resources/values/themes.xml",
+                         "src/BabyMonitor.App/Resources/values/colors.xml"),
+                     (
+                         "src/BabyMonitor.App/Resources/values-night/themes.xml",
+                         "src/BabyMonitor.App/Resources/values-night/colors.xml"),
+                 })
+        {
+            var fullThemePath = ArchitectureTestSupport.GetPathFromRoot(themePath);
+            Assert.True(File.Exists(fullThemePath), $"Файл темы не найден: {themePath}.");
+
+            var style = LoadStyle(fullThemePath, "Theme.BabyMonitor");
+            if (style is null)
+            {
+                violations.Add($"{themePath}: не найден style Theme.BabyMonitor");
+                continue;
+            }
+
+            var lightNavigationBarItems = FindStyleItems(style, "android:windowLightNavigationBar");
+            if (lightNavigationBarItems.Count > 0)
+            {
+                violations.Add(
+                    $"{themePath}: item android:windowLightNavigationBar допустим только в values-v27/values-night-v27 " +
+                    $"(найдено {lightNavigationBarItems.Count})");
+            }
+
+            var navigationBarItems = FindStyleItems(style, "android:navigationBarColor");
+            if (navigationBarItems.Count == 0)
+            {
+                violations.Add($"{themePath}: не задан android:navigationBarColor");
+                continue;
+            }
+
+            if (navigationBarItems.Count > 1)
+            {
+                violations.Add(
+                    $"{themePath}: item android:navigationBarColor дублируется ({navigationBarItems.Count})");
+                continue;
+            }
+
+            var navigationBarColor = navigationBarItems[0].Value.Trim();
+            if (string.IsNullOrWhiteSpace(navigationBarColor))
+            {
+                violations.Add($"{themePath}: пустой android:navigationBarColor");
+                continue;
+            }
+
+            if (!TryResolveColorLuminance(navigationBarColor!, colorsPath, out var luminance))
+            {
+                violations.Add($"{themePath}: не удалось разрешить цвет navigationBarColor=\"{navigationBarColor}\"");
+                continue;
+            }
+
+            if (luminance >= 0.5)
+            {
+                violations.Add(
+                    $"{themePath}: navigationBarColor=\"{navigationBarColor}\" слишком светлый " +
+                    $"(luminance={luminance.ToString("F2", CultureInfo.InvariantCulture)}); " +
+                    "на API 24–26 нужен тёмный фон под светлые системные иконки");
+            }
+        }
+
+        Assert.True(
+            violations.Count == 0,
+            "Базовая тема для API 24–26 должна задавать тёмный navigationBarColor без windowLightNavigationBar: " +
+            ArchitectureTestSupport.FormatList(violations));
+    }
+
+    private static bool TryResolveColorLuminance(
+        string value,
+        string colorsRelativePath,
+        out double luminance)
+    {
+        luminance = 0;
+        string? hex;
+
+        if (value.StartsWith("@color/", StringComparison.Ordinal))
+        {
+            var token = value["@color/".Length..].Trim();
+            var colorsPath = ArchitectureTestSupport.GetPathFromRoot(colorsRelativePath);
+            if (!File.Exists(colorsPath))
+            {
+                return false;
+            }
+
+            hex = XDocument.Load(colorsPath)
+                .Descendants()
+                .Where(element => element.Name.LocalName == "color"
+                    && string.Equals((string?)element.Attribute("name"), token, StringComparison.Ordinal))
+                .Select(element => element.Value.Trim())
+                .LastOrDefault();
+            if (string.IsNullOrWhiteSpace(hex))
+            {
+                return false;
+            }
+        }
+        else if (value.StartsWith('#'))
+        {
+            hex = value;
+        }
+        else if (string.Equals(value, "@android:color/black", StringComparison.Ordinal))
+        {
+            return true;
+        }
+        else
+        {
+            return false;
+        }
+
+        var digits = hex!.TrimStart('#');
+        if (digits.Length == 8)
+        {
+            digits = digits[2..];
+        }
+        else if (digits.Length == 4)
+        {
+            digits = digits[1..];
+        }
+
+        if (digits.Length == 3)
+        {
+            digits = string.Concat(digits[0], digits[0], digits[1], digits[1], digits[2], digits[2]);
+        }
+
+        if (digits.Length != 6
+            || !int.TryParse(digits[..2], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var red)
+            || !int.TryParse(digits[2..4], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var green)
+            || !int.TryParse(digits[4..6], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var blue))
+        {
+            return false;
+        }
+
+        static double Linearize(int channel)
+        {
+            var normalized = channel / 255.0;
+            return normalized <= 0.04045
+                ? normalized / 12.92
+                : Math.Pow((normalized + 0.055) / 1.055, 2.4);
+        }
+
+        luminance = 0.2126 * Linearize(red) + 0.7152 * Linearize(green) + 0.0722 * Linearize(blue);
+        return true;
     }
 
     [Fact]
@@ -492,9 +657,19 @@ public sealed class ThemeResourcesTests
         Assert.Contains("ApplyKeepScreenOn();", source, StringComparison.Ordinal);
     }
 
-    private static XElement? FindById(XDocument document, string id) =>
-        document.Descendants().SingleOrDefault(element =>
-            string.Equals((string?)element.Attribute(AndroidNamespace + "id"), id, StringComparison.Ordinal));
+    private static XElement? FindById(XDocument document, string id)
+    {
+        var matches = document.Descendants()
+            .Where(element => string.Equals(
+                (string?)element.Attribute(AndroidNamespace + "id"),
+                id,
+                StringComparison.Ordinal))
+            .ToList();
+        Assert.True(
+            matches.Count <= 1,
+            $"XML: id {id} должен быть уникальным, найдено {matches.Count} элементов.");
+        return matches.Count == 1 ? matches[0] : null;
+    }
 
     [Fact]
     public void Строки_ошибок_не_содержат_технический_код()
@@ -529,8 +704,10 @@ public sealed class ThemeResourcesTests
             ("activity_diagnostics.xml", "@+id/diagnostics_error", "polite"),
         })
         {
-            var element = LoadLayout(fileName).Descendants().SingleOrDefault(candidate =>
-                string.Equals((string?)candidate.Attribute(AndroidNamespace + "id"), id, StringComparison.Ordinal));
+            var element = FindSingleElement(
+                LoadLayout(fileName).Descendants().Where(candidate =>
+                    string.Equals((string?)candidate.Attribute(AndroidNamespace + "id"), id, StringComparison.Ordinal)),
+                $"{fileName}:{id}");
             if (element is null)
             {
                 violations.Add($"{fileName}: не найден элемент {id}");
@@ -554,9 +731,11 @@ public sealed class ThemeResourcesTests
     public void Поле_вставки_QR_использует_подсказку_и_маскирование()
     {
         var layout = LoadLayout("activity_pairing.xml");
-        var paste = layout.Descendants().SingleOrDefault(element =>
-            element.Name.LocalName == "EditText"
-            && string.Equals((string?)element.Attribute(AndroidNamespace + "id"), "@+id/pairing_paste", StringComparison.Ordinal));
+        var paste = FindSingleElement(
+            layout.Descendants().Where(element =>
+                element.Name.LocalName == "EditText"
+                && string.Equals((string?)element.Attribute(AndroidNamespace + "id"), "@+id/pairing_paste", StringComparison.Ordinal)),
+            "activity_pairing.xml: EditText @+id/pairing_paste");
         Assert.NotNull(paste);
         Assert.Equal("@string/pairing_paste_field_hint", (string?)paste!.Attribute(AndroidNamespace + "hint"));
         Assert.Equal("textPassword", (string?)paste.Attribute(AndroidNamespace + "inputType"));
@@ -573,9 +752,11 @@ public sealed class ThemeResourcesTests
     [Fact]
     public void Подсказка_камеры_имеет_читаемую_подложку()
     {
-        var hint = LoadLayout("activity_pairing.xml").Descendants().SingleOrDefault(element =>
-            element.Name.LocalName == "TextView"
-            && string.Equals((string?)element.Attribute(AndroidNamespace + "id"), "@+id/pairing_camera_hint", StringComparison.Ordinal));
+        var hint = FindSingleElement(
+            LoadLayout("activity_pairing.xml").Descendants().Where(element =>
+                element.Name.LocalName == "TextView"
+                && string.Equals((string?)element.Attribute(AndroidNamespace + "id"), "@+id/pairing_camera_hint", StringComparison.Ordinal)),
+            "activity_pairing.xml: TextView @+id/pairing_camera_hint");
         Assert.NotNull(hint);
         Assert.Equal("@drawable/bg_camera_hint_scrim", (string?)hint!.Attribute(AndroidNamespace + "background"));
         Assert.False(string.IsNullOrWhiteSpace((string?)hint.Attribute(AndroidNamespace + "padding")));
@@ -687,9 +868,9 @@ public sealed class ThemeResourcesTests
             var path = ArchitectureTestSupport.GetPathFromRoot(relativePath);
             Assert.True(File.Exists(path), $"Drawable не найден: {path}.");
 
-            var ripple = XDocument.Load(path)
-                .Descendants()
-                .SingleOrDefault(element => element.Name.LocalName == "ripple");
+            var ripple = FindSingleElement(
+                XDocument.Load(path).Descendants().Where(element => element.Name.LocalName == "ripple"),
+                $"{relativePath}: ripple");
             var color = ripple is null ? null : (string?)ripple.Attribute(AndroidNamespace + "color");
             if (!string.Equals(color, expectedToken, StringComparison.Ordinal))
             {
@@ -706,19 +887,60 @@ public sealed class ThemeResourcesTests
     private static XDocument LoadLayout(string fileName) =>
         XDocument.Load(ArchitectureTestSupport.GetPathFromRoot("src/BabyMonitor.App/Resources/layout/" + fileName));
 
-    private static XElement? LoadStyle(string xmlPath, string styleName) =>
-        XDocument.Load(xmlPath)
-            .Descendants()
-            .Where(element => element.Name.LocalName == "style")
-            .SingleOrDefault(element => string.Equals((string?)element.Attribute("name"), styleName, StringComparison.Ordinal));
+    private static XElement? FindSingleElement(IEnumerable<XElement> elements, string description)
+    {
+        var matches = elements.ToList();
+        Assert.True(
+            matches.Count <= 1,
+            $"{description}: ожидался один элемент, найдено {matches.Count}; дубликат недопустим.");
+        return matches.Count == 1 ? matches[0] : null;
+    }
 
-    private static Dictionary<string, string> LoadStrings() =>
-        XDocument.Load(ArchitectureTestSupport.GetPathFromRoot("src/BabyMonitor.App/Resources/values/strings.xml"))
+    private static IReadOnlyList<XElement> FindStyleItems(XElement style, string itemName) =>
+        style.Elements()
+            .Where(element => element.Name.LocalName == "item"
+                && string.Equals(
+                    (string?)element.Attribute("name"),
+                    itemName,
+                    StringComparison.Ordinal))
+            .ToList();
+
+    private static XElement? LoadStyle(string xmlPath, string styleName)
+    {
+        var matches = XDocument.Load(xmlPath)
+            .Descendants()
+            .Where(element => element.Name.LocalName == "style"
+                && string.Equals((string?)element.Attribute("name"), styleName, StringComparison.Ordinal))
+            .ToList();
+        Assert.True(
+            matches.Count <= 1,
+            $"{xmlPath}: style '{styleName}' должен быть уникальным, найдено {matches.Count}.");
+        return matches.Count == 1 ? matches[0] : null;
+    }
+
+    private static Dictionary<string, string> LoadStrings()
+    {
+        var entries = XDocument.Load(
+                ArchitectureTestSupport.GetPathFromRoot("src/BabyMonitor.App/Resources/values/strings.xml"))
             .Descendants()
             .Where(element => element.Name.LocalName == "string")
             .Select(element => (Name: (string?)element.Attribute("name"), Value: element.Value))
             .Where(item => !string.IsNullOrWhiteSpace(item.Name))
-            .ToDictionary(item => item.Name!, item => item.Value, StringComparer.Ordinal);
+            .ToList();
+
+        var duplicates = entries
+            .GroupBy(item => item.Name!, StringComparer.Ordinal)
+            .Where(group => group.Count() > 1)
+            .Select(group => group.Key)
+            .OrderBy(name => name, StringComparer.Ordinal)
+            .ToList();
+        Assert.True(
+            duplicates.Count == 0,
+            "strings.xml: дубликаты строк недопустимы: " +
+            ArchitectureTestSupport.FormatList(duplicates));
+
+        return entries.ToDictionary(item => item.Name!, item => item.Value, StringComparer.Ordinal);
+    }
 
     private static bool IsAllCaps(string value)
     {

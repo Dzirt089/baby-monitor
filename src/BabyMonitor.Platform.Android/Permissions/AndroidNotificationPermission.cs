@@ -1,7 +1,9 @@
 using Android.Content;
 using Android.Content.PM;
+using BabyMonitor.Application.Abstractions.Localization;
 using BabyMonitor.Application.Abstractions.Monitoring;
 using BabyMonitor.Application.Results;
+using BabyMonitor.Platform.Android.Resources;
 
 namespace BabyMonitor.Platform.Android.Permissions;
 
@@ -50,6 +52,6 @@ public sealed class AndroidNotificationPermission : INotificationPermission
             ? Result<bool>.Success(true)
             : Result<bool>.Failure(new Error(
                 ForegroundSessionErrorCodes.NotificationPermissionDenied,
-                "Нет разрешения на уведомления: невозможно показать состояние и кнопку «Остановить»."));
+                AndroidStringResources.GetRequired(_context, PlatformStringKeys.PermissionNotificationDenied)));
     }
 }

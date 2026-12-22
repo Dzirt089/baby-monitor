@@ -2,7 +2,9 @@ using Android.Content;
 using Android.Media;
 using Android.Util;
 using BabyMonitor.Application.Abstractions.Audio;
+using BabyMonitor.Application.Abstractions.Localization;
 using BabyMonitor.Application.Results;
+using BabyMonitor.Platform.Android.Resources;
 
 namespace BabyMonitor.Platform.Android.Audio;
 
@@ -49,7 +51,7 @@ public sealed class AndroidAudioPlayback : IAudioPlayback
         {
             return Result<IAudioPlaybackSession>.Failure(new Error(
                 AudioErrorCodes.PlaybackUnavailable,
-                "Аудиосистема устройства недоступна."));
+                AndroidStringResources.GetRequired(_context, PlatformStringKeys.AudioPlaybackSystemUnavailable)));
         }
 
         var audioAttributes = CreateAudioAttributes();
@@ -57,7 +59,7 @@ public sealed class AndroidAudioPlayback : IAudioPlayback
         {
             return Result<IAudioPlaybackSession>.Failure(new Error(
                 AudioErrorCodes.PlaybackUnavailable,
-                "Не удалось настроить параметры вывода звука."));
+                AndroidStringResources.GetRequired(_context, PlatformStringKeys.AudioPlaybackAttributesFailed)));
         }
 
         var capacityFrames = Math.Max(1, options.PreferredBufferMilliseconds / FrameDurationMilliseconds);
@@ -68,14 +70,15 @@ public sealed class AndroidAudioPlayback : IAudioPlayback
                 audioManager,
                 audioAttributes,
                 options.Format,
-                capacityFrames);
+                capacityFrames,
+                ResolveString);
         }
         catch (Exception exception)
         {
             Log.Warn(LogTag, "Playback buffer allocation failed: " + exception.GetType().Name);
             return Result<IAudioPlaybackSession>.Failure(new Error(
                 AudioErrorCodes.BufferUnavailable,
-                "Не удалось выделить буфер воспроизведения звука."));
+                AndroidStringResources.GetRequired(_context, PlatformStringKeys.AudioPlaybackBufferFailed)));
         }
 
         Error? startError;
@@ -89,7 +92,7 @@ public sealed class AndroidAudioPlayback : IAudioPlayback
             await session.DisposeAsync().ConfigureAwait(false);
             return Result<IAudioPlaybackSession>.Failure(new Error(
                 AudioErrorCodes.PlaybackUnavailable,
-                "Не удалось запустить воспроизведение звука."));
+                AndroidStringResources.GetRequired(_context, PlatformStringKeys.AudioPlaybackStartFailed)));
         }
 
         if (startError is not null)
@@ -100,6 +103,8 @@ public sealed class AndroidAudioPlayback : IAudioPlayback
 
         return Result<IAudioPlaybackSession>.Success(session);
     }
+
+    private string ResolveString(string name) => AndroidStringResources.GetRequired(_context, name);
 
     // Speakerphone/route не задаются принудительно: USAGE_MEDIA + CONTENT_TYPE_SPEECH выводятся на
     // системный маршрут по умолчанию. Отдельная настройка маршрута — только по решению устройства.

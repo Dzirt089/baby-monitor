@@ -1,3 +1,4 @@
+using Android.Util;
 using BabyMonitor.Application.Results;
 using BabyMonitor.Application.Updates;
 
@@ -44,6 +45,8 @@ public enum UpdateScreenStatus
 /// </summary>
 public sealed class UpdateViewModel : IDisposable
 {
+    private const string LogTag = "BabyMonitor.Updates";
+
     private readonly AppUpdateCoordinator _coordinator;
     private readonly IUpdateSettingsStore _settings;
     private readonly IAppVersionProvider _versionProvider;
@@ -52,6 +55,8 @@ public sealed class UpdateViewModel : IDisposable
     private readonly object _sync = new();
     private readonly string _currentVersionName;
     private readonly string _installNotCompletedMessage;
+    private readonly string _checkFailedMessage;
+    private readonly string _installFailedMessage;
     private int _busy;
     private bool _disposed;
     private UpdateScreenStatus _status;
@@ -72,25 +77,37 @@ public sealed class UpdateViewModel : IDisposable
     /// composition root передаёт значение через <c>Context.GetString</c>. Не должен быть пустым,
     /// чтобы неуспешная установка никогда не показывала пустую строку ошибки.
     /// </param>
+    /// <param name="checkFailedMessage">
+    /// Локализованный текст ошибки неожиданного исключения при проверке обновлений (из ресурсов App).
+    /// </param>
+    /// <param name="installFailedMessage">
+    /// Локализованный текст ошибки неожиданного исключения при установке обновления (из ресурсов App).
+    /// </param>
     /// <exception cref="ArgumentNullException">Любой обязательный аргумент равен <see langword="null"/>.</exception>
     public UpdateViewModel(
         AppUpdateCoordinator coordinator,
         IUpdateSettingsStore settings,
         IAppVersionProvider versionProvider,
         IUpdateInstallStatusSource installStatusSource,
-        string installNotCompletedMessage)
+        string installNotCompletedMessage,
+        string checkFailedMessage,
+        string installFailedMessage)
     {
         ArgumentNullException.ThrowIfNull(coordinator);
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(versionProvider);
         ArgumentNullException.ThrowIfNull(installStatusSource);
         ArgumentException.ThrowIfNullOrWhiteSpace(installNotCompletedMessage);
+        ArgumentException.ThrowIfNullOrWhiteSpace(checkFailedMessage);
+        ArgumentException.ThrowIfNullOrWhiteSpace(installFailedMessage);
 
         _coordinator = coordinator;
         _settings = settings;
         _versionProvider = versionProvider;
         _installStatusSource = installStatusSource;
         _installNotCompletedMessage = installNotCompletedMessage;
+        _checkFailedMessage = checkFailedMessage;
+        _installFailedMessage = installFailedMessage;
         _installOutcomeHandler = OnInstallOutcomeChanged;
         _installStatusSource.OutcomeChanged += _installOutcomeHandler;
         _currentVersionName = versionProvider.GetCurrentVersion().VersionName;
@@ -185,7 +202,7 @@ public sealed class UpdateViewModel : IDisposable
         var lastOutcome = _installStatusSource.TakeLastOutcome();
         if (lastOutcome is not null)
         {
-            ApplyInstallOutcome(lastOutcome.Value);
+            _ = ApplyInstallOutcome(lastOutcome.Value);
         }
 
         lock (_sync)
@@ -223,9 +240,9 @@ public sealed class UpdateViewModel : IDisposable
             return;
         }
 
-        SetChecking();
         try
         {
+            SetChecking();
             var result = await _coordinator
                 .CheckAsync(AppUpdateCheckTrigger.Manual, cancellationToken)
                 .ConfigureAwait(false);
@@ -245,6 +262,13 @@ public sealed class UpdateViewModel : IDisposable
         catch (OperationCanceledException)
         {
             SetIdle();
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            Log.Warn(LogTag, "Update check failed: " + exception.GetType().Name);
+            SetFailed(new Error(
+                AppUpdateErrorCodes.Unexpected,
+                _checkFailedMessage));
         }
         finally
         {
@@ -267,15 +291,9 @@ public sealed class UpdateViewModel : IDisposable
             return;
         }
 
-        lock (_sync)
-        {
-            // Новый цикл установки: прежний итог установки больше не актуален для этого запуска.
-            _installOutcomeApplied = false;
-        }
-
-        SetDownloading();
         try
         {
+            SetDownloading();
             var progress = new DownloadProgressReporter(this);
             var result = await _coordinator
                 .DownloadAndInstallAsync(update.Manifest, progress, cancellationToken)
@@ -292,6 +310,13 @@ public sealed class UpdateViewModel : IDisposable
         catch (OperationCanceledException)
         {
             SetIdle();
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            Log.Warn(LogTag, "Update install failed: " + exception.GetType().Name);
+            SetFailed(new Error(
+                AppUpdateErrorCodes.Unexpected,
+                _installFailedMessage));
         }
         finally
         {
@@ -383,6 +408,8 @@ public sealed class UpdateViewModel : IDisposable
     {
         lock (_sync)
         {
+            // Новый цикл установки: прежний итог установки больше не актуален для этого запуска.
+            _installOutcomeApplied = false;
             _status = UpdateScreenStatus.Downloading;
             _downloadProgress = 0;
             _errorCode = null;
@@ -428,13 +455,21 @@ public sealed class UpdateViewModel : IDisposable
             return;
         }
 
-        ApplyInstallOutcome(args.Outcome);
+        if (ApplyInstallOutcome(args.Outcome))
+        {
+            args.MarkAccepted();
+        }
     }
 
-    private void ApplyInstallOutcome(UpdateInstallOutcome outcome)
+    private bool ApplyInstallOutcome(UpdateInstallOutcome outcome)
     {
         lock (_sync)
         {
+            if (_disposed)
+            {
+                return false;
+            }
+
             _installOutcomeApplied = true;
             _errorCode = null;
             _errorMessage = null;
@@ -456,6 +491,7 @@ public sealed class UpdateViewModel : IDisposable
         }
 
         RaiseChanged();
+        return true;
     }
 
     private void ReportDownloadProgress(double value)

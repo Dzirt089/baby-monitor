@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Reflection;
 using BabyMonitor.Application.Abstractions.Audio;
 using BabyMonitor.Application.Abstractions.Connectivity;
 using BabyMonitor.Application.Abstractions.Discovery;
@@ -119,7 +120,7 @@ public sealed class MonitoringMediaCoordinatorTests
         Assert.Equal(MediaSessionState.MediaFlowing, snapshot.State);
         Assert.True(snapshot.Health!.CaptureActive);
         Assert.False(snapshot.Health.PlaybackActive);
-        Assert.True(snapshot.Health.IsUserHearingAudio);
+        Assert.False(snapshot.Health.IsUserHearingAudio);
         Assert.Equal(0, harness.Playback.StartCalls);
     }
 
@@ -1468,10 +1469,15 @@ public sealed class MonitoringMediaCoordinatorTests
         var loudLevel = coordinator.Snapshot!.AudioLevelPercent;
         Assert.True(loudLevel > 0, $"Перед Stop ожидался ненулевой уровень, факт: {loudLevel}.");
 
+        var events = new ConcurrentQueue<MediaSessionSnapshot>();
+        coordinator.SnapshotChanged += (_, snapshot) => events.Enqueue(snapshot);
+
         var stop = await coordinator.StopAsync(CancellationToken.None);
+        var stoppingEvent = events.Last(snapshot => snapshot.State == MediaSessionState.Stopping);
 
         Assert.Equal(MediaSessionState.Stopped, stop.Value.State);
         Assert.Equal(0, stop.Value.AudioLevelPercent);
+        Assert.Equal(0, stoppingEvent.AudioLevelPercent);
         Assert.Equal(0, coordinator.Snapshot!.AudioLevelPercent);
     }
 
@@ -1718,6 +1724,35 @@ public sealed class MonitoringMediaCoordinatorTests
     }
 
     [Fact]
+    public async Task Parent_media_тревога_не_теряется_при_занятом_terminalPublicationGate()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        await using var coordinator = harness.Create(DeviceRole.Parent);
+        await StartFlowingParentAsync(harness, coordinator, transport);
+
+        var gate = GetPrivateField<SemaphoreSlim>(coordinator, "_terminalPublicationGate");
+        var attemptGeneration = GetPrivateField<long>(coordinator, "_attemptGeneration");
+
+        Assert.True(gate.Wait(0), "Тестовый поток должен занять _terminalPublicationGate.");
+        try
+        {
+            InvokePrivate(coordinator, "ActivateMediaAlarm", attemptGeneration);
+        }
+        finally
+        {
+            gate.Release();
+        }
+
+        Assert.True(
+            coordinator.Snapshot!.ParentAlarmActive,
+            "Media-тревога Parent не должна теряться при занятом _terminalPublicationGate: "
+            + "_mediaAlarmActive обязан выставиться, а не теряться из-за раннего return до установки флага.");
+    }
+
+    [Fact]
     public async Task Первый_heartbeat_до_media_loop_не_теряется()
     {
         var harness = new Harness();
@@ -1778,6 +1813,52 @@ public sealed class MonitoringMediaCoordinatorTests
         await Task.Delay(20);
 
         Assert.Equal(eventsAfterStop, liveSnapshots.Count);
+    }
+
+    [Fact]
+    public async Task Live_подписчик_не_удерживает_terminalPublicationGate_и_StopAsync_не_зависает()
+    {
+        var harness = new Harness();
+        await using var coordinator = harness.Create(DeviceRole.Parent);
+        var start = await coordinator.StartAsync(CancellationToken.None);
+        Assert.True(start.IsSuccess);
+        Assert.Equal(MediaSessionState.Discovering, start.Value.State);
+
+        using var liveHandlerEntered = new ManualResetEventSlim(false);
+        using var releaseLiveHandler = new ManualResetEventSlim(false);
+        var blocked = 0;
+        coordinator.SnapshotChanged += (_, snapshot) =>
+        {
+            if (snapshot.State is MediaSessionState.Discovering
+                && Interlocked.CompareExchange(ref blocked, 1, 0) == 0)
+            {
+                liveHandlerEntered.Set();
+                releaseLiveHandler.Wait(TimeSpan.FromSeconds(10));
+            }
+        };
+
+        var advanceTask = Task.Run(() => harness.Time.Advance(TimeSpan.FromSeconds(1)));
+        Assert.True(
+            liveHandlerEntered.Wait(TimeSpan.FromSeconds(5)),
+            "Live-подписчик не был вызван таймером live-refresh.");
+
+        var stopTask = coordinator.StopAsync(CancellationToken.None);
+        try
+        {
+            var completed = await Task.WhenAny(stopTask, Task.Delay(TimeSpan.FromSeconds(5)));
+            Assert.True(
+                ReferenceEquals(completed, stopTask),
+                "StopAsync не должен ждать SnapshotChanged-подписчика live-публикации: "
+                + "_terminalPublicationGate обязан освобождаться до вызова подписчика.");
+            var stop = await stopTask.WaitAsync(TestTimeout);
+            Assert.Equal(MediaSessionState.Stopped, stop.Value.State);
+        }
+        finally
+        {
+            releaseLiveHandler.Set();
+            await stopTask.WaitAsync(TestTimeout);
+            await advanceTask.WaitAsync(TestTimeout);
+        }
     }
 
     [Fact]
@@ -2797,6 +2878,8 @@ public sealed class MonitoringMediaCoordinatorTests
             DeviceRole.Parent,
             cryClassifier: classifier,
             crySettings: crySettings);
+        var delivered = new ConcurrentQueue<MediaSessionSnapshot>();
+        coordinator.SnapshotChanged += (_, snapshot) => delivered.Enqueue(snapshot);
         await StartFlowingParentAsync(harness, coordinator, transport);
 
         // Первый кадр обработан → окно ИИ ещё не набрано: состояние WarmingUp, вероятности нет.
@@ -2805,6 +2888,9 @@ public sealed class MonitoringMediaCoordinatorTests
             "диагностика ИИ плача опубликована");
         Assert.Equal(CryAiDiagnosticsState.WarmingUp, coordinator.Snapshot!.CryAiDiagnostics!.State);
         Assert.Null(coordinator.Snapshot.CryAiDiagnostics.LastProbability);
+        Assert.Contains(
+            delivered,
+            snapshot => snapshot.CryAiDiagnostics is { State: CryAiDiagnosticsState.WarmingUp });
 
         // Набираем окно: 49 кадров дают 47 040 сэмплов при 46 800 нужных, плюс таймер анализа.
         for (var index = 0; index < 50; index++)
@@ -2823,6 +2909,10 @@ public sealed class MonitoringMediaCoordinatorTests
         var active = coordinator.Snapshot!.CryAiDiagnostics!;
         Assert.Equal(CryAiDiagnosticsState.Active, active.State);
         Assert.InRange(active.LastProbability!.Value, 0.9f, 1f);
+        Assert.Contains(
+            delivered,
+            snapshot => snapshot.CryAiDiagnostics is { State: CryAiDiagnosticsState.Active, LastProbability: not null } diag
+                && diag.LastProbability!.Value > 0.9f);
 
         // Два подтверждения подряд (policy confirmations=2) → плач подтверждён.
         await AdvanceTimeAsync(harness.Time, TimeSpan.FromMilliseconds(600));
@@ -2830,6 +2920,9 @@ public sealed class MonitoringMediaCoordinatorTests
         await WaitUntilAsync(
             () => coordinator.Snapshot!.CryAiDiagnostics is { CryConfirmed: true },
             "диагностика ИИ плача: плач подтверждён");
+        Assert.Contains(
+            delivered,
+            snapshot => snapshot.CryAiDiagnostics is { CryConfirmed: true });
     }
 
     [Fact]
@@ -2846,6 +2939,8 @@ public sealed class MonitoringMediaCoordinatorTests
             DeviceRole.Parent,
             cryClassifier: classifier,
             crySettings: crySettings);
+        var delivered = new ConcurrentQueue<MediaSessionSnapshot>();
+        coordinator.SnapshotChanged += (_, snapshot) => delivered.Enqueue(snapshot);
         await StartFlowingParentAsync(harness, coordinator, transport);
 
         for (var index = 0; index < 50; index++)
@@ -2864,6 +2959,10 @@ public sealed class MonitoringMediaCoordinatorTests
         var active = coordinator.Snapshot!.CryAiDiagnostics!;
         Assert.InRange(active.LastProbability!.Value, 0f, 0.1f);
         Assert.False(active.CryConfirmed);
+        Assert.Contains(
+            delivered,
+            snapshot => snapshot.CryAiDiagnostics is { State: CryAiDiagnosticsState.Active, CryConfirmed: false, LastProbability: not null } diag
+                && diag.LastProbability!.Value <= 0.1f);
 
         // Сломанный классификатор → состояние Unavailable (DSP-fallback), без подтверждения.
         var failing = new Harness();
@@ -2875,6 +2974,8 @@ public sealed class MonitoringMediaCoordinatorTests
             DeviceRole.Parent,
             cryClassifier: failingClassifier,
             crySettings: new FakeCryDetectionSettings());
+        var failingDelivered = new ConcurrentQueue<MediaSessionSnapshot>();
+        failingCoordinator.SnapshotChanged += (_, snapshot) => failingDelivered.Enqueue(snapshot);
         await StartFlowingParentAsync(failing, failingCoordinator, failingTransport);
         for (var index = 0; index < 50; index++)
         {
@@ -2891,6 +2992,9 @@ public sealed class MonitoringMediaCoordinatorTests
         var unavailable = failingCoordinator.Snapshot!.CryAiDiagnostics!;
         Assert.False(unavailable.CryConfirmed);
         Assert.Null(unavailable.LastProbability);
+        Assert.Contains(
+            failingDelivered,
+            snapshot => snapshot.CryAiDiagnostics is { State: CryAiDiagnosticsState.Unavailable, CryConfirmed: false, LastProbability: null });
 
         // Выключенный тумблер ИИ → Off (attention решает только DSP-порог).
         var offHarness = new Harness();
@@ -2902,11 +3006,16 @@ public sealed class MonitoringMediaCoordinatorTests
             DeviceRole.Parent,
             cryClassifier: new FakeCryClassifier(),
             crySettings: offSettings);
+        var offDelivered = new ConcurrentQueue<MediaSessionSnapshot>();
+        offCoordinator.SnapshotChanged += (_, snapshot) => offDelivered.Enqueue(snapshot);
         await StartFlowingParentAsync(offHarness, offCoordinator, offTransport);
         await WaitUntilAsync(
             () => offCoordinator.Snapshot!.CryAiDiagnostics is { State: CryAiDiagnosticsState.Off },
             "диагностика ИИ плача показывает выключенный тумблер");
         Assert.False(offCoordinator.Snapshot!.CryAiDiagnostics!.CryConfirmed);
+        Assert.Contains(
+            offDelivered,
+            snapshot => snapshot.CryAiDiagnostics is { State: CryAiDiagnosticsState.Off });
     }
 
     [Fact]
@@ -3179,6 +3288,529 @@ public sealed class MonitoringMediaCoordinatorTests
         Assert.Equal(MediaSessionState.MediaFlowing, coordinator.Snapshot!.State);
     }
 
+    [Fact]
+    public async Task Parent_после_восстановления_сети_попытка_остаётся_reconnect_с_setup_timeout()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        await using var coordinator = harness.Create(
+            DeviceRole.Parent,
+            policy: Harness.CreatePolicy(maxAttempts: 1),
+            reconnectAttemptTimeout: TimeSpan.FromSeconds(1));
+        await StartFlowingParentAsync(harness, coordinator, transport);
+
+        harness.Connectivity.GoOffline();
+        transport.Fail(new Error(RealtimeTransportErrorCodes.MediaFlowLost, "Media-поток потерян."));
+        await WaitForStateAsync(coordinator, MediaSessionState.Reconnecting);
+
+        var discoveryCallsBefore = harness.Discovery.StartCalls;
+        for (var index = 0; index < 4; index++)
+        {
+            harness.Time.Advance(TimeSpan.FromMilliseconds(500));
+            await Task.Delay(5);
+        }
+
+        Assert.Equal(discoveryCallsBefore, harness.Discovery.StartCalls);
+
+        harness.Connectivity.GoOnline();
+        await AdvanceUntilAsync(
+            harness.Time,
+            () => harness.Discovery.StartCalls > discoveryCallsBefore,
+            "reconnect-попытка после восстановления сети");
+        var callsAfterRestore = harness.Discovery.StartCalls;
+
+        // Peer не добавлен: попытка висит в discovery. Установленная сессия обязана оставаться
+        // reconnect-попыткой с reconnectAttemptTimeout, а не первичным запуском без таймаута.
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(3);
+        while (harness.Discovery.StartCalls <= callsAfterRestore && DateTime.UtcNow < deadline)
+        {
+            harness.Time.Advance(TimeSpan.FromMilliseconds(100));
+            await Task.Delay(10);
+        }
+
+        Assert.True(
+            harness.Discovery.StartCalls > callsAfterRestore,
+            "После WaitForLanNetworkAsync попытка установленной сессии должна оставаться reconnect "
+            + "(isReconnect=true) с reconnectAttemptTimeout; фактически StartCalls=" + harness.Discovery.StartCalls + ".");
+        Assert.NotEqual(MediaSessionState.Failed, coordinator.Snapshot!.State);
+
+        var stop = await coordinator.StopAsync(CancellationToken.None);
+        Assert.Equal(MediaSessionState.Stopped, stop.Value.State);
+    }
+
+    [Fact]
+    public async Task FailTerminal_сбрасывает_AudioLevelPercent_и_CryAiDiagnostics_в_Failed_снимке_и_последнем_событии()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        var events = new ConcurrentQueue<MediaSessionSnapshot>();
+        await using var coordinator = harness.Create(
+            DeviceRole.Parent,
+            cryClassifier: new FakeCryClassifier(),
+            crySettings: new FakeCryDetectionSettings());
+        coordinator.SnapshotChanged += (_, snapshot) => events.Enqueue(snapshot);
+        harness.Codec.DecodedPayloadFill = [0x7F];
+        await StartFlowingParentAsync(harness, coordinator, transport);
+
+        for (var index = 0; index < 10; index++)
+        {
+            transport.PushEncodedFrame(new byte[] { 1 });
+            harness.Time.Advance(TimeSpan.FromMilliseconds(200));
+            await Task.Delay(5);
+        }
+
+        await WaitUntilAsync(
+            () => coordinator.Snapshot is { AudioLevelPercent: > 0, CryAiDiagnostics: not null },
+            "ненулевой уровень звука и диагностика ИИ плача перед FailTerminal");
+
+        harness.Playback.LastSession!.WriteException = new ObjectDisposedException("AudioTrack");
+        transport.PushEncodedFrame(new byte[] { 1 });
+
+        var failed = await WaitForStateAsync(coordinator, MediaSessionState.Failed);
+        var stop = await coordinator.StopAsync(CancellationToken.None);
+        var lastEvent = events.Last();
+
+        Assert.Equal(MediaSessionState.Failed, failed.State);
+        Assert.Equal(0, failed.AudioLevelPercent);
+        Assert.Null(failed.CryAiDiagnostics);
+        Assert.Equal(0, lastEvent.AudioLevelPercent);
+        Assert.Null(lastEvent.CryAiDiagnostics);
+        Assert.Equal(MediaSessionState.Failed, stop.Value.State);
+        Assert.Equal(0, coordinator.Snapshot!.AudioLevelPercent);
+        Assert.Null(coordinator.Snapshot.CryAiDiagnostics);
+    }
+
+    [Fact]
+    public async Task Parent_Reconnecting_событие_SnapshotChanged_сбрасывает_CryAiDiagnostics()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        await using var coordinator = harness.Create(
+            DeviceRole.Parent,
+            cryClassifier: new FakeCryClassifier(),
+            crySettings: new FakeCryDetectionSettings());
+        var events = new ConcurrentQueue<MediaSessionSnapshot>();
+        coordinator.SnapshotChanged += (_, snapshot) => events.Enqueue(snapshot);
+        await StartFlowingParentAsync(harness, coordinator, transport);
+        await WaitUntilAsync(
+            () => coordinator.Snapshot!.CryAiDiagnostics is not null,
+            "диагностика ИИ плача опубликована перед Reconnecting");
+
+        transport.Fail(new Error(RealtimeTransportErrorCodes.MediaFlowLost, "Media-поток потерян."));
+        var reconnecting = await WaitForStateAsync(coordinator, MediaSessionState.Reconnecting);
+        var reconnectingEvent = events.Last(snapshot => snapshot.State == MediaSessionState.Reconnecting);
+
+        Assert.Null(reconnecting.CryAiDiagnostics);
+        Assert.Null(reconnectingEvent.CryAiDiagnostics);
+        Assert.Null(coordinator.Snapshot!.CryAiDiagnostics);
+
+        var stop = await coordinator.StopAsync(CancellationToken.None);
+        Assert.Equal(MediaSessionState.Stopped, stop.Value.State);
+    }
+
+    [Fact]
+    public async Task Parent_Stop_событие_SnapshotChanged_сбрасывает_CryAiDiagnostics()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        await using var coordinator = harness.Create(
+            DeviceRole.Parent,
+            cryClassifier: new FakeCryClassifier(),
+            crySettings: new FakeCryDetectionSettings());
+        var events = new ConcurrentQueue<MediaSessionSnapshot>();
+        coordinator.SnapshotChanged += (_, snapshot) => events.Enqueue(snapshot);
+        await StartFlowingParentAsync(harness, coordinator, transport);
+        await WaitUntilAsync(
+            () => coordinator.Snapshot!.CryAiDiagnostics is not null,
+            "диагностика ИИ плача опубликована перед Stop");
+
+        var stop = await coordinator.StopAsync(CancellationToken.None);
+        var stoppingEvent = events.Last(snapshot => snapshot.State == MediaSessionState.Stopping);
+        var stoppedEvent = events.Last(snapshot => snapshot.State == MediaSessionState.Stopped);
+
+        Assert.Equal(MediaSessionState.Stopped, stop.Value.State);
+        Assert.Null(stop.Value.CryAiDiagnostics);
+        Assert.Null(stoppingEvent.CryAiDiagnostics);
+        Assert.Null(stoppedEvent.CryAiDiagnostics);
+        Assert.Null(coordinator.Snapshot!.CryAiDiagnostics);
+    }
+
+    [Fact]
+    public async Task Parent_FailTerminal_событие_SnapshotChanged_сбрасывает_CryAiDiagnostics()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        await using var coordinator = harness.Create(
+            DeviceRole.Parent,
+            cryClassifier: new FakeCryClassifier(),
+            crySettings: new FakeCryDetectionSettings());
+        var events = new ConcurrentQueue<MediaSessionSnapshot>();
+        coordinator.SnapshotChanged += (_, snapshot) => events.Enqueue(snapshot);
+        await StartFlowingParentAsync(harness, coordinator, transport);
+        await WaitUntilAsync(
+            () => coordinator.Snapshot!.CryAiDiagnostics is not null,
+            "диагностика ИИ плача опубликована перед FailTerminal");
+
+        harness.Playback.LastSession!.WriteException = new ObjectDisposedException("AudioTrack");
+        transport.PushEncodedFrame(new byte[] { 1 });
+
+        var failed = await WaitForStateAsync(coordinator, MediaSessionState.Failed);
+        var lastEvent = events.Last();
+
+        Assert.Equal(MediaSessionState.Failed, failed.State);
+        Assert.Null(failed.CryAiDiagnostics);
+        Assert.Null(lastEvent.CryAiDiagnostics);
+        Assert.Null(coordinator.Snapshot!.CryAiDiagnostics);
+
+        var stop = await coordinator.StopAsync(CancellationToken.None);
+        Assert.Equal(MediaSessionState.Failed, stop.Value.State);
+    }
+
+    [Fact]
+    public async Task Отмена_одного_ожидающего_StartAsync_не_отменяет_общий_запуск_для_другого()
+    {
+        var harness = new Harness();
+        harness.Listener.TransportFactory = () => new FakeRealtimeTransportSession();
+        harness.Connectivity.GoOffline();
+        await using var coordinator = harness.Create(DeviceRole.Child);
+
+        using var cancelledCts = new CancellationTokenSource();
+        var cancelledStart = coordinator.StartAsync(cancelledCts.Token);
+        var sharedStart = coordinator.StartAsync(CancellationToken.None);
+        await Task.Delay(20);
+
+        cancelledCts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => cancelledStart.WaitAsync(TimeSpan.FromSeconds(10)));
+
+        harness.Connectivity.GoOnline();
+        await AdvanceUntilAsync(
+            harness.Time,
+            () => sharedStart.IsCompleted,
+            "второй StartAsync завершился после отмены первого");
+        var result = await sharedStart.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.True(
+            result.IsSuccess,
+            "Отмена ожидания первым StartAsync не должна отменять общий запуск для второго ожидающего.");
+        Assert.Equal(MediaSessionState.Advertising, result.Value.State);
+
+        var stop = await coordinator.StopAsync(CancellationToken.None);
+        Assert.Equal(MediaSessionState.Stopped, stop.Value.State);
+    }
+
+    [Fact]
+    public async Task Отмена_единственного_ожидающего_StartAsync_останавливает_запуск()
+    {
+        var harness = new Harness();
+        harness.Listener.TransportFactory = () => new FakeRealtimeTransportSession();
+        harness.Connectivity.GoOffline();
+        await using var coordinator = harness.Create(DeviceRole.Child);
+
+        using var cts = new CancellationTokenSource();
+        var startTask = coordinator.StartAsync(cts.Token);
+        await Task.Delay(20);
+
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => startTask.WaitAsync(TimeSpan.FromSeconds(10)));
+
+        await WaitUntilAsync(
+            () => coordinator.Snapshot is { State: MediaSessionState.Stopped },
+            "отмена единственного ожидающего StartAsync остановила запуск");
+
+        harness.Connectivity.GoOnline();
+        harness.Time.Advance(TimeSpan.FromSeconds(1));
+        await Task.Delay(20);
+
+        Assert.Equal(MediaSessionState.Stopped, coordinator.Snapshot!.State);
+        Assert.Equal(0, harness.Listener.StartCalls);
+    }
+
+    [Fact]
+    public async Task PublishReconnecting_при_уже_Reconnecting_публикует_снимок_сброса()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        await using var coordinator = harness.Create(DeviceRole.Parent);
+        await StartFlowingParentAsync(harness, coordinator, transport);
+
+        transport.Fail(new Error(RealtimeTransportErrorCodes.MediaFlowLost, "Media-поток потерян."));
+        await WaitForStateAsync(coordinator, MediaSessionState.Reconnecting);
+
+        SetPrivateField(coordinator, "_audioLevelPercent", 73);
+        SetPrivateField(
+            coordinator,
+            "_cryAiDiagnostics",
+            new CryAiDiagnostics(CryAiDiagnosticsState.WarmingUp, null, cryConfirmed: false));
+
+        var events = new ConcurrentQueue<MediaSessionSnapshot>();
+        coordinator.SnapshotChanged += (_, snapshot) => events.Enqueue(snapshot);
+
+        InvokePrivate(coordinator, "PublishReconnecting");
+
+        var published = events.TryDequeue(out var snapshot) ? snapshot : null;
+        Assert.True(
+            published is not null,
+            "PublishReconnecting при уже Reconnecting обязан опубликовать снимок сброса, даже если State/Error не изменились.");
+        var publishedSnapshot = published!;
+        Assert.Equal(0, publishedSnapshot.AudioLevelPercent);
+        Assert.Null(publishedSnapshot.CryAiDiagnostics);
+        Assert.Equal(0, coordinator.Snapshot!.AudioLevelPercent);
+        Assert.Null(coordinator.Snapshot.CryAiDiagnostics);
+
+        var stop = await coordinator.StopAsync(CancellationToken.None);
+        Assert.Equal(MediaSessionState.Stopped, stop.Value.State);
+    }
+
+    [Fact]
+    public async Task PublishReconnecting_при_занятом_terminalPublicationGate_не_теряет_переход_и_сброс_полей()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        await using var coordinator = harness.Create(
+            DeviceRole.Parent,
+            cryClassifier: new FakeCryClassifier(),
+            crySettings: new FakeCryDetectionSettings());
+        await StartFlowingParentAsync(harness, coordinator, transport);
+
+        harness.Codec.DecodedPayloadFill = [0x7F];
+        for (var index = 0; index < 10; index++)
+        {
+            transport.RaiseHeartbeat();
+            transport.PushEncodedFrame(new byte[] { 1 });
+            harness.Time.Advance(TimeSpan.FromMilliseconds(200));
+            await Task.Delay(5);
+        }
+
+        await WaitUntilAsync(
+            () => coordinator.Snapshot is { AudioLevelPercent: > 0, CryAiDiagnostics: not null },
+            "ненулевой AudioLevelPercent и CryAiDiagnostics перед Reconnecting");
+
+        var events = new ConcurrentQueue<MediaSessionSnapshot>();
+        coordinator.SnapshotChanged += (_, snapshot) => events.Enqueue(snapshot);
+        var gate = GetPrivateField<SemaphoreSlim>(coordinator, "_terminalPublicationGate");
+        Assert.True(gate.Wait(0), "Тестовый поток должен занять _terminalPublicationGate.");
+        try
+        {
+            transport.Fail(new Error(RealtimeTransportErrorCodes.MediaFlowLost, "Media-поток потерян."));
+
+            // Degraded и Reconnecting публикуются подряд в RunSessionAsync: к моменту подписки
+            // Degraded-событие может уже пройти, поэтому ждём его в очереди событий, а не
+            // WaitForStateAsync(точное Degraded), который ждал бы следующего Degraded.
+            await WaitUntilAsync(
+                () => events.Any(snapshot => snapshot.State == MediaSessionState.Degraded),
+                "событие Degraded до перехода в Reconnecting");
+            await WaitUntilAsync(
+                () => coordinator.Snapshot is
+                {
+                    State: MediaSessionState.Reconnecting,
+                    AudioLevelPercent: 0,
+                    CryAiDiagnostics: null
+                }
+                && events.Any(snapshot => snapshot.State == MediaSessionState.Reconnecting
+                    && snapshot.AudioLevelPercent == 0
+                    && snapshot.CryAiDiagnostics is null),
+                "Reconnecting-снимок и событие со сброшенными live-полями при занятом gate");
+        }
+        finally
+        {
+            gate.Release();
+        }
+
+        await WaitUntilAsync(
+            () => coordinator.Snapshot is
+            {
+                State: MediaSessionState.Reconnecting,
+                AudioLevelPercent: 0,
+                CryAiDiagnostics: null
+            },
+            "Reconnecting-снимок со сброшенными live-полями после освобождения gate");
+        await WaitUntilAsync(
+            () => events.Any(snapshot => snapshot.State == MediaSessionState.Reconnecting
+                && snapshot.AudioLevelPercent == 0
+                && snapshot.CryAiDiagnostics is null),
+            "событие SnapshotChanged с Reconnecting и сброшенными live-полями");
+
+        var stop = await coordinator.StopAsync(CancellationToken.None);
+        Assert.Equal(MediaSessionState.Stopped, stop.Value.State);
+    }
+
+    [Fact]
+    public async Task PublishAdvertising_блокирующийся_первый_подписчик_не_доставляет_устаревшее_событие_после_Stopping()
+    {
+        await AssertInitialPublicationНе_доставляет_устаревшее_событие_после_StoppingAsync(
+            DeviceRole.Child,
+            MediaSessionState.Advertising);
+    }
+
+    [Fact]
+    public async Task PublishDiscovering_блокирующийся_первый_подписчик_не_доставляет_устаревшее_событие_после_Stopping()
+    {
+        await AssertInitialPublicationНе_доставляет_устаревшее_событие_после_StoppingAsync(
+            DeviceRole.Parent,
+            MediaSessionState.Discovering);
+    }
+
+    [Fact]
+    public async Task PublishTransition_блокирующийся_первый_подписчик_не_доставляет_устаревшее_событие_после_Stopping()
+    {
+        var harness = new Harness();
+        await using var coordinator = harness.Create(DeviceRole.Parent);
+        using var firstEntered = new ManualResetEventSlim(false);
+        using var releaseFirst = new ManualResetEventSlim(false);
+        var blockOnce = 0;
+        var secondStates = new ConcurrentQueue<MediaSessionState>();
+        coordinator.SnapshotChanged += (_, snapshot) =>
+        {
+            if (snapshot.State == MediaSessionState.Connecting
+                && Interlocked.CompareExchange(ref blockOnce, 1, 0) == 0)
+            {
+                firstEntered.Set();
+                releaseFirst.Wait(TimeSpan.FromSeconds(10));
+            }
+        };
+        coordinator.SnapshotChanged += (_, snapshot) => secondStates.Enqueue(snapshot.State);
+
+        var start = await coordinator.StartAsync(CancellationToken.None);
+        Assert.True(start.IsSuccess);
+        Assert.Equal(MediaSessionState.Discovering, start.Value.State);
+
+        var publishTask = Task.Run(() => InvokePrivate(coordinator, "PublishParentConnecting"));
+        try
+        {
+            Assert.True(
+                firstEntered.Wait(TimeSpan.FromSeconds(5)),
+                "Первый подписчик не заблокировался на PublishTransition(Connecting).");
+            var stopTask = coordinator.StopAsync(CancellationToken.None);
+            await WaitUntilAsync(
+                () => secondStates.Any(state => state == MediaSessionState.Stopping),
+                "второй подписчик получил Stopping, пока подписчик PublishTransition заблокирован");
+            releaseFirst.Set();
+            var stop = await stopTask.WaitAsync(TestTimeout);
+            Assert.Equal(MediaSessionState.Stopped, stop.Value.State);
+            await publishTask.WaitAsync(TestTimeout);
+        }
+        finally
+        {
+            releaseFirst.Set();
+        }
+
+        AssertDoesNotDeliverStaleNonTerminalAfterStopping(
+            secondStates.ToArray(),
+            MediaSessionState.Connecting);
+    }
+
+    [Fact]
+    public async Task PublishReconnecting_блокирующийся_первый_подписчик_не_доставляет_устаревшее_событие_после_Stopping()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        await using var coordinator = harness.Create(DeviceRole.Parent);
+        await StartFlowingParentAsync(harness, coordinator, transport);
+        using var firstEntered = new ManualResetEventSlim(false);
+        using var releaseFirst = new ManualResetEventSlim(false);
+        var blockOnce = 0;
+        var secondStates = new ConcurrentQueue<MediaSessionState>();
+        coordinator.SnapshotChanged += (_, snapshot) =>
+        {
+            if (snapshot.State == MediaSessionState.Reconnecting
+                && Interlocked.CompareExchange(ref blockOnce, 1, 0) == 0)
+            {
+                firstEntered.Set();
+                releaseFirst.Wait(TimeSpan.FromSeconds(10));
+            }
+        };
+        coordinator.SnapshotChanged += (_, snapshot) => secondStates.Enqueue(snapshot.State);
+
+        try
+        {
+            transport.Fail(new Error(RealtimeTransportErrorCodes.MediaFlowLost, "Media-поток потерян."));
+            Assert.True(
+                firstEntered.Wait(TimeSpan.FromSeconds(5)),
+                "Первый подписчик не заблокировался на PublishReconnecting.");
+            var stopTask = coordinator.StopAsync(CancellationToken.None);
+            await WaitUntilAsync(
+                () => secondStates.Any(state => state == MediaSessionState.Stopping),
+                "второй подписчик получил Stopping, пока подписчик Reconnecting заблокирован");
+            releaseFirst.Set();
+            var stop = await stopTask.WaitAsync(TestTimeout);
+            Assert.Equal(MediaSessionState.Stopped, stop.Value.State);
+        }
+        finally
+        {
+            releaseFirst.Set();
+        }
+
+        AssertDoesNotDeliverStaleNonTerminalAfterStopping(
+            secondStates.ToArray(),
+            MediaSessionState.Reconnecting);
+    }
+
+    [Fact]
+    public async Task PublishLiveRefresh_блокирующийся_первый_подписчик_не_доставляет_устаревшее_событие_после_Stopping()
+    {
+        var harness = new Harness();
+        await using var coordinator = harness.Create(DeviceRole.Parent);
+        var start = await coordinator.StartAsync(CancellationToken.None);
+        Assert.True(start.IsSuccess);
+        Assert.Equal(MediaSessionState.Discovering, start.Value.State);
+        using var firstEntered = new ManualResetEventSlim(false);
+        using var releaseFirst = new ManualResetEventSlim(false);
+        var blockOnce = 0;
+        var secondStates = new ConcurrentQueue<MediaSessionState>();
+        coordinator.SnapshotChanged += (_, snapshot) =>
+        {
+            if (snapshot.State == MediaSessionState.Discovering
+                && Interlocked.CompareExchange(ref blockOnce, 1, 0) == 0)
+            {
+                firstEntered.Set();
+                releaseFirst.Wait(TimeSpan.FromSeconds(10));
+            }
+        };
+        coordinator.SnapshotChanged += (_, snapshot) => secondStates.Enqueue(snapshot.State);
+
+        var advanceTask = Task.Run(() => harness.Time.Advance(TimeSpan.FromSeconds(1)));
+        try
+        {
+            Assert.True(
+                firstEntered.Wait(TimeSpan.FromSeconds(5)),
+                "Первый подписчик не заблокировался на PublishLiveRefresh.");
+            var stopTask = coordinator.StopAsync(CancellationToken.None);
+            await WaitUntilAsync(
+                () => secondStates.Any(state => state == MediaSessionState.Stopping),
+                "второй подписчик получил Stopping, пока live-подписчик заблокирован");
+            releaseFirst.Set();
+            var stop = await stopTask.WaitAsync(TestTimeout);
+            Assert.Equal(MediaSessionState.Stopped, stop.Value.State);
+            await advanceTask.WaitAsync(TestTimeout);
+        }
+        finally
+        {
+            releaseFirst.Set();
+        }
+
+        AssertDoesNotDeliverStaleNonTerminalAfterStopping(
+            secondStates.ToArray(),
+            MediaSessionState.Discovering);
+    }
+
     /// <summary>
     /// Transport-двойник для F04: перечисление ReceiveAudioAsync отдаёт кадры как fake, но
     /// DisposeAsync его enumerator-а бросает заданное исключение (как адаптер при отмене).
@@ -3257,6 +3889,121 @@ public sealed class MonitoringMediaCoordinatorTests
                 throw _disposeException;
             }
         }
+    }
+
+    private static async Task AssertInitialPublicationНе_доставляет_устаревшее_событие_после_StoppingAsync(
+        DeviceRole role,
+        MediaSessionState targetState)
+    {
+        var harness = new Harness();
+        if (role is DeviceRole.Child)
+        {
+            harness.Listener.TransportFactory = () => new FakeRealtimeTransportSession();
+        }
+
+        await using var coordinator = harness.Create(role);
+        using var firstEntered = new ManualResetEventSlim(false);
+        using var releaseFirst = new ManualResetEventSlim(false);
+        var blockOnce = 0;
+        var secondStates = new ConcurrentQueue<MediaSessionState>();
+        coordinator.SnapshotChanged += (_, snapshot) =>
+        {
+            if (snapshot.State == targetState
+                && Interlocked.CompareExchange(ref blockOnce, 1, 0) == 0)
+            {
+                firstEntered.Set();
+                releaseFirst.Wait(TimeSpan.FromSeconds(10));
+            }
+        };
+        coordinator.SnapshotChanged += (_, snapshot) => secondStates.Enqueue(snapshot.State);
+
+        var startTask = Task.Run(() => coordinator.StartAsync(CancellationToken.None));
+        try
+        {
+            Assert.True(
+                firstEntered.Wait(TimeSpan.FromSeconds(5)),
+                $"Первый подписчик не заблокировался на событии {targetState}.");
+            var stopTask = coordinator.StopAsync(CancellationToken.None);
+            await WaitUntilAsync(
+                () => secondStates.Any(state => state == MediaSessionState.Stopping),
+                "второй подписчик получил Stopping, пока первый подписчик заблокирован");
+            releaseFirst.Set();
+
+            var stop = await stopTask.WaitAsync(TestTimeout);
+            Assert.Equal(MediaSessionState.Stopped, stop.Value.State);
+            await startTask.WaitAsync(TestTimeout);
+        }
+        finally
+        {
+            releaseFirst.Set();
+        }
+
+        AssertDoesNotDeliverStaleNonTerminalAfterStopping(
+            secondStates.ToArray(),
+            targetState);
+    }
+
+    private static void AssertDoesNotDeliverStaleNonTerminalAfterStopping(
+        IReadOnlyList<MediaSessionState> observedStates,
+        MediaSessionState nonTerminalState)
+    {
+        var stoppingIndex = -1;
+        for (var index = 0; index < observedStates.Count; index++)
+        {
+            if (observedStates[index] == MediaSessionState.Stopping)
+            {
+                stoppingIndex = index;
+                break;
+            }
+        }
+
+        Assert.True(
+            stoppingIndex >= 0,
+            "Второй подписчик обязан получить Stopping: " + string.Join(", ", observedStates));
+        var staleIndex = -1;
+        for (var index = 0; index < observedStates.Count; index++)
+        {
+            if (observedStates[index] == nonTerminalState)
+            {
+                staleIndex = index;
+                break;
+            }
+        }
+
+        Assert.True(
+            staleIndex < 0 || staleIndex < stoppingIndex,
+            $"Второй подписчик получил устаревшее non-terminal событие {nonTerminalState} после Stopping: "
+            + string.Join(", ", observedStates));
+    }
+
+    private static void SetPrivateField<T>(MonitoringMediaCoordinator coordinator, string fieldName, T value)
+    {
+        var field = typeof(MonitoringMediaCoordinator).GetField(
+            fieldName,
+            BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException($"Не найдено приватное поле координатора: {fieldName}.");
+        field.SetValue(coordinator, value);
+    }
+
+    private static T GetPrivateField<T>(MonitoringMediaCoordinator coordinator, string fieldName)
+    {
+        var field = typeof(MonitoringMediaCoordinator).GetField(
+            fieldName,
+            BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException($"Не найдено приватное поле координатора: {fieldName}.");
+        return (T)field.GetValue(coordinator)!;
+    }
+
+    private static void InvokePrivate(
+        MonitoringMediaCoordinator coordinator,
+        string methodName,
+        params object?[] arguments)
+    {
+        var method = typeof(MonitoringMediaCoordinator).GetMethod(
+            methodName,
+            BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException($"Не найден приватный метод координатора: {methodName}.");
+        method.Invoke(coordinator, arguments.Length == 0 ? null : arguments);
     }
 
     private static DiscoveredPeer CreatePeer(string discoveryId, string host) => new(

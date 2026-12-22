@@ -2,8 +2,10 @@ using Android.Content;
 using Android.Net;
 using Android.Util;
 using BabyMonitor.Application.Abstractions.Connectivity;
+using BabyMonitor.Application.Abstractions.Localization;
 using BabyMonitor.Application.Abstractions.Realtime;
 using BabyMonitor.Application.Results;
+using BabyMonitor.Platform.Android.Resources;
 
 namespace BabyMonitor.Platform.Android.Connectivity;
 
@@ -29,6 +31,7 @@ public sealed class AndroidConnectivityMonitor : IConnectivityMonitor
 {
     private const string LogTag = "BabyMonitor.Network";
 
+    private readonly Context _context;
     private readonly ConnectivityManager? _connectivityManager;
     private readonly object _gate = new();
     private readonly HashSet<long> _lanNetworkHandles = [];
@@ -46,8 +49,8 @@ public sealed class AndroidConnectivityMonitor : IConnectivityMonitor
     public AndroidConnectivityMonitor(Context context)
     {
         ArgumentNullException.ThrowIfNull(context);
-        _connectivityManager = context.ApplicationContext?.GetSystemService(Context.ConnectivityService) as ConnectivityManager
-            ?? context.GetSystemService(Context.ConnectivityService) as ConnectivityManager;
+        _context = context.ApplicationContext ?? context;
+        _connectivityManager = _context.GetSystemService(Context.ConnectivityService) as ConnectivityManager;
         _wifiCallback = new LanTransportNetworkCallback(this, TransportType.Wifi);
         _ethernetCallback = new LanTransportNetworkCallback(this, TransportType.Ethernet);
         RegisterCallbacks();
@@ -65,7 +68,7 @@ public sealed class AndroidConnectivityMonitor : IConnectivityMonitor
         {
             return Task.FromResult(Result<NetworkSnapshot>.Failure(new Error(
                 RealtimeTransportErrorCodes.NetworkUnavailable,
-                "Мониторинг сети остановлен.")));
+                AndroidStringResources.GetRequired(_context, PlatformStringKeys.ConnectivityMonitorStopped))));
         }
 
         var registrationError = Volatile.Read(ref _registrationError);
@@ -107,7 +110,7 @@ public sealed class AndroidConnectivityMonitor : IConnectivityMonitor
         {
             _registrationError = new Error(
                 RealtimeTransportErrorCodes.NetworkUnavailable,
-                "Служба сетевого состояния недоступна на устройстве.");
+                AndroidStringResources.GetRequired(_context, PlatformStringKeys.ConnectivityServiceUnavailable));
             return;
         }
 
@@ -121,7 +124,7 @@ public sealed class AndroidConnectivityMonitor : IConnectivityMonitor
             {
                 _registrationError = new Error(
                     RealtimeTransportErrorCodes.NetworkUnavailable,
-                    "Не удалось подготовить подписку на изменения сети.");
+                    AndroidStringResources.GetRequired(_context, PlatformStringKeys.ConnectivityRequestFailed));
                 return;
             }
 
@@ -145,7 +148,7 @@ public sealed class AndroidConnectivityMonitor : IConnectivityMonitor
             ReleaseCallbacks();
             _registrationError = new Error(
                 RealtimeTransportErrorCodes.NetworkUnavailable,
-                "Не удалось подписаться на изменения сети.");
+                AndroidStringResources.GetRequired(_context, PlatformStringKeys.ConnectivitySubscribeFailed));
         }
     }
 

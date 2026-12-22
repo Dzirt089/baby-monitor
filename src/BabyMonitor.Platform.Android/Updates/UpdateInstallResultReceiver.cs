@@ -26,15 +26,45 @@ public sealed class UpdateInstallResultReceiver : BroadcastReceiver
             return;
         }
 
-        var statusCode = intent.GetIntExtra(PackageInstaller.ExtraStatus, (int)PackageInstallStatus.Failure);
-        var status = MapStatus(statusCode);
-        if (status is UpdateInstallStatus.PendingUserAction)
+        // Сохранение статуса использует синхронный Commit в SharedPreferences: выносим обработку
+        // с main thread через GoAsync и обязательно завершаем PendingResult в finally.
+        var pendingResult = GoAsync();
+        Task.Run(() =>
         {
-            LaunchUserConfirmation(context, intent);
-            return;
-        }
+            var statusSaved = false;
+            try
+            {
+                var statusCode = intent.GetIntExtra(PackageInstaller.ExtraStatus, (int)PackageInstallStatus.Failure);
+                var status = MapStatus(statusCode);
+                if (status is UpdateInstallStatus.PendingUserAction)
+                {
+                    LaunchUserConfirmation(context, intent);
+                    return;
+                }
 
-        Publish(context, status);
+                Publish(context, status);
+                statusSaved = true;
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                Log.Warn(LogTag, "Install result handling failed: " + exception.GetType().Name);
+                if (!statusSaved)
+                {
+                    try
+                    {
+                        Publish(context, UpdateInstallStatus.Failed);
+                    }
+                    catch (Exception publishException) when (publishException is not OutOfMemoryException)
+                    {
+                        Log.Warn(LogTag, "Install failure status publish failed: " + publishException.GetType().Name);
+                    }
+                }
+            }
+            finally
+            {
+                pendingResult?.Finish();
+            }
+        });
     }
 
     /// <summary>
@@ -66,8 +96,16 @@ public sealed class UpdateInstallResultReceiver : BroadcastReceiver
 
     private static void Publish(Context context, UpdateInstallStatus status)
     {
-        new AndroidUpdateInstallStatusStore(context).Save(status);
-        UpdateInstallStatusNotifier.Publish(status);
+        new AndroidUpdateInstallStatusStore(context).Save(status, out var snapshot);
+        try
+        {
+            // Ошибка подписчика/очистки после успешного Save не должна откатывать статус на Failed.
+            UpdateInstallStatusNotifier.Publish(status, snapshot.RecordedAt);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            Log.Warn(LogTag, "Install status notification failed: " + exception.GetType().Name);
+        }
     }
 
     private static UpdateInstallStatus MapStatus(int statusCode) => statusCode switch

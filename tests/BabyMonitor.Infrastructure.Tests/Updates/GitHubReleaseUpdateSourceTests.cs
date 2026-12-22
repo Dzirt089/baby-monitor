@@ -275,7 +275,7 @@ public sealed class GitHubReleaseUpdateSourceTests
     public async Task Слишком_длинное_имя_апк_ассета_отклоняется()
     {
         var apkBytes = UpdateTestData.CreateApkBytes(256);
-        var longName = new string('a', UpdateLimits.MaxApkAssetNameLength) + ".apk";
+        var longName = new string('a', AppUpdateManifestValidator.MaxApkAssetNameLength) + ".apk";
         var json = UpdateTestData.CreateManifestJson(apkBytes, manifest => manifest["apkAssetName"] = longName);
         var handler = new FakeHttpMessageHandler((_, _) => Task.FromResult(UpdateTestData.JsonResponse(json)));
         using var httpClient = new HttpClient(handler);
@@ -347,5 +347,76 @@ public sealed class GitHubReleaseUpdateSourceTests
 
         Assert.False(result.IsSuccess);
         Assert.Equal(AppUpdateErrorCodes.Network, result.Error!.Code);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    [InlineData(2_100_000_001)]
+    [InlineData(int.MaxValue)]
+    public async Task VersionCode_вне_диапазона_1_2_100_000_000_даёт_invalid_manifest(int versionCode)
+    {
+        var apkBytes = UpdateTestData.CreateApkBytes(256);
+        var json = UpdateTestData.CreateManifestJson(apkBytes, manifest => manifest["versionCode"] = versionCode);
+        var handler = new FakeHttpMessageHandler((_, _) => Task.FromResult(UpdateTestData.JsonResponse(json)));
+        using var httpClient = new HttpClient(handler);
+        var source = new GitHubReleaseUpdateSource(httpClient);
+
+        var result = await source.GetLatestManifestAsync(CancellationToken.None);
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal(AppUpdateErrorCodes.InvalidManifest, result.Error!.Code);
+    }
+
+    [Fact]
+    public async Task Слишком_длинный_versionName_даёт_invalid_manifest()
+    {
+        var apkBytes = UpdateTestData.CreateApkBytes(256);
+        var longVersionName = new string('v', AppUpdateManifestValidator.MaxVersionNameLength + 1);
+        var json = UpdateTestData.CreateManifestJson(
+            apkBytes,
+            manifest => manifest["versionName"] = longVersionName);
+        var handler = new FakeHttpMessageHandler((_, _) => Task.FromResult(UpdateTestData.JsonResponse(json)));
+        using var httpClient = new HttpClient(handler);
+        var source = new GitHubReleaseUpdateSource(httpClient);
+
+        var result = await source.GetLatestManifestAsync(CancellationToken.None);
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal(AppUpdateErrorCodes.InvalidManifest, result.Error!.Code);
+    }
+
+    [Fact]
+    public async Task Слишком_длинный_packageId_даёт_invalid_manifest()
+    {
+        var apkBytes = UpdateTestData.CreateApkBytes(256);
+        var longPackageId = new string('p', AppUpdateManifestValidator.MaxPackageIdLength + 1);
+        var json = UpdateTestData.CreateManifestJson(
+            apkBytes,
+            manifest => manifest["packageId"] = longPackageId);
+        var handler = new FakeHttpMessageHandler((_, _) => Task.FromResult(UpdateTestData.JsonResponse(json)));
+        using var httpClient = new HttpClient(handler);
+        var source = new GitHubReleaseUpdateSource(httpClient);
+
+        var result = await source.GetLatestManifestAsync(CancellationToken.None);
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal(AppUpdateErrorCodes.InvalidManifest, result.Error!.Code);
+    }
+
+    [Fact]
+    public async Task Слишком_длинные_notes_дают_invalid_manifest()
+    {
+        var apkBytes = UpdateTestData.CreateApkBytes(256);
+        var longNotes = new string('n', AppUpdateManifestValidator.MaxNotesLength + 1);
+        var json = UpdateTestData.CreateManifestJson(apkBytes, manifest => manifest["notes"] = longNotes);
+        var handler = new FakeHttpMessageHandler((_, _) => Task.FromResult(UpdateTestData.JsonResponse(json)));
+        using var httpClient = new HttpClient(handler);
+        var source = new GitHubReleaseUpdateSource(httpClient);
+
+        var result = await source.GetLatestManifestAsync(CancellationToken.None);
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal(AppUpdateErrorCodes.InvalidManifest, result.Error!.Code);
     }
 }

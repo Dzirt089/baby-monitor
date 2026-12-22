@@ -8,7 +8,7 @@
         <item name="android:textColorPrimary">@color/on_surface</item>
         <item name="android:textColorSecondary">@color/on_surface_variant</item>
         <item name="android:statusBarColor">@color/surface</item>
-        <item name="android:navigationBarColor">@color/surface</item>
+        <item name="android:navigationBarColor">@color/on_surface</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:actionBarStyle">@style/Widget.BabyMonitor.ActionBar</item>
     </style>

@@ -15,7 +15,9 @@ public sealed class AndroidUpdateInstallStatusStore
     private const string LastStatusAtKey = "last_install_status_at_unix_ms";
     private const string LogTag = "BabyMonitor.Updates";
 
-    private readonly object _sync = new();
+    // Все экземпляры работают с одним SharedPreferences (PreferencesName), поэтому
+    // чтение-изменение-запись сериализуется общим static lock, а не instance-полем.
+    private static readonly object PreferencesLock = new();
     private readonly ISharedPreferences? _preferences;
     private readonly TimeProvider _timeProvider;
 
@@ -33,10 +35,16 @@ public sealed class AndroidUpdateInstallStatusStore
 
     /// <summary>Сохраняет статус установки (UTC-время фиксируется TimeProvider-ом).</summary>
     /// <param name="status">Статус установки.</param>
-    public void Save(UpdateInstallStatus status)
+    /// <param name="snapshot">Фактически записанный снимок статуса с временем в unix-ms.</param>
+    public void Save(UpdateInstallStatus status, out UpdateInstallStatusSnapshot snapshot)
     {
-        lock (_sync)
+        lock (PreferencesLock)
         {
+            var recordedAtMilliseconds = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
+            snapshot = new UpdateInstallStatusSnapshot(
+                status,
+                DateTimeOffset.FromUnixTimeMilliseconds(recordedAtMilliseconds));
+
             var editor = _preferences?.Edit();
             if (editor is null)
             {
@@ -44,18 +52,35 @@ public sealed class AndroidUpdateInstallStatusStore
             }
 
             editor.PutInt(LastStatusKey, (int)status);
-            editor.PutLong(LastStatusAtKey, _timeProvider.GetUtcNow().ToUnixTimeMilliseconds());
-            editor.Apply();
+            editor.PutLong(LastStatusAtKey, recordedAtMilliseconds);
+            if (IsTerminal(status))
+            {
+                // Терминальный итог должен пережить смерть процесса receiver-а: Apply пишет
+                // асинхронно, поэтому сохраняем синхронным Commit.
+                if (!editor.Commit())
+                {
+                    Log.Warn(LogTag, "Install status commit failed.");
+                }
+            }
+            else
+            {
+                editor.Apply();
+            }
         }
     }
 
+    /// <summary>Сохраняет статус установки, не возвращая снимок.</summary>
+    /// <param name="status">Статус установки.</param>
+    public void Save(UpdateInstallStatus status) => Save(status, out _);
+
     /// <summary>
     /// Возвращает последний сохранённый статус и очищает запись (одноразовое отображение в UI).
+    /// Нетерминальный или повреждённый статус не удаляется.
     /// </summary>
-    /// <returns>Снимок статуса либо <see langword="null"/>, если статуса нет/он повреждён.</returns>
+    /// <returns>Снимок статуса либо <see langword="null"/>, если статуса нет/он повреждён/нетерминальный.</returns>
     public UpdateInstallStatusSnapshot? TakeLastStatus()
     {
-        lock (_sync)
+        lock (PreferencesLock)
         {
             if (_preferences is null)
             {
@@ -64,20 +89,22 @@ public sealed class AndroidUpdateInstallStatusStore
 
             var statusValue = _preferences.GetInt(LastStatusKey, 0);
             var recordedAtMilliseconds = _preferences.GetLong(LastStatusAtKey, -1);
-            var editor = _preferences.Edit();
-            editor?.Remove(LastStatusKey);
-            editor?.Remove(LastStatusAtKey);
-            editor?.Apply();
-
             if (!Enum.IsDefined(typeof(UpdateInstallStatus), statusValue) || recordedAtMilliseconds <= 0)
             {
                 return null;
             }
 
+            var status = (UpdateInstallStatus)statusValue;
+            if (!IsTerminal(status))
+            {
+                return null;
+            }
+
+            UpdateInstallStatusSnapshot snapshot;
             try
             {
-                return new UpdateInstallStatusSnapshot(
-                    (UpdateInstallStatus)statusValue,
+                snapshot = new UpdateInstallStatusSnapshot(
+                    status,
                     DateTimeOffset.FromUnixTimeMilliseconds(recordedAtMilliseconds));
             }
             catch (ArgumentOutOfRangeException exception)
@@ -85,20 +112,70 @@ public sealed class AndroidUpdateInstallStatusStore
                 Log.Warn(LogTag, "Install status timestamp invalid: " + exception.GetType().Name);
                 return null;
             }
+
+            var editor = _preferences.Edit();
+            editor?.Remove(LastStatusKey);
+            editor?.Remove(LastStatusAtKey);
+            editor?.Apply();
+            return snapshot;
         }
     }
 
-    /// <summary>Удаляет persisted-статус (например, после live-отображения в открытом UI).</summary>
-    public void Clear()
+    /// <summary>
+    /// Удаляет persisted-статус (например, после live-отображения в открытом UI), только если
+    /// сохранён валидный терминальный снимок, совпадающий с ожидаемыми статусом и временем записи.
+    /// </summary>
+    /// <param name="expectedStatus">Статус доставленного live-снимка.</param>
+    /// <param name="expectedRecordedAt">Момент записи доставленного live-снимка (UTC).</param>
+    public void Clear(UpdateInstallStatus expectedStatus, DateTimeOffset expectedRecordedAt)
     {
-        lock (_sync)
+        lock (PreferencesLock)
         {
-            var editor = _preferences?.Edit();
+            if (_preferences is null)
+            {
+                return;
+            }
+
+            var statusValue = _preferences.GetInt(LastStatusKey, 0);
+            var recordedAtMilliseconds = _preferences.GetLong(LastStatusAtKey, -1);
+            if (!Enum.IsDefined(typeof(UpdateInstallStatus), statusValue) || recordedAtMilliseconds <= 0)
+            {
+                return;
+            }
+
+            var status = (UpdateInstallStatus)statusValue;
+            if (!IsTerminal(status))
+            {
+                return;
+            }
+
+            DateTimeOffset recordedAt;
+            try
+            {
+                recordedAt = DateTimeOffset.FromUnixTimeMilliseconds(recordedAtMilliseconds);
+            }
+            catch (ArgumentOutOfRangeException exception)
+            {
+                Log.Warn(LogTag, "Install status timestamp invalid: " + exception.GetType().Name);
+                return;
+            }
+
+            if (status != expectedStatus || recordedAt != expectedRecordedAt)
+            {
+                return;
+            }
+
+            var editor = _preferences.Edit();
             editor?.Remove(LastStatusKey);
             editor?.Remove(LastStatusAtKey);
             editor?.Apply();
         }
     }
+
+    private static bool IsTerminal(UpdateInstallStatus status) =>
+        status is UpdateInstallStatus.Succeeded
+            or UpdateInstallStatus.Cancelled
+            or UpdateInstallStatus.Failed;
 }
 
 /// <summary>Persisted-снимок статуса установки с временем записи (UTC).</summary>

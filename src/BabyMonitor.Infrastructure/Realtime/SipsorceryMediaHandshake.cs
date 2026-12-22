@@ -255,11 +255,6 @@ internal static class SipsorceryMediaHandshake
 
     private static async Task WaitForIceGatheringAsync(RTCPeerConnection peerConnection, CancellationToken cancellationToken)
     {
-        if (peerConnection.iceGatheringState == RTCIceGatheringState.complete)
-        {
-            return;
-        }
-
         var gatheringCompleted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         void OnIceGatheringStateChanged(RTCIceGatheringState state)
         {
@@ -269,9 +264,16 @@ internal static class SipsorceryMediaHandshake
             }
         }
 
+        // Подписка до первой проверки состояния: событие complete между проверкой и подпиской
+        // иначе теряется до таймаута.
         peerConnection.onicegatheringstatechange += OnIceGatheringStateChanged;
         try
         {
+            if (peerConnection.iceGatheringState == RTCIceGatheringState.complete)
+            {
+                return;
+            }
+
             await gatheringCompleted.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
         finally

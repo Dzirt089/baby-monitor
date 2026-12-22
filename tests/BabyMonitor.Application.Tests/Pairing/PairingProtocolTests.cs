@@ -148,6 +148,13 @@ public sealed class PairingProtocolTests
 
             Assert.False(result.IsSuccess);
             Assert.Equal(PairingErrorCodes.CodeMismatch, result.Error!.Code);
+            var fingerprint = parent.Response.ParentIdentity.FingerprintSha256;
+            var all = await store.GetAllAsync(CancellationToken.None);
+            Assert.True(all.IsSuccess);
+            Assert.Empty(all.Value);
+            var trusted = await store.IsTrustedAsync(fingerprint, CancellationToken.None);
+            Assert.True(trusted.IsSuccess);
+            Assert.False(trusted.Value);
         }
     }
 
@@ -162,10 +169,21 @@ public sealed class PairingProtocolTests
             var verification = (await child.HandleResponseAsync(parent.Response, CancellationToken.None)).Value;
             var store = new InMemoryTrustedDeviceStore();
             var device = (await child.ConfirmAsync(verification, true, store, CancellationToken.None)).Value;
+            var fingerprint = device.PeerIdentity.FingerprintSha256;
 
-            await store.RemoveAsync(device.PeerIdentity.FingerprintSha256, CancellationToken.None);
+            var removed = await store.RemoveAsync(fingerprint, CancellationToken.None);
+            Assert.True(removed.IsSuccess);
 
-            Assert.False((await store.IsTrustedAsync(device.PeerIdentity.FingerprintSha256, CancellationToken.None)).Value);
+            Assert.False((await store.IsTrustedAsync(fingerprint, CancellationToken.None)).Value);
+            var remaining = await store.GetAllAsync(CancellationToken.None);
+            Assert.True(remaining.IsSuccess);
+            Assert.Empty(remaining.Value);
+
+            var repeated = await child.ConfirmAsync(verification, true, store, CancellationToken.None);
+            Assert.False(repeated.IsSuccess);
+            Assert.Equal(PairingErrorCodes.InvalidState, repeated.Error!.Code);
+            Assert.Empty((await store.GetAllAsync(CancellationToken.None)).Value);
+            Assert.False((await store.IsTrustedAsync(fingerprint, CancellationToken.None)).Value);
         }
     }
 
@@ -243,6 +261,13 @@ public sealed class PairingSecurityTests
 
             Assert.False(result.IsSuccess);
             Assert.Equal(PairingErrorCodes.CodeMismatch, result.Error!.Code);
+            var fingerprint = parent.Invitation.ChildIdentity.FingerprintSha256;
+            var all = await store.GetAllAsync(CancellationToken.None);
+            Assert.True(all.IsSuccess);
+            Assert.Empty(all.Value);
+            var trusted = await store.IsTrustedAsync(fingerprint, CancellationToken.None);
+            Assert.True(trusted.IsSuccess);
+            Assert.False(trusted.Value);
         }
     }
 

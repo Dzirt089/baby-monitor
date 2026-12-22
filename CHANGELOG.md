@@ -8,6 +8,46 @@
 
 _Следующая версия._
 
+## [0.7.4] - 2026-12-22
+
+### Fixed
+
+- **Аудит v0.7.3 (2026-12-22), доказанные дефекты:** исправлены навигация из постоянного
+  уведомления (action + intent-filter вместо несуществующего CLR-имени Activity), сохранение
+  standalone-тревоги Parent при bind-only экземпляре сервиса, отложенное освобождение
+  native-ресурсов аудио при таймауте read/write loop, отзыв доверенного устройства с остановкой
+  активной сессии, гонки публикации terminal/Stopping/live-снимков, потеря reconnect-таймаутов
+  после восстановления сети, сброс кри-диагностики/уровня звука в terminal `Failed`,
+  reorder в `RtpSequenceTracker`, гонка ICE gathering, дедупликация `PublishReconnecting`,
+  общая отмена `StartAsync`, гонки audio focus и ducking, DND-bypass/fallback настроек,
+  устаревший media-callback после Stop, тема API 24–26, пустая Parent-карточка, сохранение
+  сценария сопряжения при повороте, сохранение APK при `UnknownSourcesRequired`, persisted-статус
+  установки, гонка `UpdateViewModel`, pinning сертификата и проверки метаданных AAB/APK в release
+  workflow, валидация манифеста обновлений, локализация пользовательских строк Platform.Android,
+  guard-тесты строк/манифеста/форматирования/пакетов/Store-readiness, тестовая гигиена и
+  синхронизация документации.
+- **Исправлен подсчёт тестов в записи v0.7.0:** Domain 48, Architecture 142, Infrastructure 244,
+  Application 584 — всего 1018/1018 (ранее ошибочно указано 1019/1019).
+- **Замечания независимого ревью 2026-12-22 закрыты:** гонки координатора/аудио/UI, отложенная
+  очистка аудио без блокировки Stop/Dispose, DND-канал с версионированным id, явный ActionStop
+  снимает standalone alarm, GoAsync/фон в receiver, переиспользование сохранённого APK, строгие
+  guard-тесты и сканеры строк, locking/async-документация.
+- **Находки финального независимого аудита 2026-12-22 (цикл 2) закрыты:** `PublishReconnecting`
+  не теряет переход/сброс при занятом gate, `PublishTransition` сверяет актуальность снимка перед
+  доставкой, общий static lock для SharedPreferences статуса установки и очистка только после
+  принятой доставки, отложенная аудио-очистка сохраняется и ограниченно дожидается в `DisposeAsync`,
+  QR-рендер PairingActivity без мёртвого поля и с повторной попыткой после ошибки, `TASK.md`
+  нормализован в LF и уточнены ссылки/комментарии документации.
+
+### Verification (2026-12-22)
+
+- Build Release — 0 warnings/0 errors; тесты — Domain 48, Architecture 234, Infrastructure 266,
+  Application 645, всего **1193/1193**; `git diff --check` — без ошибок и без CRLF-warning
+  (включая `TASK.md`).
+- `dotnet format --verify-no-changes --no-restore` локально недоступен из-за pinned SDK 10.0.400
+  (установлен 11.0.101); на временной копии без `global.json` (SDK 11.0.101) — exit 0;
+  ограничение зафиксировано в `docs/operations/audit-2026-12-22-unproven-and-decisions.md`.
+
 ## [0.7.3] - 2026-12-20
 
 ### Fixed
@@ -253,7 +293,7 @@ _Следующая версия._
 
 - **«Семейный продукт — золотой стандарт» (2026-12-17):** build Release — 0 warnings/0 errors;
   `dotnet test --no-build -c Release` — Domain 48, Architecture 142, Infrastructure 244,
-  Application 584, всего **1019/1019**; `dotnet format --verify-no-changes --no-restore` на
+  Application 584, всего **1018/1018**; `dotnet format --verify-no-changes --no-restore` на
   временной копии без `global.json` — exit 0 (после исправления 9 FINALNEWLINE и порядка using в
   `QrCameraScanner.cs`); `git diff --check` — чисто;
   `dotnet list package --vulnerable --include-transitive` — уязвимых пакетов нет (exit 0).

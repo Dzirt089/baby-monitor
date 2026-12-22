@@ -12,27 +12,39 @@ public sealed partial class MonitoringMediaCoordinator
 {
     private void PublishLiveRefresh()
     {
-        MediaSessionSnapshot? snapshot = null;
-        EventHandler<MediaSessionSnapshot>? handler = null;
-        lock (_sync)
+        if (!_terminalPublicationGate.Wait(0))
         {
-            if (_disposed
-                || _stopRequested
-                || _session is null
-                || _snapshot is not { } current
-                || current.IsTerminal)
-            {
-                return;
-            }
-
-            // State/Error не меняются: обновляются только live-производные (telemetry, uptime,
-            // health, ParentAlarmActive). Формирование снимка под _sync даёт консистентный набор.
-            snapshot = CreateSnapshotLocked(current.State, current.Error);
-            _snapshot = snapshot;
-            handler = SnapshotChanged;
+            return;
         }
 
-        if (snapshot is not null)
+        MediaSessionSnapshot? snapshot = null;
+        SnapshotDispatcher? handler = null;
+        try
+        {
+            lock (_sync)
+            {
+                if (_disposed
+                    || _stopRequested
+                    || _session is null
+                    || _snapshot is not { } current
+                    || current.IsTerminal)
+                {
+                    return;
+                }
+
+                // State/Error не меняются: обновляются только live-производные (telemetry, uptime,
+                // health, ParentAlarmActive). Формирование снимка под _sync даёт консистентный набор.
+                snapshot = CreateSnapshotLocked(current.State, current.Error);
+                _snapshot = snapshot;
+                handler = CaptureSnapshotDispatcher();
+            }
+        }
+        finally
+        {
+            _terminalPublicationGate.Release();
+        }
+
+        if (snapshot is not null && IsCurrentLiveSnapshot(snapshot))
         {
             handler?.Invoke(this, snapshot);
         }
@@ -65,35 +77,66 @@ public sealed partial class MonitoringMediaCoordinator
             return;
         }
 
+        // Гейт берём неблокирующе: переход в Advertising не теряется, если гейт занят
+        // кратковременной live-публикацией; от Stopping/terminal защищает проверка под _sync.
+        var gateAcquired = _terminalPublicationGate.Wait(0);
+
         MediaSessionSnapshot? snapshot = null;
-        EventHandler<MediaSessionSnapshot>? handler = null;
+        SnapshotDispatcher? handler = null;
+        try
+        {
+            lock (_sync)
+            {
+                if (_disposed
+                    || _stopRequested
+                    || _snapshot is { IsTerminal: true })
+                {
+                    return;
+                }
+
+                if (_session is { } session && session.State is MonitoringState.Idle)
+                {
+                    session.BeginAdvertising();
+                }
+
+                if (_snapshot?.State is MediaSessionState.Connecting or MediaSessionState.Connected
+                    or MediaSessionState.MediaFlowing or MediaSessionState.Degraded
+                    or MediaSessionState.Reconnecting)
+                {
+                    return;
+                }
+
+                snapshot = SetSnapshotLocked(MediaSessionState.Advertising, null);
+                handler = CaptureSnapshotDispatcher();
+            }
+        }
+        finally
+        {
+            if (gateAcquired)
+            {
+                _terminalPublicationGate.Release();
+            }
+        }
+
+        if (snapshot is null)
+        {
+            return;
+        }
+
         lock (_sync)
         {
-            if (_disposed || _stopRequested)
+            var isStopPhase = IsStopPhaseState(snapshot.State);
+            if (_disposed
+                || _snapshot is not { } current
+                || !ReferenceEquals(current, snapshot)
+                || (_stopRequested && !isStopPhase)
+                || (current.IsTerminal && !isStopPhase))
             {
                 return;
             }
-
-            if (_session is { } session && session.State is MonitoringState.Idle)
-            {
-                session.BeginAdvertising();
-            }
-
-            if (_snapshot?.State is MediaSessionState.Connecting or MediaSessionState.Connected
-                or MediaSessionState.MediaFlowing or MediaSessionState.Degraded
-                or MediaSessionState.Reconnecting)
-            {
-                return;
-            }
-
-            snapshot = SetSnapshotLocked(MediaSessionState.Advertising, null);
-            handler = SnapshotChanged;
         }
 
-        if (snapshot is not null)
-        {
-            handler?.Invoke(this, snapshot);
-        }
+        handler?.Invoke(this, snapshot);
     }
 
     private void PublishDiscovering(bool initial)
@@ -103,35 +146,66 @@ public sealed partial class MonitoringMediaCoordinator
             return;
         }
 
+        // Гейт берём неблокирующе: переход в Discovering не теряется, если гейт занят
+        // кратковременной live-публикацией; от Stopping/terminal защищает проверка под _sync.
+        var gateAcquired = _terminalPublicationGate.Wait(0);
+
         MediaSessionSnapshot? snapshot = null;
-        EventHandler<MediaSessionSnapshot>? handler = null;
+        SnapshotDispatcher? handler = null;
+        try
+        {
+            lock (_sync)
+            {
+                if (_disposed
+                    || _stopRequested
+                    || _snapshot is { IsTerminal: true })
+                {
+                    return;
+                }
+
+                if (_session is { } session && session.State is MonitoringState.Idle)
+                {
+                    session.BeginDiscovery();
+                }
+
+                if (_snapshot?.State is MediaSessionState.Connecting or MediaSessionState.Connected
+                    or MediaSessionState.MediaFlowing or MediaSessionState.Degraded
+                    or MediaSessionState.Reconnecting)
+                {
+                    return;
+                }
+
+                snapshot = SetSnapshotLocked(MediaSessionState.Discovering, null);
+                handler = CaptureSnapshotDispatcher();
+            }
+        }
+        finally
+        {
+            if (gateAcquired)
+            {
+                _terminalPublicationGate.Release();
+            }
+        }
+
+        if (snapshot is null)
+        {
+            return;
+        }
+
         lock (_sync)
         {
-            if (_disposed || _stopRequested)
+            var isStopPhase = IsStopPhaseState(snapshot.State);
+            if (_disposed
+                || _snapshot is not { } current
+                || !ReferenceEquals(current, snapshot)
+                || (_stopRequested && !isStopPhase)
+                || (current.IsTerminal && !isStopPhase))
             {
                 return;
             }
-
-            if (_session is { } session && session.State is MonitoringState.Idle)
-            {
-                session.BeginDiscovery();
-            }
-
-            if (_snapshot?.State is MediaSessionState.Connecting or MediaSessionState.Connected
-                or MediaSessionState.MediaFlowing or MediaSessionState.Degraded
-                or MediaSessionState.Reconnecting)
-            {
-                return;
-            }
-
-            snapshot = SetSnapshotLocked(MediaSessionState.Discovering, null);
-            handler = SnapshotChanged;
         }
 
-        if (snapshot is not null)
-        {
-            handler?.Invoke(this, snapshot);
-        }
+        handler?.Invoke(this, snapshot);
     }
 
     private void PublishChildConnecting()
@@ -237,23 +311,76 @@ public sealed partial class MonitoringMediaCoordinator
 
     private void PublishReconnecting()
     {
-        PublishTransition(MediaSessionState.Reconnecting, null, session =>
-        {
-            if (session.State is MonitoringState.Degraded)
-            {
-                session.BeginReconnecting();
-            }
+        // Гейт берём неблокирующе, но переход в Reconnecting и сброс live-полей выполняем
+        // независимо от того, занят ли он: иначе при конкурентной terminal/live-публикации
+        // теряются и состояние переподключения, и сброшенный уровень/диагностика. Порядок с
+        // Stopping/terminal защищает проверка остановки и терминального снимка под _sync:
+        // StopAsync выставляет _stopRequested до захвата гейта, а terminal-снимок заменяет _snapshot.
+        var gateAcquired = _terminalPublicationGate.Wait(0);
 
-            // В переподключении воспроизводимого звука нет: устаревший уровень не должен
-            // оставаться в снимке, иначе UI показывает ненулевой «Уровень звука» при обрыве связи.
-            _audioLevelPercent = 0;
-            _cryAiDiagnostics = null;
-        });
+        MediaSessionSnapshot? snapshot = null;
+        SnapshotDispatcher? handler = null;
+        try
+        {
+            lock (_sync)
+            {
+                if (_disposed
+                    || _stopRequested
+                    || _session is null
+                    || _snapshot is not { } current
+                    || current.IsTerminal)
+                {
+                    return;
+                }
+
+                if (_session.State is MonitoringState.Degraded)
+                {
+                    _session.BeginReconnecting();
+                }
+
+                // В переподключении воспроизводимого звука нет: устаревший уровень не должен
+                // оставаться в снимке, иначе UI показывает ненулевой «Уровень звука» при обрыве связи.
+                _audioLevelPercent = 0;
+                _cryAiDiagnostics = null;
+                _lastAudioLevelPublishAtUnixMilliseconds = -1;
+
+                // Снимок публикуем принудительно: даже если State/Error уже Reconnecting,
+                // сброшенные live-поля обязаны дойти до подписчиков событием.
+                snapshot = CreateSnapshotLocked(MediaSessionState.Reconnecting, null);
+                _snapshot = snapshot;
+                handler = CaptureSnapshotDispatcher();
+            }
+        }
+        finally
+        {
+            if (gateAcquired)
+            {
+                _terminalPublicationGate.Release();
+            }
+        }
+
+        if (snapshot is not null && IsCurrentLiveSnapshot(snapshot))
+        {
+            handler?.Invoke(this, snapshot);
+        }
     }
 
-    private void FailStartup(Error error)
+    private async Task PublishFailedAsync(Error error, Action<MonitoringSession> domainTransition)
     {
-        PublishTransition(MediaSessionState.Failed, error, session =>
+        await _terminalPublicationGate.WaitAsync();
+        try
+        {
+            PublishTransition(MediaSessionState.Failed, error, domainTransition);
+        }
+        finally
+        {
+            _terminalPublicationGate.Release();
+        }
+    }
+
+    private async Task FailStartup(Error error)
+    {
+        await PublishFailedAsync(error, session =>
         {
             if (!session.IsTerminal)
             {
@@ -264,9 +391,9 @@ public sealed partial class MonitoringMediaCoordinator
         _startTcs?.TrySetResult(Result<MediaSessionSnapshot>.Failure(error));
     }
 
-    private void FailTerminal(Error error)
+    private async Task FailTerminal(Error error)
     {
-        PublishTransition(MediaSessionState.Failed, error, session =>
+        await PublishFailedAsync(error, session =>
         {
             if (!session.IsTerminal)
             {
@@ -277,9 +404,9 @@ public sealed partial class MonitoringMediaCoordinator
         _startTcs?.TrySetResult(Result<MediaSessionSnapshot>.Failure(error));
     }
 
-    private void FailReconnect(Error error)
+    private async Task FailReconnect(Error error)
     {
-        PublishTransition(MediaSessionState.Failed, error, session =>
+        await PublishFailedAsync(error, session =>
         {
             if (session.IsTerminal)
             {
@@ -318,7 +445,7 @@ public sealed partial class MonitoringMediaCoordinator
         Action<MonitoringSession>? domainTransition)
     {
         MediaSessionSnapshot? snapshot = null;
-        EventHandler<MediaSessionSnapshot>? handler = null;
+        SnapshotDispatcher? handler = null;
         lock (_sync)
         {
             if (_disposed)
@@ -332,20 +459,53 @@ public sealed partial class MonitoringMediaCoordinator
                 return;
             }
 
+            if (_snapshot is { IsTerminal: true } && !IsStopPhaseState(state))
+            {
+                // После terminal non-terminal переход не должен воскрешать сеанс и слать события.
+                return;
+            }
+
             if (_session is null)
             {
                 return;
             }
 
+            if (state is MediaSessionState.Failed)
+            {
+                // Failed-снимок и Snapshot должны совпадать: live-поля сбрасываем под тем же
+                // lock, что и терминальный переход, чтобы поздний кадр их не вернул.
+                _audioLevelPercent = 0;
+                _cryAiDiagnostics = null;
+                _lastAudioLevelPublishAtUnixMilliseconds = -1;
+            }
+
             domainTransition?.Invoke(_session);
             snapshot = SetSnapshotLocked(state, error);
-            handler = SnapshotChanged;
+            handler = CaptureSnapshotDispatcher();
         }
 
-        if (snapshot is not null)
+        if (snapshot is null)
         {
-            handler?.Invoke(this, snapshot);
+            return;
         }
+
+        // Между выходом из первого lock и вызовом подписчика другой поток мог опубликовать
+        // Stopping/terminal или заменить снимок: устаревшее non-terminal событие не должно
+        // прийти после них. Легитимные Stopping/Stopped/Failed доставляются как stop-phase.
+        lock (_sync)
+        {
+            var isStopPhase = IsStopPhaseState(snapshot.State);
+            if (_disposed
+                || _snapshot is not { } current
+                || !ReferenceEquals(current, snapshot)
+                || (_stopRequested && !isStopPhase)
+                || (current.IsTerminal && !isStopPhase))
+            {
+                return;
+            }
+        }
+
+        handler?.Invoke(this, snapshot);
     }
 
     private MediaSessionSnapshot? SetSnapshotLocked(MediaSessionState state, Error? error)
@@ -391,35 +551,47 @@ public sealed partial class MonitoringMediaCoordinator
     /// </summary>
     private void UpdateAudioLevelPercent(int level, CancellationToken token)
     {
-        MediaSessionSnapshot? snapshot = null;
-        EventHandler<MediaSessionSnapshot>? handler = null;
-        var nowUnixMilliseconds = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
-        lock (_sync)
+        if (!_terminalPublicationGate.Wait(0))
         {
-            if (_disposed
-                || _stopRequested
-                || token.IsCancellationRequested
-                || _snapshot is null
-                || _snapshot.IsTerminal)
-            {
-                return;
-            }
-
-            _audioLevelPercent = Math.Clamp(level, 0, 100);
-            if (_lastAudioLevelPublishAtUnixMilliseconds >= 0
-                && nowUnixMilliseconds - _lastAudioLevelPublishAtUnixMilliseconds
-                    < AudioLevelPublishIntervalMilliseconds)
-            {
-                return;
-            }
-
-            _lastAudioLevelPublishAtUnixMilliseconds = nowUnixMilliseconds;
-            snapshot = CreateSnapshotLocked(_snapshot.State, _snapshot.Error);
-            _snapshot = snapshot;
-            handler = SnapshotChanged;
+            return;
         }
 
-        if (snapshot is not null)
+        MediaSessionSnapshot? snapshot = null;
+        SnapshotDispatcher? handler = null;
+        var nowUnixMilliseconds = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
+        try
+        {
+            lock (_sync)
+            {
+                if (_disposed
+                    || _stopRequested
+                    || token.IsCancellationRequested
+                    || _snapshot is null
+                    || _snapshot.IsTerminal)
+                {
+                    return;
+                }
+
+                _audioLevelPercent = Math.Clamp(level, 0, 100);
+                if (_lastAudioLevelPublishAtUnixMilliseconds >= 0
+                    && nowUnixMilliseconds - _lastAudioLevelPublishAtUnixMilliseconds
+                        < AudioLevelPublishIntervalMilliseconds)
+                {
+                    return;
+                }
+
+                _lastAudioLevelPublishAtUnixMilliseconds = nowUnixMilliseconds;
+                snapshot = CreateSnapshotLocked(_snapshot.State, _snapshot.Error);
+                _snapshot = snapshot;
+                handler = CaptureSnapshotDispatcher();
+            }
+        }
+        finally
+        {
+            _terminalPublicationGate.Release();
+        }
+
+        if (snapshot is not null && IsCurrentLiveSnapshot(snapshot))
         {
             handler?.Invoke(this, snapshot);
         }
@@ -445,34 +617,46 @@ public sealed partial class MonitoringMediaCoordinator
             : null;
         var confirmed = state is CryAiDiagnosticsState.Active && cryDetector!.IsCryConfirmed;
 
-        MediaSessionSnapshot? snapshot = null;
-        EventHandler<MediaSessionSnapshot>? handler = null;
-        lock (_sync)
+        if (!_terminalPublicationGate.Wait(0))
         {
-            if (_disposed
-                || _stopRequested
-                || token.IsCancellationRequested
-                || _snapshot is null
-                || _snapshot.IsTerminal)
-            {
-                return;
-            }
-
-            if (_cryAiDiagnostics is { } current
-                && current.State == state
-                && current.CryConfirmed == confirmed
-                && Nullable.Equals(current.LastProbability, probability))
-            {
-                return;
-            }
-
-            _cryAiDiagnostics = new CryAiDiagnostics(state, probability, confirmed);
-            snapshot = CreateSnapshotLocked(_snapshot.State, _snapshot.Error);
-            _snapshot = snapshot;
-            handler = SnapshotChanged;
+            return;
         }
 
-        if (snapshot is not null)
+        MediaSessionSnapshot? snapshot = null;
+        SnapshotDispatcher? handler = null;
+        try
+        {
+            lock (_sync)
+            {
+                if (_disposed
+                    || _stopRequested
+                    || token.IsCancellationRequested
+                    || _snapshot is null
+                    || _snapshot.IsTerminal)
+                {
+                    return;
+                }
+
+                if (_cryAiDiagnostics is { } current
+                    && current.State == state
+                    && current.CryConfirmed == confirmed
+                    && Nullable.Equals(current.LastProbability, probability))
+                {
+                    return;
+                }
+
+                _cryAiDiagnostics = new CryAiDiagnostics(state, probability, confirmed);
+                snapshot = CreateSnapshotLocked(_snapshot.State, _snapshot.Error);
+                _snapshot = snapshot;
+                handler = CaptureSnapshotDispatcher();
+            }
+        }
+        finally
+        {
+            _terminalPublicationGate.Release();
+        }
+
+        if (snapshot is not null && IsCurrentLiveSnapshot(snapshot))
         {
             handler?.Invoke(this, snapshot);
         }
@@ -679,18 +863,18 @@ public sealed partial class MonitoringMediaCoordinator
         return false;
     }
 
-    private void FailUnrecoveredNetwork(int retryIndex)
+    private async Task FailUnrecoveredNetwork(int retryIndex)
     {
         var error = CreateNetworkWaitTimeoutError();
         if (retryIndex == 0)
         {
-            FailStartup(error);
+            await FailStartup(error);
             return;
         }
 
         PublishDegraded(DisconnectReason.NetworkChanged);
         PublishReconnecting();
-        FailReconnect(error);
+        await FailReconnect(error);
     }
 
     /// <summary>

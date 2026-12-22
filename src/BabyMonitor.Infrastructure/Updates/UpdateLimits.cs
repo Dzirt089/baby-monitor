@@ -1,20 +1,16 @@
+using BabyMonitor.Application.Updates;
+
 namespace BabyMonitor.Infrastructure.Updates;
 
 /// <summary>
 /// Общие лимиты и политика безопасности канала автообновления (009, ADR-0012): максимальный размер
-/// APK, ограничение длины имени ассета, таймаут потоковой загрузки и allowlist финальных
-/// HTTPS-хостов после redirect-цепочки. Используется source-ом и downloader-ом одинаково.
+/// APK, таймаут потоковой загрузки и allowlist финальных HTTPS-хостов после redirect-цепочки.
+/// Лимиты полей манифеста живут в <see cref="AppUpdateManifestValidator"/>.
 /// </summary>
 public static class UpdateLimits
 {
     /// <summary>Максимальный допустимый размер APK-обновления (200 MiB).</summary>
-    public const long MaxApkSizeBytes = 200L * 1024 * 1024;
-
-    /// <summary>Максимальная длина имени APK-ассета (защита от патологических/слишком длинных путей).</summary>
-    internal const int MaxApkAssetNameLength = 200;
-
-    /// <summary>Длина hex-представления SHA-256.</summary>
-    internal const int Sha256HexLength = 64;
+    public const long MaxApkSizeBytes = AppUpdateManifestValidator.MaxApkSizeBytes;
 
     /// <summary>
     /// Максимальная длительность потоковой загрузки APK: HttpClient.Timeout не действует на чтение
@@ -41,50 +37,6 @@ public static class UpdateLimits
         finalUri is not null
         && string.Equals(finalUri.Scheme, Uri.UriSchemeHttps, StringComparison.Ordinal)
         && AllowedFinalHosts.Contains(finalUri.Host, StringComparer.OrdinalIgnoreCase);
-
-    /// <summary>SHA-256 в hex (допускается верхний регистр; наружу манифест отдаётся lowercase).</summary>
-    internal static bool IsValidSha256(string? value)
-    {
-        if (value is null || value.Length != Sha256HexLength)
-        {
-            return false;
-        }
-
-        foreach (var character in value)
-        {
-            if (!char.IsAsciiHexDigit(character))
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    /// <summary>Имя APK-ассета: только имя файла без пути/traversal, разумной длины и с расширением .apk.</summary>
-    internal static bool IsSafeApkAssetName(string? value)
-    {
-        if (string.IsNullOrWhiteSpace(value)
-            || value.Length > MaxApkAssetNameLength
-            || value.Length <= ".apk".Length
-            || value.Contains('/', StringComparison.Ordinal)
-            || value.Contains('\\', StringComparison.Ordinal)
-            || value.Contains("..", StringComparison.Ordinal)
-            || !value.EndsWith(".apk", StringComparison.OrdinalIgnoreCase))
-        {
-            return false;
-        }
-
-        foreach (var character in value)
-        {
-            if (char.IsControl(character))
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
 
     /// <summary>Идемпотентная отмена по таймеру, безопасная для уже освобождённого CTS.</summary>
     internal static void CancelOnTimeout(CancellationTokenSource timeoutCts)

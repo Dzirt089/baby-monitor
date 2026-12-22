@@ -37,6 +37,7 @@ public sealed class DiagnosticsActivity : PermissionActivity
     private Task? _initialization;
     private DeviceRole _role;
     private bool _destroyed;
+    private string? _renderedTrustedDevicesSignature;
 
     private TextView? _roleText;
     private TextView? _foregroundText;
@@ -129,13 +130,15 @@ public sealed class DiagnosticsActivity : PermissionActivity
         {
             await RefreshScreenAsync();
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException exception)
         {
             // Уход с экрана во время первичного bind/refresh — штатная отмена, не ошибка.
+            Log.Warn(nameof(DiagnosticsActivity), "Diagnostics initialization canceled: " + exception.GetType().Name);
         }
         catch (Exception exception)
         {
             // InitializeAsync — UI entry point: ошибка уже отображена через RefreshScreenAsync.
+            Log.Warn(nameof(DiagnosticsActivity), "Diagnostics initialization failed: " + exception.GetType().Name);
             ShowDiagnosticsError("diagnostics.failed." + exception.GetType().Name, null);
         }
     }
@@ -169,13 +172,15 @@ public sealed class DiagnosticsActivity : PermissionActivity
         {
             await _model.RefreshAsync(_lifetime.Token);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException exception)
         {
             // Уход с экрана/отмена обслуживания — штатная отмена, не ошибка.
+            Log.Warn(nameof(DiagnosticsActivity), "Diagnostics refresh canceled: " + exception.GetType().Name);
         }
         catch (Exception exception)
         {
             // Экран диагностики не должен падать: ошибка уже отображается через модель.
+            Log.Warn(nameof(DiagnosticsActivity), "Diagnostics refresh failed: " + exception.GetType().Name);
             ShowDiagnosticsError("diagnostics.failed." + exception.GetType().Name, null);
         }
         finally
@@ -337,6 +342,13 @@ public sealed class DiagnosticsActivity : PermissionActivity
             return;
         }
 
+        var signature = BuildTrustedDevicesSignature(devices);
+        if (string.Equals(_renderedTrustedDevicesSignature, signature, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _renderedTrustedDevicesSignature = signature;
         _trustedList.RemoveAllViews();
         _trustedEmpty.Visibility = devices.Count == 0 ? ViewStates.Visible : ViewStates.Gone;
 
@@ -358,6 +370,23 @@ public sealed class DiagnosticsActivity : PermissionActivity
         }
     }
 
+    private static string BuildTrustedDevicesSignature(IReadOnlyList<PairedDeviceSummary> devices)
+    {
+        if (devices.Count == 0)
+        {
+            return string.Empty;
+        }
+
+        return string.Join(
+            ";",
+            devices.Select(device => string.Concat(
+                device.PeerRole.ToString(),
+                "|",
+                device.FingerprintSha256,
+                "|",
+                device.PairedAt.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture))));
+    }
+
     private string GetAppVersion()
     {
         try
@@ -365,8 +394,9 @@ public sealed class DiagnosticsActivity : PermissionActivity
             var packageInfo = PackageManager?.GetPackageInfo(PackageName!, 0);
             return packageInfo?.VersionName ?? "?";
         }
-        catch (PackageManager.NameNotFoundException)
+        catch (PackageManager.NameNotFoundException exception)
         {
+            Log.Warn(nameof(DiagnosticsActivity), "App version unavailable: " + exception.GetType().Name);
             return "?";
         }
     }

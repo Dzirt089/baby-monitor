@@ -81,7 +81,7 @@ public sealed class MonitoringSessionTests
         Assert.True(child.Health.CaptureActive);
         Assert.False(child.Health.PlaybackActive);
         Assert.Equal(AudioFlowState.Flowing, child.Health.Media);
-        Assert.True(child.Health.IsUserHearingAudio);
+        Assert.False(child.Health.IsUserHearingAudio);
     }
 
     [Fact]
@@ -96,6 +96,7 @@ public sealed class MonitoringSessionTests
 
         Assert.True(parent.Health.PlaybackActive);
         Assert.False(parent.Health.CaptureActive);
+        Assert.True(parent.Health.IsUserHearingAudio);
     }
 
     [Fact]

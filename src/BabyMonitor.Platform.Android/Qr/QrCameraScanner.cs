@@ -9,7 +9,9 @@ using Android.Media;
 using Android.OS;
 using Android.Util;
 using Android.Views;
+using BabyMonitor.Application.Abstractions.Localization;
 using BabyMonitor.Application.Pairing;
+using BabyMonitor.Platform.Android.Resources;
 using ZXing;
 using AndroidSize = global::Android.Util.Size;
 using Environment = System.Environment;
@@ -156,7 +158,7 @@ public sealed class QrCameraScanner : IDisposable
             {
                 FailStart(
                     QrScannerErrorCodes.CameraPermissionDenied,
-                    "Нет разрешения на камеру: сканирование QR-кода недоступно.");
+                    AndroidStringResources.GetRequired(_context, PlatformStringKeys.PermissionCameraDenied));
                 return;
             }
 
@@ -173,7 +175,7 @@ public sealed class QrCameraScanner : IDisposable
 
             if (surfaceTexture is null)
             {
-                FailStart(QrScannerErrorCodes.PreviewUnavailable, "Preview камеры недоступен.");
+                FailStart(QrScannerErrorCodes.PreviewUnavailable, AndroidStringResources.GetRequired(_context, PlatformStringKeys.QrPreviewUnavailable));
                 return;
             }
 
@@ -186,7 +188,7 @@ public sealed class QrCameraScanner : IDisposable
             var cameraManager = _context.GetSystemService(Context.CameraService) as CameraManager;
             if (cameraManager is null)
             {
-                FailStart(QrScannerErrorCodes.CameraUnavailable, "Камера недоступна на устройстве.");
+                FailStart(QrScannerErrorCodes.CameraUnavailable, AndroidStringResources.GetRequired(_context, PlatformStringKeys.QrCameraUnavailable));
                 return;
             }
 
@@ -198,7 +200,7 @@ public sealed class QrCameraScanner : IDisposable
                 var selectedId = cameraIds is null ? null : SelectCameraId(cameraManager, cameraIds);
                 if (selectedId is null)
                 {
-                    FailStart(QrScannerErrorCodes.CameraUnavailable, "Камера недоступна на устройстве.");
+                    FailStart(QrScannerErrorCodes.CameraUnavailable, AndroidStringResources.GetRequired(_context, PlatformStringKeys.QrCameraUnavailable));
                     return;
                 }
 
@@ -208,14 +210,14 @@ public sealed class QrCameraScanner : IDisposable
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
                 Log.Warn(LogTag, "Camera enumeration failed: " + exception.GetType().Name);
-                FailStart(QrScannerErrorCodes.CameraUnavailable, "Камера недоступна на устройстве.");
+                FailStart(QrScannerErrorCodes.CameraUnavailable, AndroidStringResources.GetRequired(_context, PlatformStringKeys.QrCameraUnavailable));
                 return;
             }
 
             var readerSize = SelectReaderSize(characteristics);
             if (readerSize is null)
             {
-                FailStart(QrScannerErrorCodes.CameraUnavailable, "Камера не поддерживает YUV_420_888.");
+                FailStart(QrScannerErrorCodes.CameraUnavailable, AndroidStringResources.GetRequired(_context, PlatformStringKeys.QrCameraFormatUnsupported));
                 return;
             }
 
@@ -230,7 +232,7 @@ public sealed class QrCameraScanner : IDisposable
             var looper = handlerThread.Looper;
             if (looper is null)
             {
-                FailStart(QrScannerErrorCodes.CameraOpenFailed, "Не удалось создать поток камеры.");
+                FailStart(QrScannerErrorCodes.CameraOpenFailed, AndroidStringResources.GetRequired(_context, PlatformStringKeys.QrCameraThreadFailed));
                 return;
             }
 
@@ -249,7 +251,7 @@ public sealed class QrCameraScanner : IDisposable
                 ReaderMaxImages);
             if (imageReader is null)
             {
-                FailStart(QrScannerErrorCodes.CameraOpenFailed, "Не удалось создать ImageReader камеры.");
+                FailStart(QrScannerErrorCodes.CameraOpenFailed, AndroidStringResources.GetRequired(_context, PlatformStringKeys.QrFrameReaderFailed));
                 return;
             }
 
@@ -264,7 +266,7 @@ public sealed class QrCameraScanner : IDisposable
             var readerSurface = imageReader.Surface;
             if (readerSurface is null)
             {
-                FailStart(QrScannerErrorCodes.CameraOpenFailed, "Не удалось получить surface для декодирования.");
+                FailStart(QrScannerErrorCodes.CameraOpenFailed, AndroidStringResources.GetRequired(_context, PlatformStringKeys.QrSurfaceFailed));
                 return;
             }
 
@@ -291,7 +293,7 @@ public sealed class QrCameraScanner : IDisposable
             {
                 Log.Warn(LogTag, "Camera open call failed: " + exception.GetType().Name);
                 ForgetCameraWaiter(cameraWaiter);
-                FailStart(QrScannerErrorCodes.CameraOpenFailed, "Не удалось открыть камеру.");
+                FailStart(QrScannerErrorCodes.CameraOpenFailed, AndroidStringResources.GetRequired(_context, PlatformStringKeys.QrCameraOpenFailed));
                 return;
             }
 
@@ -304,7 +306,7 @@ public sealed class QrCameraScanner : IDisposable
             {
                 cameraWaiter.AbandonAndRelease();
                 ForgetCameraWaiter(cameraWaiter);
-                FailStart(QrScannerErrorCodes.CameraOpenFailed, "Камера не открылась за отведённое время.");
+                FailStart(QrScannerErrorCodes.CameraOpenFailed, AndroidStringResources.GetRequired(_context, PlatformStringKeys.QrCameraOpenTimeout));
                 return;
             }
             catch (OperationCanceledException)
@@ -329,7 +331,7 @@ public sealed class QrCameraScanner : IDisposable
 
             if (cameraDevice is null)
             {
-                FailStart(QrScannerErrorCodes.CameraOpenFailed, "Не удалось открыть камеру.");
+                FailStart(QrScannerErrorCodes.CameraOpenFailed, AndroidStringResources.GetRequired(_context, PlatformStringKeys.QrCameraOpenFailed));
                 return;
             }
 
@@ -365,7 +367,7 @@ public sealed class QrCameraScanner : IDisposable
                 Log.Warn(LogTag, "Capture session creation failed: " + exception.GetType().Name);
                 sessionWaiter.AbandonAndRelease();
                 ForgetSessionWaiter(sessionWaiter);
-                FailStart(QrScannerErrorCodes.CameraOpenFailed, "Не удалось создать capture session камеры.");
+                FailStart(QrScannerErrorCodes.CameraOpenFailed, AndroidStringResources.GetRequired(_context, PlatformStringKeys.QrCaptureSessionFailed));
                 return;
             }
 
@@ -378,7 +380,7 @@ public sealed class QrCameraScanner : IDisposable
             {
                 sessionWaiter.AbandonAndRelease();
                 ForgetSessionWaiter(sessionWaiter);
-                FailStart(QrScannerErrorCodes.CameraOpenFailed, "Capture session не сконфигурирована вовремя.");
+                FailStart(QrScannerErrorCodes.CameraOpenFailed, AndroidStringResources.GetRequired(_context, PlatformStringKeys.QrCaptureSessionTimeout));
                 return;
             }
             catch (OperationCanceledException)
@@ -403,7 +405,7 @@ public sealed class QrCameraScanner : IDisposable
 
             if (captureSession is null)
             {
-                FailStart(QrScannerErrorCodes.CameraOpenFailed, "Не удалось создать capture session камеры.");
+                FailStart(QrScannerErrorCodes.CameraOpenFailed, AndroidStringResources.GetRequired(_context, PlatformStringKeys.QrCaptureSessionFailed));
                 return;
             }
 
@@ -417,14 +419,14 @@ public sealed class QrCameraScanner : IDisposable
             var activeDevice = captureSession.Device;
             if (activeDevice is null)
             {
-                FailStart(QrScannerErrorCodes.CameraOpenFailed, "Камера закрыта до запуска preview.");
+                FailStart(QrScannerErrorCodes.CameraOpenFailed, AndroidStringResources.GetRequired(_context, PlatformStringKeys.QrCameraClosed));
                 return;
             }
 
             var requestBuilder = activeDevice.CreateCaptureRequest(CameraTemplate.Preview);
             if (requestBuilder is null)
             {
-                FailStart(QrScannerErrorCodes.CameraOpenFailed, "Не удалось создать preview request.");
+                FailStart(QrScannerErrorCodes.CameraOpenFailed, AndroidStringResources.GetRequired(_context, PlatformStringKeys.QrPreviewRequestFailed));
                 return;
             }
 
@@ -435,7 +437,7 @@ public sealed class QrCameraScanner : IDisposable
                 var previewRequest = requestBuilder.Build();
                 if (previewRequest is null)
                 {
-                    FailStart(QrScannerErrorCodes.CameraOpenFailed, "Не удалось собрать preview request.");
+                    FailStart(QrScannerErrorCodes.CameraOpenFailed, AndroidStringResources.GetRequired(_context, PlatformStringKeys.QrPreviewRequestBuildFailed));
                     return;
                 }
 
@@ -477,7 +479,7 @@ public sealed class QrCameraScanner : IDisposable
         catch (Exception exception)
         {
             Log.Warn(LogTag, "QR scanner start failed: " + exception.GetType().Name);
-            FailStart(QrScannerErrorCodes.CameraOpenFailed, "Не удалось запустить сканер QR-кода.");
+            FailStart(QrScannerErrorCodes.CameraOpenFailed, AndroidStringResources.GetRequired(_context, PlatformStringKeys.QrStartFailed));
         }
         finally
         {
@@ -548,7 +550,7 @@ public sealed class QrCameraScanner : IDisposable
         Stop();
         Failed?.Invoke(this, new QrScannerFailedEventArgs(
             QrScannerErrorCodes.CameraUnavailable,
-            "Камера стала недоступна: сканирование остановлено."));
+            AndroidStringResources.GetRequired(_context, PlatformStringKeys.QrCameraLost)));
     }
 
     private static string? SelectCameraId(CameraManager cameraManager, string[] cameraIds)

@@ -9,4 +9,7 @@ public static class MonitoringIntentKeys
 {
     /// <summary>Intent extra с ролью (Child/Parent).</summary>
     public const string Role = "babymonitor.role";
+
+    /// <summary>Action открытия экрана активной monitoring-сессии из уведомления.</summary>
+    public const string OpenMonitoringAction = "babymonitor.action.OPEN_MONITORING";
 }

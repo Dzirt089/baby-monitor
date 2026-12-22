@@ -1,3 +1,5 @@
+using System.Text.RegularExpressions;
+
 namespace BabyMonitor.Architecture.Tests;
 
 /// <summary>
@@ -381,11 +383,460 @@ public sealed class StoreReadinessTests
             ArchitectureTestSupport.FormatList(violations));
     }
 
+    [Fact]
+    public void Release_workflow_пинит_ожидаемый_сертификат_подписи_APK_и_AAB()
+    {
+        const string workflowPath = ".github/workflows/release.yml";
+        var workflow = ReadRequiredDocument(workflowPath);
+        var violations = new List<string>();
+        const string certificateVariablePattern = "(CERT|CERTIFICATE|SIGNING|FINGERPRINT|SHA|DN)";
+
+        foreach (var (stepName, label) in new[]
+                 {
+                     ("Verify APK metadata and signing certificate", "signed APK"),
+                     ("Publish signed store AAB", "signed AAB"),
+                 })
+        {
+            var block = FindStepBlock(workflow, stepName);
+            if (block is null)
+            {
+                violations.Add($"нет шага «{stepName}»");
+                continue;
+            }
+
+            var envMatch = Regex.Match(
+                block,
+                @"^\s*(?<env>EXPECTED_[A-Z0-9_]+)\s*:\s*\$\{\{\s*vars\.(?<repo>[A-Za-z0-9_]+)\s*\}\}",
+                RegexOptions.Multiline);
+            if (!envMatch.Success)
+            {
+                violations.Add($"{label}: нет env EXPECTED_* с ожидаемым сертификатом из vars.*");
+            }
+            else if (!Regex.IsMatch(
+                         envMatch.Groups["repo"].Value,
+                         certificateVariablePattern,
+                         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+            {
+                violations.Add($"{label}: repo variable в EXPECTED_* не похожа на сертификат подписи");
+            }
+
+            var script = ExtractRunScript(block);
+            if (script is null)
+            {
+                violations.Add($"{label}: нет исполняемого run-скрипта");
+                continue;
+            }
+
+            var executableScript = RemoveCommentLines(script);
+            if (!TryFindDigestExtraction(executableScript, out var digestVariable))
+            {
+                violations.Add(
+                    $"{label}: в исполняемой части нет извлечения SHA-256 digest сертификата " +
+                    "(присваивание из CERT_INFO/print-certs/keytool/apksigner с SHA-256 и sed/grep/awk/cut)");
+                continue;
+            }
+
+            if (!TryFindExpectedComparison(
+                    executableScript,
+                    digestVariable,
+                    out var expectedVariable,
+                    out var comparisonIndex))
+            {
+                violations.Add(
+                    $"{label}: нет сравнения извлечённого digest «{digestVariable}» с EXPECTED_* " +
+                    "(например [ \"$VAR\" != \"$EXPECTED_*\" ])");
+                continue;
+            }
+
+            if (envMatch.Success)
+            {
+                var envVariable = envMatch.Groups["env"].Value;
+                var expectedDerivedFromEnv = string.Equals(expectedVariable, envVariable, StringComparison.Ordinal)
+                    || Regex.IsMatch(
+                        executableScript,
+                        $@"(?m)^\s*{Regex.Escape(expectedVariable)}\s*=[^\n]*\b{Regex.Escape(envVariable)}\b");
+                if (!expectedDerivedFromEnv)
+                {
+                    violations.Add(
+                        $"{label}: {expectedVariable} не берётся из env {envVariable} (ожидание не привязано к vars.*)");
+                }
+            }
+
+            var tail = executableScript[comparisonIndex..];
+            var exitWindow = tail.Length > 500 ? tail[..500] : tail;
+            if (!Regex.IsMatch(exitWindow, @"\bexit\s+1\b", RegexOptions.CultureInvariant))
+            {
+                violations.Add($"{label}: при несовпадении digest с EXPECTED_* нет отказа (exit 1)");
+            }
+        }
+
+        Assert.True(
+            violations.Count == 0,
+            "Release workflow должен фактически извлекать SHA-256 сертификата и сравнивать его с EXPECTED_* " +
+            "в исполняемых шагах APK и AAB: " + ArchitectureTestSupport.FormatList(violations));
+    }
+
+    [Fact]
+    public void Release_workflow_проверяет_метаданные_AAB_и_единственность_signed_APK_AAB()
+    {
+        const string workflowPath = ".github/workflows/release.yml";
+        var workflow = ReadRequiredDocument(workflowPath);
+        var violations = new List<string>();
+
+        var apkBlock = FindStepBlock(workflow, "Verify APK metadata and signing certificate");
+        if (apkBlock is null)
+        {
+            violations.Add("нет шага «Verify APK metadata and signing certificate»");
+        }
+        else
+        {
+            if (!HasSingleSignedArtifactGuard(apkBlock, "*-Signed.apk"))
+            {
+                violations.Add("signed APK: нет проверки, что найден ровно один *-Signed.apk");
+            }
+
+            if (!ChecksApkMetadata(apkBlock))
+            {
+                violations.Add("signed APK: нет проверки packageId/versionCode/versionName против VERSION/VERSION_CODE/ApplicationId");
+            }
+        }
+
+        var aabBlock = FindStepBlock(workflow, "Publish signed store AAB");
+        if (aabBlock is null)
+        {
+            violations.Add("нет шага «Publish signed store AAB»");
+        }
+        else
+        {
+            if (!HasSingleSignedArtifactGuard(aabBlock, "*-Signed.aab"))
+            {
+                violations.Add("signed AAB: нет проверки, что найден ровно один *-Signed.aab");
+            }
+
+            if (!ChecksAabMetadata(aabBlock))
+            {
+                violations.Add("signed AAB: нет проверки packageId/versionCode/versionName метаданных AAB против VERSION/VERSION_CODE/ApplicationId");
+            }
+        }
+
+        Assert.True(
+            violations.Count == 0,
+            "Release workflow должен проверять метаданные AAB и единственность signed APK/AAB: " +
+            ArchitectureTestSupport.FormatList(violations));
+    }
+
+    [Fact]
+    public void CI_запускает_все_тестовые_проекты_и_явно_фиксирует_область_coverage()
+    {
+        const string workflowPath = ".github/workflows/ci.yml";
+        var workflow = ReadRequiredDocument(workflowPath);
+        var violations = new List<string>();
+
+        foreach (var projectName in GetTestProjectNames())
+        {
+            var relativeProjectPath = $"tests/{projectName}/{projectName}.csproj";
+            if (!workflow.Contains(relativeProjectPath, StringComparison.Ordinal))
+            {
+                violations.Add($"нет запуска тестов {relativeProjectPath}");
+                continue;
+            }
+
+            var stepBlock = FindTestStepBlock(workflow, projectName);
+            if (stepBlock is null || !stepBlock.Contains("--collect \"XPlat Code Coverage\"", StringComparison.Ordinal))
+            {
+                violations.Add($"{projectName}: тесты запускаются без --collect \"XPlat Code Coverage\"");
+            }
+        }
+
+        var reportGeneratorLines = workflow
+            .Replace("\r\n", "\n", StringComparison.Ordinal)
+            .Split('\n')
+            .Where(line => line.Contains("reportgenerator", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        var hasSummaryAndThreshold =
+            workflow.Contains("Summary.txt", StringComparison.Ordinal)
+            && Regex.IsMatch(workflow, @"<\s*60\b", RegexOptions.CultureInvariant);
+        if (reportGeneratorLines.Count == 0 || !hasSummaryAndThreshold)
+        {
+            violations.Add("нет сводки ReportGenerator и порога line coverage 60%");
+        }
+        else
+        {
+            var requiredFilters = new[]
+            {
+                "-assemblyfilters",
+                "+BabyMonitor.Domain",
+                "+BabyMonitor.Application",
+                "+BabyMonitor.Infrastructure",
+                "-BabyMonitor.App",
+                "-BabyMonitor.Platform.Android",
+                "TestResults/**/coverage.cobertura.xml",
+            };
+            var command = reportGeneratorLines.FirstOrDefault(line =>
+                Regex.IsMatch(
+                    line,
+                    @"reportgenerator\s+",
+                    RegexOptions.IgnoreCase | RegexOptions.CultureInvariant));
+            if (command is null)
+            {
+                violations.Add("нет команды reportgenerator");
+            }
+            else
+            {
+                foreach (var filter in requiredFilters)
+                {
+                    if (!command.Contains(filter, StringComparison.Ordinal))
+                    {
+                        violations.Add($"reportgenerator: нет явного фильтра/пути «{filter}»");
+                    }
+                }
+            }
+        }
+
+        Assert.True(
+            violations.Count == 0,
+            "CI должен запускать все тестовые проекты, собирать покрытие и явно фиксировать его область: " +
+            ArchitectureTestSupport.FormatList(violations));
+    }
+
+    [Fact]
+    public void Release_verify_имеет_coverage_gate_или_документированную_область()
+    {
+        const string workflowPath = ".github/workflows/release.yml";
+        var workflow = ReadRequiredDocument(workflowPath);
+        var verifyJob = FindRange(workflow, "  verify:\n", "  release:\n");
+        Assert.NotNull(verifyJob);
+        if (verifyJob is null)
+        {
+            return;
+        }
+
+        var violations = new List<string>();
+        foreach (var projectName in GetTestProjectNames())
+        {
+            var relativeProjectPath = $"tests/{projectName}/{projectName}.csproj";
+            if (!verifyJob.Contains(relativeProjectPath, StringComparison.Ordinal))
+            {
+                violations.Add($"verify job не запускает тесты {relativeProjectPath}");
+            }
+        }
+
+        var hasCoverageGate =
+            verifyJob.Contains("XPlat Code Coverage", StringComparison.Ordinal)
+            && (verifyJob.Contains("reportgenerator", StringComparison.OrdinalIgnoreCase)
+                || verifyJob.Contains("Line coverage", StringComparison.Ordinal))
+            && Regex.IsMatch(verifyJob, @"<\s*60\b", RegexOptions.CultureInvariant);
+        var hasDocumentedScope =
+            verifyJob.Contains("ci.yml", StringComparison.Ordinal)
+            && Regex.IsMatch(verifyJob, @"(?i)coverage|покрыти", RegexOptions.CultureInvariant)
+            && Regex.IsMatch(verifyJob, @"60\s*%|<\s*60\b", RegexOptions.CultureInvariant)
+            && Regex.IsMatch(verifyJob, @"\bBabyMonitor\.Domain\b", RegexOptions.CultureInvariant)
+            && Regex.IsMatch(verifyJob, @"\bBabyMonitor\.Application\b", RegexOptions.CultureInvariant)
+            && Regex.IsMatch(verifyJob, @"\bBabyMonitor\.Infrastructure\b", RegexOptions.CultureInvariant)
+            && Regex.IsMatch(verifyJob, @"\bBabyMonitor\.App\b", RegexOptions.CultureInvariant)
+            && Regex.IsMatch(verifyJob, @"\bBabyMonitor\.Platform\.Android\b", RegexOptions.CultureInvariant)
+            && Regex.IsMatch(verifyJob, @"(?i)исключ|exclud", RegexOptions.CultureInvariant);
+        if (!hasCoverageGate && !hasDocumentedScope)
+        {
+            violations.Add(
+                "verify job не собирает/не проверяет покрытие и не документирует область покрытия (gate в ci.yml)");
+        }
+
+        Assert.True(
+            violations.Count == 0,
+            "Release verify должен иметь coverage gate или документированную область покрытия: " +
+            ArchitectureTestSupport.FormatList(violations));
+    }
+
+    private static IReadOnlyList<string> GetTestProjectNames()
+    {
+        var root = ArchitectureTestSupport.FindRepositoryRoot();
+        return ArchitectureTestSupport.FindProjectFiles()
+            .Where(path => Path.GetRelativePath(root, path)
+                .Replace('\\', '/')
+                .StartsWith("tests/", StringComparison.Ordinal))
+            .Select(ArchitectureTestSupport.GetProjectName)
+            .OrderBy(name => name, StringComparer.Ordinal)
+            .ToList();
+    }
+
+    private static string? FindTestStepBlock(string workflow, string projectName)
+    {
+        var normalized = workflow.Replace("\r\n", "\n", StringComparison.Ordinal);
+        var projectPath = $"tests/{projectName}/{projectName}.csproj";
+        var projectIndex = normalized.IndexOf(projectPath, StringComparison.Ordinal);
+        if (projectIndex < 0)
+        {
+            return null;
+        }
+
+        var stepStart = normalized[..projectIndex].LastIndexOf("- name:", StringComparison.Ordinal);
+        if (stepStart < 0)
+        {
+            return null;
+        }
+
+        var stepEnd = normalized.IndexOf("\n      - name:", projectIndex, StringComparison.Ordinal);
+        return stepEnd < 0 ? normalized[stepStart..] : normalized[stepStart..stepEnd];
+    }
+
+    private static bool HasSingleSignedArtifactGuard(string block, string signedGlobSuffix)
+    {
+        if (!block.Contains(signedGlobSuffix, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var hasCount =
+            Regex.IsMatch(
+                block,
+                @"\bwc\s+-l\b|\bmapfile\b|\breadarray\b|\bcompgen\s+-G\b|\bset\s+--\b|\bgrep\s+-c\b",
+                RegexOptions.CultureInvariant)
+            || block.Contains("${#", StringComparison.Ordinal)
+            || block.Contains("$#", StringComparison.Ordinal);
+        var comparesToOne = Regex.IsMatch(block, @"(?:-ne|-eq|!=|==|-gt|-lt)\s+""?1\b", RegexOptions.CultureInvariant);
+        return hasCount && comparesToOne;
+    }
+
+    private static bool ChecksApkMetadata(string block) =>
+        block.Contains("package", StringComparison.Ordinal)
+        && block.Contains("versionCode", StringComparison.Ordinal)
+        && block.Contains("versionName", StringComparison.Ordinal)
+        && (block.Contains("$APP_ID", StringComparison.Ordinal)
+            || block.Contains("ApplicationId", StringComparison.Ordinal))
+        && block.Contains("$VERSION_CODE", StringComparison.Ordinal)
+        && Regex.IsMatch(block, @"\$VERSION(?![A-Z0-9_])", RegexOptions.CultureInvariant);
+
+    private static bool ChecksAabMetadata(string block) =>
+        block.Contains("versionCode", StringComparison.Ordinal)
+        && block.Contains("versionName", StringComparison.Ordinal)
+        && (block.Contains("package", StringComparison.OrdinalIgnoreCase)
+            || block.Contains("ApplicationId", StringComparison.Ordinal)
+            || block.Contains("APP_ID", StringComparison.Ordinal))
+        && block.Contains("$VERSION_CODE", StringComparison.Ordinal)
+        && Regex.IsMatch(block, @"\$VERSION(?![A-Z0-9_])", RegexOptions.CultureInvariant);
+
     private static string ReadRequiredDocument(string relativePath)
     {
         var fullPath = ArchitectureTestSupport.GetPathFromRoot(relativePath);
         Assert.True(File.Exists(fullPath), $"Файл не найден: {relativePath}.");
         return File.ReadAllText(fullPath);
+    }
+
+    private static string? ExtractRunScript(string stepBlock)
+    {
+        var normalized = stepBlock.Replace("\r\n", "\n", StringComparison.Ordinal);
+        var runMarker = normalized.IndexOf("run: |", StringComparison.Ordinal);
+        if (runMarker < 0)
+        {
+            var inlineRun = Regex.Match(
+                normalized,
+                @"^\s*run:\s*(?<script>[^\n]+)$",
+                RegexOptions.Multiline);
+            return inlineRun.Success ? inlineRun.Groups["script"].Value : null;
+        }
+
+        var lineEnd = normalized.IndexOf('\n', runMarker);
+        return lineEnd < 0 ? string.Empty : normalized[(lineEnd + 1)..];
+    }
+
+    private static string RemoveCommentLines(string script) =>
+        string.Join(
+            "\n",
+            script
+                .Replace("\r\n", "\n", StringComparison.Ordinal)
+                .Split('\n')
+                .Where(line => !line.TrimStart().StartsWith('#')));
+
+    private static bool TryFindDigestExtraction(string script, out string digestVariable)
+    {
+        digestVariable = string.Empty;
+        foreach (var rawLine in script.Split('\n'))
+        {
+            var line = rawLine.Trim();
+            if (line.Length == 0 || line.StartsWith('#'))
+            {
+                continue;
+            }
+
+            var assignment = Regex.Match(
+                line,
+                @"^(?:local\s+|export\s+)?(?<name>[A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?<rhs>.+)$",
+                RegexOptions.CultureInvariant);
+            if (!assignment.Success)
+            {
+                continue;
+            }
+
+            var name = assignment.Groups["name"].Value;
+            if (name.StartsWith("EXPECTED", StringComparison.OrdinalIgnoreCase)
+                || !Regex.IsMatch(
+                    name,
+                    @"(SHA|FINGERPRINT|DIGEST|CERT)",
+                    RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+            {
+                continue;
+            }
+
+            var rhs = assignment.Groups["rhs"].Value;
+            if (!rhs.Contains("$(", StringComparison.Ordinal) && !rhs.Contains('`'))
+            {
+                continue;
+            }
+
+            if (!Regex.IsMatch(rhs, @"(?i)SHA-?\??256", RegexOptions.CultureInvariant))
+            {
+                continue;
+            }
+
+            var usesCertificateSource =
+                rhs.Contains("CERT_INFO", StringComparison.Ordinal)
+                || Regex.IsMatch(
+                    rhs,
+                    @"\b(?:apksigner|jarsigner|keytool|print-certs|printcert)\b",
+                    RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            if (!usesCertificateSource
+                || !Regex.IsMatch(rhs, @"\b(?:sed|grep|awk|cut)\b", RegexOptions.CultureInvariant))
+            {
+                continue;
+            }
+
+            digestVariable = name;
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool TryFindExpectedComparison(
+        string script,
+        string digestVariable,
+        out string expectedVariable,
+        out int comparisonIndex)
+    {
+        expectedVariable = string.Empty;
+        comparisonIndex = -1;
+        var escapedDigest = Regex.Escape(digestVariable);
+        var pattern =
+            @"\[\s*\[?\s*[""']?\$\{?" + escapedDigest +
+            @"\}?[""']?\s*(?:!=|-ne)\s*[""']?\$\{?(?<expected>EXPECTED_[A-Z0-9_]*)\}?";
+        var match = Regex.Match(script, pattern, RegexOptions.CultureInvariant);
+        if (!match.Success)
+        {
+            var reversePattern =
+                @"\[\s*\[?\s*[""']?\$\{?(?<expected>EXPECTED_[A-Z0-9_]*)\}?[""']?\s*(?:!=|-ne)\s*[""']?\$\{?" +
+                escapedDigest + @"\}?";
+            match = Regex.Match(script, reversePattern, RegexOptions.CultureInvariant);
+        }
+
+        if (!match.Success)
+        {
+            return false;
+        }
+
+        expectedVariable = match.Groups["expected"].Value;
+        comparisonIndex = match.Index;
+        return true;
     }
 
     /// <summary>Текст шага workflow от строки «- name: {stepName}» до следующего «- name:».</summary>

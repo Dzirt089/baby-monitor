@@ -1,7 +1,9 @@
 using System.Globalization;
 using Android.App;
 using Android.Content;
+using Android.Content.PM;
 using Android.OS;
+using Android.Util;
 using Android.Views;
 using Android.Widget;
 using BabyMonitor.App.Composition;
@@ -9,6 +11,7 @@ using BabyMonitor.App.Presentation;
 using BabyMonitor.Application.Pairing;
 using BabyMonitor.Application.Results;
 using BabyMonitor.Domain.Devices;
+using BabyMonitor.Platform.Android.ForegroundServices;
 using BabyMonitor.Platform.Android.Qr;
 using OperationCanceledException = System.OperationCanceledException;
 
@@ -20,7 +23,7 @@ namespace BabyMonitor.App;
 /// verification code; доверие сохраняется только после подтверждения. Activity только связывает
 /// View и команды screen model: камера/QR bitmap/строки — здесь, протокол — в Application.
 /// </summary>
-[Activity(Label = "@string/pairing_label", Exported = false, WindowSoftInputMode = SoftInput.AdjustResize)]
+[Activity(Label = "@string/pairing_label", Exported = false, WindowSoftInputMode = SoftInput.AdjustResize, ConfigurationChanges = ConfigChanges.Orientation | ConfigChanges.ScreenSize | ConfigChanges.KeyboardHidden)]
 public sealed class PairingActivity : PermissionActivity
 {
     /// <summary>Intent extra с ролью (Child/Parent).</summary>
@@ -44,10 +47,8 @@ public sealed class PairingActivity : PermissionActivity
     private bool _destroyed;
     private string? _localErrorCode;
     private string? _localErrorMessage;
-    private string? _renderedQrPayload;
-    private string? _renderedResponsePayload;
-    private Android.Graphics.Bitmap? _qrBitmap;
-    private Android.Graphics.Bitmap? _responseQrBitmap;
+    private readonly QrImageSlot _qrSlot = new();
+    private readonly QrImageSlot _responseQrSlot = new();
 
     private TextView? _status;
     private TextView? _step;
@@ -174,10 +175,8 @@ public sealed class PairingActivity : PermissionActivity
         _composition?.Dispose();
         _composition = null;
 
-        _qrBitmap?.Recycle();
-        _qrBitmap = null;
-        _responseQrBitmap?.Recycle();
-        _responseQrBitmap = null;
+        DisposeQrSlot(_qrSlot);
+        DisposeQrSlot(_responseQrSlot);
 
         _lifetime.Dispose();
         base.OnDestroy();
@@ -270,12 +269,14 @@ public sealed class PairingActivity : PermissionActivity
                 await _childModel.CreateInvitationAsync(_lifetime.Token);
             }
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException exception)
         {
             // Activity завершается: отмена ожидаема.
+            Log.Warn(nameof(PairingActivity), "Pairing initialization canceled: " + exception.GetType().Name);
         }
         catch (Exception exception) when (exception is not System.OperationCanceledException)
         {
+            Log.Warn(nameof(PairingActivity), "Pairing initialization failed: " + exception.GetType().Name);
             SetLocalError(GetString(Resource.String.pairing_unexpected_error), GetErrorCode(exception));
         }
         finally
@@ -299,12 +300,14 @@ public sealed class PairingActivity : PermissionActivity
         {
             await action();
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException exception)
         {
             // Отмена (уход с экрана/Stop) не является ошибкой пользователя.
+            Log.Warn(nameof(PairingActivity), "Pairing command canceled: " + exception.GetType().Name);
         }
         catch (Exception exception) when (exception is not System.OperationCanceledException)
         {
+            Log.Warn(nameof(PairingActivity), "Pairing command failed: " + exception.GetType().Name);
             SetLocalError(GetString(Resource.String.pairing_unexpected_error), GetErrorCode(exception));
         }
         finally
@@ -498,6 +501,7 @@ public sealed class PairingActivity : PermissionActivity
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
+            Log.Warn(nameof(PairingActivity), "Pairing forget failed: " + exception.GetType().Name);
             SetLocalError(GetString(Resource.String.pairing_unexpected_error), "pairing.failed." + exception.GetType().Name);
         }
         finally
@@ -518,10 +522,25 @@ public sealed class PairingActivity : PermissionActivity
             await _composition.TrustedModel.ForgetAsync(fingerprintSha256, _role, _lifetime.Token);
             if (_composition.TrustedModel.ErrorCode is null)
             {
+                StopMonitoringSession();
                 _repairRequested = false;
                 await ResetFlowModelAsync(createChildInvitation: true);
             }
         });
+    }
+
+    private void StopMonitoringSession()
+    {
+        try
+        {
+            var intent = new Intent(this, typeof(MonitoringForegroundService))
+                .SetAction(MonitoringForegroundService.ActionStop);
+            StartService(intent);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            Log.Warn(nameof(PairingActivity), "Monitoring stop failed: " + exception.GetType().Name);
+        }
     }
 
     private void OpenMonitoring()
@@ -609,12 +628,14 @@ public sealed class PairingActivity : PermissionActivity
             StopCamera(render: false);
             await RoutePayloadAsync(payload);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException exception)
         {
             // Уход с экрана/отмена запуска не является ошибкой пользователя.
+            Log.Warn(nameof(PairingActivity), "Pairing scan handling canceled: " + exception.GetType().Name);
         }
-        catch (Exception exception)
+        catch (Exception exception) when (exception is not OutOfMemoryException)
         {
+            Log.Warn(nameof(PairingActivity), "Pairing scan handling failed: " + exception.GetType().Name);
             SetLocalError(GetString(Resource.String.pairing_unexpected_error), "pairing.failed." + exception.GetType().Name);
         }
         finally
@@ -722,33 +743,24 @@ public sealed class PairingActivity : PermissionActivity
         _childSection!.Visibility = showChildSection ? ViewStates.Visible : ViewStates.Gone;
         if (showChildSection)
         {
-            if (!SetQrImage(_qrImage!, _childModel!.QrPayload, ref _renderedQrPayload, ref _qrBitmap))
-            {
-                SetLocalError(GetString(Resource.String.pairing_unexpected_error), QrRenderFailedErrorCode);
-            }
-
+            UpdateQrImage(_qrImage!, _qrSlot, _childModel!.QrPayload);
             RenderExpiry();
         }
         else
         {
-            SetQrImage(_qrImage!, null, ref _renderedQrPayload, ref _qrBitmap);
+            UpdateQrImage(_qrImage!, _qrSlot, null);
         }
 
         var showParentResponse = _role is DeviceRole.Parent
             && state is PairingFlowState.AwaitingUserConfirmation
             && _parentModel?.ResponseQrPayload is not null;
-        _parentSection!.Visibility = _role is DeviceRole.Parent ? ViewStates.Visible : ViewStates.Gone;
+        _parentSection!.Visibility = showParentResponse ? ViewStates.Visible : ViewStates.Gone;
         _responseNote!.Visibility = showParentResponse ? ViewStates.Visible : ViewStates.Gone;
         _responseQrImage!.Visibility = showParentResponse ? ViewStates.Visible : ViewStates.Gone;
-        if (!SetQrImage(
-                _responseQrImage!,
-                showParentResponse ? _parentModel!.ResponseQrPayload : null,
-                ref _renderedResponsePayload,
-                ref _responseQrBitmap)
-            && showParentResponse)
-        {
-            SetLocalError(GetString(Resource.String.pairing_unexpected_error), QrRenderFailedErrorCode);
-        }
+        UpdateQrImage(
+            _responseQrImage!,
+            _responseQrSlot,
+            showParentResponse ? _parentModel!.ResponseQrPayload : null);
 
         var hasTrustedPeer = trusted.HasTrustedPeer && !_repairRequested;
         var showScanControls = !_cameraActive
@@ -856,35 +868,194 @@ public sealed class PairingActivity : PermissionActivity
         _localErrorMessage = null;
     }
 
-    private static bool SetQrImage(
-        ImageView imageView,
-        string? payload,
-        ref string? renderedPayload,
-        ref Android.Graphics.Bitmap? bitmap)
+    private void UpdateQrImage(ImageView imageView, QrImageSlot slot, string? payload)
     {
-        if (string.Equals(renderedPayload, payload, StringComparison.Ordinal))
+        if (string.Equals(slot.RequestedPayload, payload, StringComparison.Ordinal))
         {
-            return bitmap is not null;
+            return;
         }
 
-        renderedPayload = payload;
-        bitmap?.Recycle();
-        bitmap = null;
-        if (string.IsNullOrWhiteSpace(payload))
+        slot.RenderVersion++;
+        var previousCancellation = slot.RenderCancellation;
+        slot.RenderCancellation = null;
+        CancelQrRender(previousCancellation);
+        imageView.SetImageDrawable(null);
+        RecycleQrBitmap(slot.Bitmap);
+        slot.Bitmap = null;
+        slot.RequestedPayload = payload;
+        if (_destroyed || string.IsNullOrWhiteSpace(payload))
         {
-            imageView.SetImageDrawable(null);
-            return true;
+            return;
         }
 
-        bitmap = QrCodeBitmapRenderer.TryCreate(payload, QrSizePixels);
+        var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        var version = slot.RenderVersion;
+        slot.RenderCancellation = cancellation;
+        ObserveQrRender(RenderQrAsync(imageView, slot, payload, version, cancellation));
+    }
+
+    private static void ObserveQrRender(Task render)
+    {
+        _ = render.ContinueWith(
+            static completed =>
+            {
+                var exception = completed.Exception;
+                if (exception is not null)
+                {
+                    Log.Warn(
+                        nameof(PairingActivity),
+                        "QR rendering task faulted: " + exception.GetBaseException().GetType().Name);
+                }
+            },
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted,
+            TaskScheduler.Default);
+    }
+
+    private async Task RenderQrAsync(
+        ImageView imageView,
+        QrImageSlot slot,
+        string payload,
+        int version,
+        CancellationTokenSource cancellation)
+    {
+        var token = cancellation.Token;
+        try
+        {
+            var bitmap = await Task.Run(
+                () => QrCodeBitmapRenderer.TryCreate(payload, QrSizePixels),
+                token);
+            if (token.IsCancellationRequested || _destroyed)
+            {
+                RecycleQrBitmap(bitmap);
+                return;
+            }
+
+            if (bitmap is null)
+            {
+                RunOnUiThread(() => PublishQrFailure(slot, version, cancellation));
+                return;
+            }
+
+            RunOnUiThread(() => PublishQrBitmap(imageView, slot, version, bitmap, cancellation));
+        }
+        catch (OperationCanceledException exception)
+        {
+            Log.Warn(nameof(PairingActivity), "QR rendering canceled: " + exception.GetType().Name);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            Log.Warn(nameof(PairingActivity), "QR rendering failed: " + exception.GetType().Name);
+            if (!token.IsCancellationRequested && !_destroyed)
+            {
+                RunOnUiThread(() => PublishQrFailure(slot, version, cancellation));
+            }
+        }
+    }
+
+    private void PublishQrBitmap(
+        ImageView imageView,
+        QrImageSlot slot,
+        int version,
+        Android.Graphics.Bitmap bitmap,
+        CancellationTokenSource cancellation)
+    {
+        if (_destroyed
+            || slot.RenderVersion != version
+            || !ReferenceEquals(slot.RenderCancellation, cancellation)
+            || cancellation.IsCancellationRequested)
+        {
+            RecycleQrBitmap(bitmap);
+            return;
+        }
+
+        slot.RenderCancellation = null;
+        cancellation.Dispose();
+        RecycleQrBitmap(slot.Bitmap);
+        slot.Bitmap = bitmap;
+        imageView.SetImageBitmap(bitmap);
+        if (string.Equals(_localErrorCode, QrRenderFailedErrorCode, StringComparison.Ordinal))
+        {
+            ClearLocalError();
+            RenderError();
+        }
+    }
+
+    private void PublishQrFailure(QrImageSlot slot, int version, CancellationTokenSource cancellation)
+    {
+        if (_destroyed
+            || slot.RenderVersion != version
+            || !ReferenceEquals(slot.RenderCancellation, cancellation))
+        {
+            return;
+        }
+
+        slot.RenderCancellation = null;
+        cancellation.Dispose();
+        RecycleQrBitmap(slot.Bitmap);
+        slot.Bitmap = null;
+        slot.RequestedPayload = null;
+        SetLocalError(GetString(Resource.String.pairing_unexpected_error), QrRenderFailedErrorCode);
+        RenderError();
+    }
+
+    private void DisposeQrSlot(QrImageSlot slot)
+    {
+        slot.RenderVersion++;
+        var cancellation = slot.RenderCancellation;
+        slot.RenderCancellation = null;
+        CancelQrRender(cancellation);
+        RecycleQrBitmap(slot.Bitmap);
+        slot.Bitmap = null;
+        slot.RequestedPayload = null;
+    }
+
+    private static void CancelQrRender(CancellationTokenSource? cancellation)
+    {
+        if (cancellation is null)
+        {
+            return;
+        }
+
+        try
+        {
+            cancellation.Cancel();
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            Log.Warn(nameof(PairingActivity), "QR render cancel failed: " + exception.GetType().Name);
+        }
+
+        cancellation.Dispose();
+    }
+
+    private static void RecycleQrBitmap(Android.Graphics.Bitmap? bitmap)
+    {
         if (bitmap is null)
         {
-            imageView.SetImageDrawable(null);
-            return false;
+            return;
         }
 
-        imageView.SetImageBitmap(bitmap);
-        return true;
+        try
+        {
+            bitmap.Recycle();
+            bitmap.Dispose();
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            Log.Warn(nameof(PairingActivity), "QR bitmap dispose failed: " + exception.GetType().Name);
+        }
+    }
+
+    private sealed class QrImageSlot
+    {
+        public string? RequestedPayload { get; set; }
+
+        public Android.Graphics.Bitmap? Bitmap { get; set; }
+
+        public CancellationTokenSource? RenderCancellation { get; set; }
+
+        public int RenderVersion { get; set; }
     }
 
     private string LocalizeScannerError(string errorCode, string fallbackMessage) =>

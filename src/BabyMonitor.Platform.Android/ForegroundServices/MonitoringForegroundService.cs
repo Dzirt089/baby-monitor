@@ -47,7 +47,8 @@ public sealed class MonitoringForegroundService : Service
     private const int StopRequestCode = 1002;
     private const int OpenRequestCode = 1003;
     private const string ChannelId = "babymonitor_monitoring";
-    private const string AlarmChannelId = "babymonitor_parent_alarm_v2";
+    private const string AlarmChannelId = "babymonitor_parent_alarm_v3";
+    private const string AlarmChannelIdBypass = "babymonitor_parent_alarm_bypass_v3";
     private const int AlarmNotificationId = 1004;
     private const int AlarmOpenRequestCode = 1005;
     private const int AlarmAcknowledgeRequestCode = 1006;
@@ -182,7 +183,7 @@ public sealed class MonitoringForegroundService : Service
                 HandleStart(intent);
                 break;
             case ActionStop:
-                StopSession();
+                StopSession(explicitStop: true);
                 break;
             case ActionAlarmAcknowledge:
                 AcknowledgeParentAlarm(startId);
@@ -481,6 +482,11 @@ public sealed class MonitoringForegroundService : Service
         {
             try
             {
+                if (!IsCurrentMediaSession(sender))
+                {
+                    return;
+                }
+
                 if (media.State is MediaSessionState.Failed)
                 {
                     PublishFailedMedia(media);
@@ -494,6 +500,16 @@ public sealed class MonitoringForegroundService : Service
                 Log.Warn(LogTag, "Media snapshot handling failed: " + exception.GetType().Name);
             }
         });
+    }
+
+    private bool IsCurrentMediaSession(object? sender)
+    {
+        lock (_sync)
+        {
+            return sender is not null
+                && _mediaSession is not null
+                && ReferenceEquals(_mediaSession.Coordinator, sender);
+        }
     }
 
     private void PostToMain(Action action)
@@ -575,7 +591,7 @@ public sealed class MonitoringForegroundService : Service
         StartForeground(NotificationId, notification, serviceType);
     }
 
-    private void StopSession()
+    private void StopSession(bool explicitStop = false)
     {
         try
         {
@@ -587,7 +603,7 @@ public sealed class MonitoringForegroundService : Service
         }
 
         PublishTerminalIfNeeded();
-        DismissParentAlarmOnStop();
+        DismissParentAlarmOnStop(explicitStop);
         ResetNotificationFingerprint();
         StopMediaSession();
         StopSelf();
@@ -818,6 +834,40 @@ public sealed class MonitoringForegroundService : Service
             return;
         }
 
+        // Базовый канал без bypass создаём всегда: Android не сбрасывает bypassDnd у уже
+        // созданного канала, поэтому при отзыве доступа alarm должен иметь готовый канал
+        // без обхода DND.
+        EnsureBaseAlarmChannelApi26(manager);
+
+        var channelId = GetAlarmChannelId();
+        if (string.Equals(channelId, AlarmChannelId, StringComparison.Ordinal))
+        {
+            // Доступ к политике уведомлений не выдан: выбранный канал уже создан выше.
+            return;
+        }
+
+        var channel = new NotificationChannel(
+            channelId,
+            _alarmChannelName,
+            NotificationImportance.High)
+        {
+            Description = _alarmChannelDescription
+        };
+        ConfigureAlarmChannel(channel);
+        // F18/D6: обход Do Not Disturb — только в отдельном канале с другим id: Android
+        // не меняет bypassDnd у существующего канала, поэтому два id нужны, чтобы отзыв
+        // доступа переключал на канал без обхода.
+        if (string.Equals(channelId, AlarmChannelIdBypass, StringComparison.Ordinal))
+        {
+            channel.SetBypassDnd(true);
+        }
+
+        manager.CreateNotificationChannel(channel);
+    }
+
+    [SupportedOSPlatform("android26.0")]
+    private void EnsureBaseAlarmChannelApi26(NotificationManager manager)
+    {
         var channel = new NotificationChannel(
             AlarmChannelId,
             _alarmChannelName,
@@ -825,20 +875,24 @@ public sealed class MonitoringForegroundService : Service
         {
             Description = _alarmChannelDescription
         };
+        ConfigureAlarmChannel(channel);
+        manager.CreateNotificationChannel(channel);
+    }
+
+    [SupportedOSPlatform("android26.0")]
+    private static void ConfigureAlarmChannel(NotificationChannel channel)
+    {
         channel.EnableVibration(true);
         channel.EnableLights(true);
         channel.SetShowBadge(true);
         // Без звука канала: Ringtone/повтор играем сами, иначе звук наложится дважды.
         channel.SetSound(null, null);
-        // F18/D6: обход Do Not Disturb — только при выданном пользователем доступе к политике
-        // уведомлений. Иначе не вызываем SetBypassDnd: alarm остаётся high-importance (fallback).
-        if (_notificationPolicyAccess?.IsGranted() == true)
-        {
-            channel.SetBypassDnd(true);
-        }
-
-        manager.CreateNotificationChannel(channel);
     }
+
+    private string GetAlarmChannelId() =>
+        _notificationPolicyAccess?.IsGranted() == true
+            ? AlarmChannelIdBypass
+            : AlarmChannelId;
 
     /// <summary>
     /// Transition-based тревога Parent: high-importance уведомление поднимается только на
@@ -956,6 +1010,9 @@ public sealed class MonitoringForegroundService : Service
     /// <summary>Показывает alarm-уведомление и запускает повторяющийся звук best-effort.</summary>
     private void ShowParentAlarmNotification()
     {
+        // Пересоздаём канал перед тревогой: доступ к политике DND мог быть выдан уже после
+        // запуска сервиса, и тогда bypass должен примениться до показа alarm.
+        CreateAlarmNotificationChannel();
         try
         {
             var manager = (NotificationManager?)GetSystemService(NotificationService);
@@ -982,25 +1039,53 @@ public sealed class MonitoringForegroundService : Service
     }
 
     /// <summary>
-    /// Остановка сервиса: standalone alarm терминального Failed Parent сохраняется (AutoCancel
-    /// снимет его по тапу пользователя), но звук останавливается всегда — после OnDestroy
-    /// сервиса играть его некому, звук прекращается при уничтожении сервиса (это допустимо).
+    /// Остановка сервиса: standalone alarm терминального Failed Parent сохраняется — уведомление
+    /// строится с <c>SetAutoCancel(false)</c> и <c>SetOngoing(true)</c>, поэтому снимается только
+    /// явным действием «Понял» или <c>CancelAlarmNotificationOnly</c>, а не AutoCancel; звук
+    /// останавливается всегда — после OnDestroy сервиса играть его некому, звук прекращается при
+    /// уничтожении сервиса (это допустимо).
     /// </summary>
     private void DismissParentAlarmOnStop()
     {
         bool keep;
+        bool ownedSession;
         lock (_sync)
         {
             keep = _keepParentAlarmOnStop;
+            ownedSession = _snapshot is not null;
         }
 
         StopParentAlarmSound();
         _parentAlarmPolicy.Reset();
-        if (keep)
+        if (keep || !ownedSession)
         {
+            // Bind-only экземпляр сервиса не владел сессией и не должен снимать standalone alarm.
             return;
         }
 
+        CancelAlarmNotificationOnly();
+    }
+
+    /// <summary>
+    /// Явная остановка (ActionStop, например после «Забыть устройство»): снимает standalone
+    /// alarm даже на экземпляре без owned-сессии (<c>_snapshot == null</c>) и игнорирует keep
+    /// терминального Failed Parent, потому что пользователь явно остановил сессию.
+    /// </summary>
+    private void DismissParentAlarmOnStop(bool explicitStop)
+    {
+        if (!explicitStop)
+        {
+            DismissParentAlarmOnStop();
+            return;
+        }
+
+        lock (_sync)
+        {
+            _keepParentAlarmOnStop = false;
+        }
+
+        StopParentAlarmSound();
+        _parentAlarmPolicy.Reset();
         CancelAlarmNotificationOnly();
     }
 
@@ -1322,7 +1407,7 @@ public sealed class MonitoringForegroundService : Service
 
     [SupportedOSPlatform("android26.0")]
     private Notification BuildParentAlarmNotificationApi26() =>
-        PopulateParentAlarmNotification(new Notification.Builder(this, AlarmChannelId));
+        PopulateParentAlarmNotification(new Notification.Builder(this, GetAlarmChannelId()));
 
     private Notification BuildParentAlarmNotificationLegacy()
     {
@@ -1451,11 +1536,12 @@ public sealed class MonitoringForegroundService : Service
         bool parentAlarmAcknowledged)
     {
         // F19: contentIntent ведёт на экран активной сессии с её ролью, а не на выбор роли.
-        // Слой Platform.Android не ссылается на App, поэтому компонент задаётся именем класса.
-        var openSessionIntent = new Intent();
+        // Слой Platform.Android не ссылается на App, поэтому адресация — через общий action
+        // MonitoringIntentKeys.OpenMonitoringAction и package приложения.
+        var openSessionIntent = new Intent(MonitoringIntentKeys.OpenMonitoringAction);
         if (!string.IsNullOrWhiteSpace(PackageName))
         {
-            openSessionIntent.SetClassName(PackageName, "BabyMonitor.App.MonitoringActivity");
+            openSessionIntent.SetPackage(PackageName);
             openSessionIntent.PutExtra(MonitoringIntentKeys.Role, role.ToString());
             builder.SetContentIntent(PendingIntent.GetActivity(
                 this,

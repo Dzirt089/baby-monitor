@@ -134,8 +134,10 @@ public sealed class OnnxCryClassifierTests
         var contract = LoadContract();
         var garbage = new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 };
 
-        var exception = Record.Exception(() => new OnnxCryClassifier(garbage, contract));
+        var exception = Assert.Throws<Microsoft.ML.OnnxRuntime.OnnxRuntimeException>(
+            () => new OnnxCryClassifier(garbage, contract));
 
-        Assert.NotNull(exception);
+        Assert.Contains("[ErrorCode:InvalidProtobuf]", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("protobuf parsing failed", exception.Message, StringComparison.OrdinalIgnoreCase);
     }
 }

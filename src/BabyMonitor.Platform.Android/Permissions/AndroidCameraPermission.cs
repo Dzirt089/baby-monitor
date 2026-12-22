@@ -1,7 +1,9 @@
 using Android.Content;
 using Android.Content.PM;
+using BabyMonitor.Application.Abstractions.Localization;
 using BabyMonitor.Application.Results;
 using BabyMonitor.Platform.Android.Qr;
+using BabyMonitor.Platform.Android.Resources;
 
 namespace BabyMonitor.Platform.Android.Permissions;
 
@@ -55,6 +57,6 @@ public sealed class AndroidCameraPermission
             ? Result<bool>.Success(true)
             : Result<bool>.Failure(new Error(
                 QrScannerErrorCodes.CameraPermissionDenied,
-                "Нет разрешения на камеру: сканирование QR-кода недоступно."));
+                AndroidStringResources.GetRequired(_context, PlatformStringKeys.PermissionCameraDenied)));
     }
 }

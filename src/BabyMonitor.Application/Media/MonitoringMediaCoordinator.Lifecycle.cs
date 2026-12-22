@@ -33,7 +33,7 @@ public sealed partial class MonitoringMediaCoordinator
         _parentLossAlarm.Reset();
         CancellationTokenSource? runCts;
         MediaSessionSnapshot? terminalSnapshot = null;
-        EventHandler<MediaSessionSnapshot>? handler = null;
+        SnapshotDispatcher? handler = null;
 
         lock (_sync)
         {
@@ -86,7 +86,7 @@ public sealed partial class MonitoringMediaCoordinator
                         "Media-сеанс завершился без явной причины."));
             }
 
-            handler = SnapshotChanged;
+            handler = CaptureSnapshotDispatcher();
         }
 
         // Разблокируем StartAsync, если запуск так и не дошёл до готовности.
@@ -147,17 +147,8 @@ public sealed partial class MonitoringMediaCoordinator
         }
     }
 
-    private async Task CancelRunAndWaitAsync()
+    private async Task CancelRunAndWaitAsync(CancellationTokenSource? runCts, Task? runTask)
     {
-        Task? runTask;
-        CancellationTokenSource? runCts;
-        lock (_sync)
-        {
-            _stopRequested = true;
-            runTask = _runTask;
-            runCts = _runCts;
-        }
-
         CancelQuietly(runCts);
 
         if (runTask is not null && !runTask.IsCompleted)
@@ -170,6 +161,34 @@ public sealed partial class MonitoringMediaCoordinator
             {
                 // Отмена запуска — ожидаемое завершение.
             }
+        }
+    }
+
+    private bool ReleaseStartWaiter(
+        TaskCompletionSource<Result<MediaSessionSnapshot>> startTcs,
+        bool stopWhenLast,
+        out CancellationTokenSource? runCts,
+        out Task? runTask)
+    {
+        lock (_sync)
+        {
+            runCts = null;
+            runTask = null;
+            if (!ReferenceEquals(_startTcs, startTcs) || _startWaiterCount <= 0)
+            {
+                return false;
+            }
+
+            _startWaiterCount--;
+            if (!stopWhenLast || _startWaiterCount != 0 || _runTask is not { IsCompleted: false })
+            {
+                return false;
+            }
+
+            _stopRequested = true;
+            runCts = _runCts;
+            runTask = _runTask;
+            return true;
         }
     }
 
@@ -226,33 +245,46 @@ public sealed partial class MonitoringMediaCoordinator
 
     private void OnParentAlarmChanged(object? sender, bool raised)
     {
-        MediaSessionSnapshot? snapshot = null;
-        EventHandler<MediaSessionSnapshot>? handler = null;
-        lock (_sync)
+        if (!_terminalPublicationGate.Wait(0))
         {
-            if (_disposed
-                || _role is not DeviceRole.Parent
-                || _stopRequested
-                || _session is null
-                || _snapshot is not { } current)
-            {
-                return;
-            }
-
-            // Alarm меняет только флаг в снимке: State/Error/Health остаются прежними, чтобы UI
-            // показывал тревогу в текущем состоянии сеанса (MediaFlowing/Degraded/Reconnecting).
-            var updated = CreateSnapshotLocked(current.State, current.Error);
-            if (updated.ParentAlarmActive == current.ParentAlarmActive)
-            {
-                return;
-            }
-
-            _snapshot = updated;
-            snapshot = updated;
-            handler = SnapshotChanged;
+            return;
         }
 
-        if (snapshot is not null)
+        MediaSessionSnapshot? snapshot = null;
+        SnapshotDispatcher? handler = null;
+        try
+        {
+            lock (_sync)
+            {
+                if (_disposed
+                    || _role is not DeviceRole.Parent
+                    || _stopRequested
+                    || _session is null
+                    || _snapshot is not { } current
+                    || current.IsTerminal)
+                {
+                    return;
+                }
+
+                // Alarm меняет только флаг в снимке: State/Error/Health остаются прежними, чтобы UI
+                // показывал тревогу в текущем состоянии сеанса (MediaFlowing/Degraded/Reconnecting).
+                var updated = CreateSnapshotLocked(current.State, current.Error);
+                if (updated.ParentAlarmActive == current.ParentAlarmActive)
+                {
+                    return;
+                }
+
+                _snapshot = updated;
+                snapshot = updated;
+                handler = CaptureSnapshotDispatcher();
+            }
+        }
+        finally
+        {
+            _terminalPublicationGate.Release();
+        }
+
+        if (snapshot is not null && IsCurrentLiveSnapshot(snapshot))
         {
             handler?.Invoke(this, snapshot);
         }
@@ -265,37 +297,75 @@ public sealed partial class MonitoringMediaCoordinator
             return;
         }
 
+        // Флаг тревоги фиксируется под _sync до гейта: даже если гейт занят terminal/Stopping
+        // или live-публикацией, тревога не теряется и попадёт в Snapshot/следующий снимок.
+        if (!TryMarkMediaAlarmActive(attemptGeneration))
+        {
+            return;
+        }
+
+        if (!_terminalPublicationGate.Wait(0))
+        {
+            return;
+        }
+
         MediaSessionSnapshot? snapshot = null;
-        EventHandler<MediaSessionSnapshot>? handler = null;
+        SnapshotDispatcher? handler = null;
+        try
+        {
+            lock (_sync)
+            {
+                if (_disposed
+                    || _stopRequested
+                    || Volatile.Read(ref _attemptGeneration) != attemptGeneration
+                    || _session is null
+                    || _snapshot is not { } current
+                    || current.IsTerminal)
+                {
+                    return;
+                }
+
+                // Media watchdog текущей попытки: тревога Parent поднимается по media loss независимо
+                // от heartbeat (FR-002 007) и публикуется без смены State; state Degraded/Reconnecting
+                // увидит флаг в следующих снимках.
+                var updated = CreateSnapshotLocked(current.State, current.Error);
+                if (updated.ParentAlarmActive == current.ParentAlarmActive)
+                {
+                    return;
+                }
+
+                _snapshot = updated;
+                snapshot = updated;
+                handler = CaptureSnapshotDispatcher();
+            }
+        }
+        finally
+        {
+            _terminalPublicationGate.Release();
+        }
+
+        if (snapshot is not null && IsCurrentLiveSnapshot(snapshot))
+        {
+            handler?.Invoke(this, snapshot);
+        }
+    }
+
+    private bool TryMarkMediaAlarmActive(long attemptGeneration)
+    {
         lock (_sync)
         {
             if (_disposed
                 || _stopRequested
                 || Volatile.Read(ref _attemptGeneration) != attemptGeneration
                 || _session is null
-                || _snapshot is not { } current)
+                || _snapshot is not { } current
+                || current.IsTerminal)
             {
-                return;
+                return false;
             }
 
-            // Media watchdog текущей попытки: тревога Parent поднимается по media loss независимо
-            // от heartbeat (FR-002 007) и публикуется без смены State; state Degraded/Reconnecting
-            // увидит флаг в следующих снимках.
             _mediaAlarmActive = true;
-            var updated = CreateSnapshotLocked(current.State, current.Error);
-            if (updated.ParentAlarmActive == current.ParentAlarmActive)
-            {
-                return;
-            }
-
-            _snapshot = updated;
-            snapshot = updated;
-            handler = SnapshotChanged;
-        }
-
-        if (snapshot is not null)
-        {
-            handler?.Invoke(this, snapshot);
+            return true;
         }
     }
 }

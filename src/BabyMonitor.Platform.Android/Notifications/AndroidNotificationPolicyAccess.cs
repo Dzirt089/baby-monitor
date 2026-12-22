@@ -56,7 +56,15 @@ public sealed class AndroidNotificationPolicyAccess
             return;
         }
 
-        if (TryStartSettings(new Intent(Settings.ActionNotificationListenerSettings)))
+        if (OperatingSystem.IsAndroidVersionAtLeast(26))
+        {
+            if (TryStartSettings(BuildAppNotificationSettingsIntent()))
+            {
+                return;
+            }
+        }
+
+        if (TryStartSettings(BuildAppDetailsIntent()))
         {
             return;
         }
@@ -112,6 +120,19 @@ public sealed class AndroidNotificationPolicyAccess
         }
 
         Log.Warn(LogTag, "Full-screen intent settings unavailable.");
+    }
+
+    [SupportedOSPlatform("android26.0")]
+    private Intent BuildAppNotificationSettingsIntent()
+    {
+        var intent = new Intent(Settings.ActionAppNotificationSettings);
+        var packageName = _context.PackageName;
+        if (!string.IsNullOrWhiteSpace(packageName))
+        {
+            intent.PutExtra(Settings.ExtraAppPackage, packageName);
+        }
+
+        return intent;
     }
 
     private Intent BuildAppDetailsIntent()

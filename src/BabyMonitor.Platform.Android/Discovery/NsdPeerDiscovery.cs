@@ -5,8 +5,10 @@ using Android.Content;
 using Android.Net.Nsd;
 using Android.Util;
 using BabyMonitor.Application.Abstractions.Discovery;
+using BabyMonitor.Application.Abstractions.Localization;
 using BabyMonitor.Application.Abstractions.Realtime;
 using BabyMonitor.Application.Results;
+using BabyMonitor.Platform.Android.Resources;
 
 namespace BabyMonitor.Platform.Android.Discovery;
 
@@ -50,7 +52,9 @@ public sealed class NsdPeerDiscovery : IPeerDiscovery
         if (nsd is null)
         {
             return Result<IPeerDiscoverySession>.Failure(
-                new Error(DiscoveryErrorCodes.NsdUnavailable, "NSD недоступен на устройстве."));
+                new Error(
+                    DiscoveryErrorCodes.NsdUnavailable,
+                    AndroidStringResources.GetRequired(_context, PlatformStringKeys.DiscoveryNsdUnavailable)));
         }
 
         NsdPeerDiscoverySession? session = null;
@@ -84,7 +88,9 @@ public sealed class NsdPeerDiscovery : IPeerDiscovery
             }
 
             return Result<IPeerDiscoverySession>.Failure(
-                new Error(DiscoveryErrorCodes.NsdUnavailable, "Не удалось запустить NSD discovery."));
+                new Error(
+                    DiscoveryErrorCodes.NsdUnavailable,
+                    AndroidStringResources.GetRequired(_context, PlatformStringKeys.DiscoveryStartFailed)));
         }
     }
 }
@@ -100,6 +106,7 @@ internal sealed class NsdPeerDiscoverySession : IPeerDiscoverySession
     private static readonly TimeSpan ResolveTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan StopTimeout = TimeSpan.FromSeconds(5);
 
+    private readonly Context _context;
     private readonly NsdManager _nsd;
     private readonly MulticastLockScope _multicastLock;
     private readonly Channel<DiscoveredPeer> _peers;
@@ -121,6 +128,7 @@ internal sealed class NsdPeerDiscoverySession : IPeerDiscoverySession
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(nsd);
+        _context = context.ApplicationContext ?? context;
         _nsd = nsd;
         _multicastLock = new MulticastLockScope(context);
         _peers = Channel.CreateBounded<DiscoveredPeer>(
@@ -160,7 +168,9 @@ internal sealed class NsdPeerDiscoverySession : IPeerDiscoverySession
         catch (Exception exception)
         {
             Log.Warn(LogTag, "NSD DiscoverServices failed: " + exception.GetType().Name);
-            return new Error(DiscoveryErrorCodes.NsdUnavailable, "Не удалось запустить NSD discovery.");
+            return new Error(
+                DiscoveryErrorCodes.NsdUnavailable,
+                AndroidStringResources.GetRequired(_context, PlatformStringKeys.DiscoveryStartFailed));
         }
 
         Error? startError;
@@ -170,7 +180,9 @@ internal sealed class NsdPeerDiscoverySession : IPeerDiscoverySession
         }
         catch (TimeoutException)
         {
-            return new Error(DiscoveryErrorCodes.NsdUnavailable, "NSD не подтвердил запуск discovery.");
+            return new Error(
+                DiscoveryErrorCodes.NsdUnavailable,
+                AndroidStringResources.GetRequired(_context, PlatformStringKeys.DiscoveryStartUnconfirmed));
         }
 
         if (startError is not null)
@@ -322,7 +334,9 @@ internal sealed class NsdPeerDiscoverySession : IPeerDiscoverySession
         catch (Exception exception)
         {
             Log.Warn(LogTag, "NSD resolve loop failed: " + exception.GetType().Name);
-            LastError = new Error(DiscoveryErrorCodes.ResolveFailed, "Ошибка resolve NSD-сервиса.");
+            LastError = new Error(
+                DiscoveryErrorCodes.ResolveFailed,
+                AndroidStringResources.GetRequired(_context, PlatformStringKeys.DiscoveryResolveFailed));
             Volatile.Write(ref _state, (int)PeerDiscoveryState.Failed);
             StateChanged?.Invoke(this, new PeerDiscoveryStateChangedEventArgs(PeerDiscoveryState.Failed, LastError));
         }

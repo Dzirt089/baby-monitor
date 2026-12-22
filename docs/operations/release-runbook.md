@@ -10,6 +10,8 @@
 - Workflows `CI` и `Release` зарегистрированы на default branch; `Dependabot alerts` и
   `automated security fixes` включены; Actions default permissions = read.
 - Environment `release` создан.
+- Repository variable `RELEASE_SIGNING_CERT_SHA256` настроена (публичный SHA-256 сертификата
+  release keystore, сверенный с подписанным APK v0.7.3; в Git/логи секреты не попадают).
 - Environment secrets `release`: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEY_ALIAS`,
   `ANDROID_KEY_PASSWORD`, `ANDROID_KEYSTORE_PASSWORD` (значения записаны, в Git/логи не попадают).
 - Постоянный release keystore создан вне репозитория, в защищённом хранилище владельца
@@ -17,6 +19,40 @@
   **Обязательно сделать offline-бэкап keystore и паролей.** Потеря keystore делает обновления
   приложения невозможными.
 - Milestone `MVP` создан; labels `type:*`, `area:*`, `status:blocked`, `skip-changelog` созданы.
+
+## Переменная `RELEASE_SIGNING_CERT_SHA256` (обязательна)
+
+Release workflow сверяет SHA-256 сертификата подписи release APK и store AAB с
+`vars.RELEASE_SIGNING_CERT_SHA256`. Переменная (не секрет) задаётся в GitHub:
+Settings → Secrets and variables → Actions → Variables — на уровне репозитория или environment
+`release` (если задана на обоих уровнях, действует environment; release job использует
+`environment: release`). Это публичный отпечаток сертификата release keystore; менять его без
+ротации keystore нельзя.
+
+Как получить SHA-256 сертификата (64 hex-символа):
+
+- из keystore (локально, вне репозитория):
+  `keytool -list -v -keystore release.keystore -alias "$ANDROID_KEY_ALIAS"` — строка `SHA256: ...`
+  в блоке сертификата;
+- из подписанного APK: `apksigner verify --print-certs <signed.apk>` — строка
+  `Signer #1 certificate SHA-256 digest: ...` (или
+  `keytool -printcert -jarfile <signed.apk>` — строка `SHA256: ...`);
+- из подписанного AAB: `keytool -printcert -jarfile <signed.aab>` — строка `SHA256: ...`;
+  если keytool не открывает файл по расширению `.aab`, извлеките сертификат:
+  `unzip -l <signed.aab> 'META-INF/*'` → `unzip -p <signed.aab> META-INF/<signer>.RSA > signer.rsa`
+  (подойдёт `.RSA`, `.EC` или `.DSA`) → `keytool -printcert -file signer.rsa`.
+
+Нормализация: workflow удаляет пробелы и двоеточия и приводит обе строки к нижнему регистру
+(`tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]'`), поэтому допустимы как `AA:BB:...` из
+keytool/apksigner, так и сплошные 64 hex-символа в любом регистре. Для AAB дополнительно
+проверяется длина 64 символа. Значение можно задать из CLI:
+`gh variable set RELEASE_SIGNING_CERT_SHA256 --body "<64 hex>"` (для environment —
+`gh variable set RELEASE_SIGNING_CERT_SHA256 --env release --body "<64 hex>"`).
+
+Без переменной или при пустом/несовпадающем значении release job падает до публикации: шаги
+«Verify APK metadata and signing certificate» и «Publish signed store AAB» завершаются ошибкой
+`vars.RELEASE_SIGNING_CERT_SHA256 is not configured; refusing to publish` / несовпадения
+отпечатка с `exit 1`, GitHub Release не создаётся.
 
 ## Ограничения плана GitHub (выявлены в bootstrap)
 
@@ -67,7 +103,8 @@
    7 дней). AAB не прикладывается к GitHub Release и не заменяет side-load APK: он готовится
    только для ручной публикации в магазин владельцем. Подробности — в
    [store-release-runbook](store-release-runbook.md). Процедура APK release не меняется.
-5. Если secrets отсутствуют — release job падает до публикации (by design).
+5. Если secrets или переменная `RELEASE_SIGNING_CERT_SHA256` отсутствуют — release job падает
+   до публикации (by design).
 
 ## Правила
 

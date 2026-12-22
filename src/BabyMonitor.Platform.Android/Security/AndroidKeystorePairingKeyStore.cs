@@ -1,6 +1,7 @@
 using Android.Runtime;
 using Android.Security.Keystore;
 using Android.Util;
+using BabyMonitor.Application.Abstractions.Localization;
 using BabyMonitor.Application.Abstractions.Security;
 using BabyMonitor.Application.Pairing;
 using BabyMonitor.Application.Results;
@@ -22,6 +23,16 @@ public sealed class AndroidKeystorePairingKeyStore : IPairingKeyStore
     private const string LogTag = "BabyMonitor.Security";
 
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly Func<string, string> _resolveString;
+
+    /// <summary>Создаёт адаптер Keystore с резолвером пользовательских строк.</summary>
+    /// <param name="resolveString">Резолвер ресурса по имени из <see cref="PlatformStringKeys"/>.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="resolveString"/> равен <see langword="null"/>.</exception>
+    public AndroidKeystorePairingKeyStore(Func<string, string> resolveString)
+    {
+        ArgumentNullException.ThrowIfNull(resolveString);
+        _resolveString = resolveString;
+    }
 
     /// <inheritdoc />
     public async Task<Result<DeviceIdentityPublicKey>> GetOrCreateIdentityAsync(CancellationToken cancellationToken)
@@ -86,7 +97,7 @@ public sealed class AndroidKeystorePairingKeyStore : IPairingKeyStore
                     Log.Warn(LogTag, "Keystore key lookup failed: private key is unavailable.");
                     return Result<byte[]>.Failure(new Error(
                         PairingErrorCodes.KeystoreUnavailable,
-                        "Android Keystore не содержит identity-ключа."));
+                        _resolveString(PlatformStringKeys.SecurityKeystoreKeyMissing)));
                 }
 
                 var signature = Signature.GetInstance(SignatureAlgorithm);
@@ -150,13 +161,13 @@ public sealed class AndroidKeystorePairingKeyStore : IPairingKeyStore
         return keyStore;
     }
 
-    private static Result<DeviceIdentityPublicKey> ReadIdentity(KeyStore keyStore)
+    private Result<DeviceIdentityPublicKey> ReadIdentity(KeyStore keyStore)
     {
         if (keyStore.GetCertificate(KeyAlias) is not Java.Security.Cert.X509Certificate certificate)
         {
             return Result<DeviceIdentityPublicKey>.Failure(new Error(
                 PairingErrorCodes.KeystoreUnavailable,
-                "Android Keystore не содержит сертификата identity."));
+                _resolveString(PlatformStringKeys.SecurityKeystoreCertificateMissing)));
         }
 
         var encoded = certificate.PublicKey?.GetEncoded();
@@ -164,7 +175,7 @@ public sealed class AndroidKeystorePairingKeyStore : IPairingKeyStore
         {
             return Result<DeviceIdentityPublicKey>.Failure(new Error(
                 PairingErrorCodes.KeystoreUnavailable,
-                "Android Keystore вернул пустой публичный ключ."));
+                _resolveString(PlatformStringKeys.SecurityKeystorePublicKeyEmpty)));
         }
 
         try
@@ -176,7 +187,7 @@ public sealed class AndroidKeystorePairingKeyStore : IPairingKeyStore
         {
             return Result<DeviceIdentityPublicKey>.Failure(new Error(
                 PairingErrorCodes.KeystoreUnavailable,
-                "Android Keystore вернул неподдерживаемый публичный ключ."));
+                _resolveString(PlatformStringKeys.SecurityKeystorePublicKeyUnsupported)));
         }
     }
 
@@ -199,9 +210,11 @@ public sealed class AndroidKeystorePairingKeyStore : IPairingKeyStore
         generator.GenerateKeyPair();
     }
 
-    private static Result<DeviceIdentityPublicKey> KeystoreFailure() =>
+    private Result<DeviceIdentityPublicKey> KeystoreFailure() =>
         Result<DeviceIdentityPublicKey>.Failure(KeystoreError());
 
-    private static Error KeystoreError() =>
-        new(PairingErrorCodes.KeystoreUnavailable, "Android Keystore недоступен: не удалось получить identity устройства.");
+    private Error KeystoreError() =>
+        new(
+            PairingErrorCodes.KeystoreUnavailable,
+            _resolveString(PlatformStringKeys.SecurityKeystoreUnavailable));
 }

@@ -6,11 +6,12 @@ namespace BabyMonitor.Domain.Tests.Sessions;
 public sealed class SessionHealthTests
 {
     [Fact]
-    public void IsUserHearingAudio_только_при_connected_control_и_flowing_media()
+    public void IsUserHearingAudio_только_при_connected_control_flowing_media_и_playback()
     {
-        Assert.False(new SessionHealth(SessionChannelState.Connected, AudioFlowState.Inactive, true, false).IsUserHearingAudio);
-        Assert.False(new SessionHealth(SessionChannelState.Degraded, AudioFlowState.Flowing, true, false).IsUserHearingAudio);
-        Assert.True(new SessionHealth(SessionChannelState.Connected, AudioFlowState.Flowing, true, false).IsUserHearingAudio);
+        Assert.False(new SessionHealth(SessionChannelState.Connected, AudioFlowState.Inactive, captureActive: false, playbackActive: true).IsUserHearingAudio);
+        Assert.False(new SessionHealth(SessionChannelState.Degraded, AudioFlowState.Flowing, captureActive: false, playbackActive: true).IsUserHearingAudio);
+        Assert.False(new SessionHealth(SessionChannelState.Connected, AudioFlowState.Flowing, captureActive: true, playbackActive: false).IsUserHearingAudio);
+        Assert.True(new SessionHealth(SessionChannelState.Connected, AudioFlowState.Flowing, captureActive: false, playbackActive: true).IsUserHearingAudio);
     }
 
     [Fact]

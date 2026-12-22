@@ -3,8 +3,10 @@ using Android.Content.PM;
 using Android.Media;
 using Android.Util;
 using BabyMonitor.Application.Abstractions.Audio;
+using BabyMonitor.Application.Abstractions.Localization;
 using BabyMonitor.Application.Results;
 using BabyMonitor.Platform.Android.Permissions;
+using BabyMonitor.Platform.Android.Resources;
 using AppAudioFormat = BabyMonitor.Application.Abstractions.Audio.AudioFormat;
 
 namespace BabyMonitor.Platform.Android.Audio;
@@ -64,7 +66,7 @@ public sealed class AndroidAudioCapture : IAudioCapture
         {
             return Result<IAudioCaptureSession>.Failure(new Error(
                 AudioErrorCodes.CapturePermissionDenied,
-                "Нет разрешения на микрофон: детское устройство не сможет передавать звук."));
+                AndroidStringResources.GetRequired(_context, PlatformStringKeys.PermissionMicrophoneDenied)));
         }
 
         var capacityFrames = Math.Max(1, options.PreferredBufferMilliseconds / FrameDurationMilliseconds);
@@ -79,7 +81,7 @@ public sealed class AndroidAudioCapture : IAudioCapture
         AndroidAudioCaptureSession session;
         try
         {
-            session = new AndroidAudioCaptureSession(record!, options.Format, capacityFrames);
+            session = new AndroidAudioCaptureSession(record!, options.Format, capacityFrames, ResolveString);
         }
         catch (Exception exception)
         {
@@ -87,7 +89,7 @@ public sealed class AndroidAudioCapture : IAudioCapture
             ReleaseRecord(record);
             return Result<IAudioCaptureSession>.Failure(new Error(
                 AudioErrorCodes.BufferUnavailable,
-                "Не удалось выделить буфер захвата звука."));
+                AndroidStringResources.GetRequired(_context, PlatformStringKeys.AudioCaptureBufferFailed)));
         }
 
         Error? startError;
@@ -101,7 +103,7 @@ public sealed class AndroidAudioCapture : IAudioCapture
             await session.DisposeAsync().ConfigureAwait(false);
             return Result<IAudioCaptureSession>.Failure(new Error(
                 AudioErrorCodes.CaptureUnavailable,
-                "Не удалось запустить захват звука."));
+                AndroidStringResources.GetRequired(_context, PlatformStringKeys.AudioCaptureStartFailed)));
         }
 
         if (startError is not null)
@@ -131,7 +133,7 @@ public sealed class AndroidAudioCapture : IAudioCapture
             {
                 error = new Error(
                     AudioErrorCodes.CaptureUnavailable,
-                    "Микрофон не поддерживает формат 48 kHz mono 16 bit.");
+                    AndroidStringResources.GetRequired(_context, PlatformStringKeys.AudioCaptureFormatUnsupported));
                 return null;
             }
 
@@ -149,7 +151,7 @@ public sealed class AndroidAudioCapture : IAudioCapture
             {
                 error = new Error(
                     AudioErrorCodes.CaptureUnavailable,
-                    "Не удалось задать формат захвата 48 kHz mono 16 bit.");
+                    AndroidStringResources.GetRequired(_context, PlatformStringKeys.AudioCaptureFormatFailed));
                 return null;
             }
 
@@ -162,7 +164,7 @@ public sealed class AndroidAudioCapture : IAudioCapture
             {
                 error = new Error(
                     AudioErrorCodes.CaptureUnavailable,
-                    "Микрофон недоступен: устройство занято или не поддерживает захват.");
+                    AndroidStringResources.GetRequired(_context, PlatformStringKeys.AudioCaptureUnavailable));
                 return null;
             }
 
@@ -170,7 +172,7 @@ public sealed class AndroidAudioCapture : IAudioCapture
             {
                 error = new Error(
                     AudioErrorCodes.CaptureUnavailable,
-                    "Микрофон недоступен: устройство занято или не поддерживает захват.");
+                    AndroidStringResources.GetRequired(_context, PlatformStringKeys.AudioCaptureUnavailable));
                 return record;
             }
 
@@ -181,10 +183,12 @@ public sealed class AndroidAudioCapture : IAudioCapture
             Log.Warn(LogTag, "AudioRecord init failed: " + exception.GetType().Name);
             error = new Error(
                 AudioErrorCodes.CaptureUnavailable,
-                "Не удалось открыть микрофон: устройство занято или недоступно.");
+                AndroidStringResources.GetRequired(_context, PlatformStringKeys.AudioCaptureOpenFailed));
             return record;
         }
     }
+
+    private string ResolveString(string name) => AndroidStringResources.GetRequired(_context, name);
 
     private AudioSource ResolveAudioSource(AudioCaptureProfile profile)
     {

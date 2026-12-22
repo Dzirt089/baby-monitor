@@ -27,8 +27,23 @@ public sealed class UpdateInstallStatusChangedEventArgs : EventArgs
 {
     /// <summary>Создаёт аргументы события.</summary>
     /// <param name="status">Новый статус установки.</param>
-    public UpdateInstallStatusChangedEventArgs(UpdateInstallStatus status) => Status = status;
+    /// <param name="recordedAt">Момент записи соответствующего persisted-снимка (UTC).</param>
+    public UpdateInstallStatusChangedEventArgs(UpdateInstallStatus status, DateTimeOffset recordedAt)
+    {
+        Status = status;
+        RecordedAt = recordedAt;
+    }
+
+    /// <summary>Создаёт аргументы события без отметки времени (совместимость).</summary>
+    /// <param name="status">Новый статус установки.</param>
+    public UpdateInstallStatusChangedEventArgs(UpdateInstallStatus status)
+        : this(status, default)
+    {
+    }
 
     /// <summary>Новый статус установки.</summary>
     public UpdateInstallStatus Status { get; }
+
+    /// <summary>Момент записи соответствующего persisted-снимка (UTC).</summary>
+    public DateTimeOffset RecordedAt { get; }
 }

@@ -146,8 +146,11 @@ jobs:
       - name: Install ReportGenerator
         run: dotnet tool install --global dotnet-reportgenerator-globaltool
 
+      # Coverage scope: сборки BabyMonitor.Domain, BabyMonitor.Application и BabyMonitor.Infrastructure;
+      # BabyMonitor.App и BabyMonitor.Platform.Android исключены из покрытия (нет unit-test runner,
+      # их контракты проверяются architecture guard-тестами).
       - name: Generate coverage summary
-        run: reportgenerator -reports:TestResults/**/coverage.cobertura.xml -targetdir:coverage -reporttypes:TextSummary
+        run: reportgenerator -reports:TestResults/**/coverage.cobertura.xml -targetdir:coverage -reporttypes:TextSummary -assemblyfilters:"+BabyMonitor.Domain;+BabyMonitor.Application;+BabyMonitor.Infrastructure;-BabyMonitor.App;-BabyMonitor.Platform.Android"
 
       - name: Enforce line coverage threshold (60%)
         shell: bash
