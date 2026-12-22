@@ -188,3 +188,15 @@ F09/F42/D13/D14 — Task 24).
   release-сертификата, сверенный с подписанным APK v0.7.3). Локальные проверки после bump:
   build Release 0 warnings/0 errors, тесты 1193/1193, уязвимых пакетов нет, `git diff --check` чист;
   `dotnet format --verify-no-changes --no-restore` на временной копии без `global.json` — exit 0.
+
+## Релиз v0.7.5 (2026-12-22)
+
+`Одобрение: то же указание владельца «Проследи CI/CD чтобы успешно прошло, при ошибках — исправляй» — спека docs/superpowers/specs/2026-12-22-release-apksigner-format-fix-design.md и план docs/superpowers/plans/2026-12-22-release-apksigner-format-fix.md.`
+
+- 2026-12-22 — Release run 51041403591 по тегу v0.7.4: verify-джоб и сборка подписанного APK
+  успешны, release job упал на шаге «Verify APK metadata and signing certificate»:
+  `Expected exactly one APK signer, found 0` из-за нового формата вывода `apksigner`
+  (`V3.0 Signer: certificate ...`) в build-tools 37; GitHub Release не создан. Тег v0.7.4 не
+  перемещался; RED/GREEN architecture-тест на оба формата, разбор в workflow исправлен.
+  Версия поднята до 0.7.5 (versionCode 705); после локальных проверок — commit/push, зелёный CI,
+  тег v0.7.5 и Release workflow.

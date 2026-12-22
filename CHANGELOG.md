@@ -8,6 +8,24 @@
 
 _Следующая версия._
 
+## [0.7.5] - 2026-12-22
+
+### Fixed
+
+- **Release workflow: проверка подписи APK:** разбор вывода `apksigner verify --print-certs`
+  теперь поддерживает и старый формат (`Signer #1 certificate ...`), и новый формат
+  build-tools 37 (`V3.0 Signer: certificate ...`); добавлен architecture guard-тест на оба
+  формата. Выпуск v0.7.4 остановился на этом шаге до публикации (GitHub Release не создан);
+  тег `v0.7.4` оставлен без изменений, исправление выпущено как `v0.7.5`.
+
+### Verification (2026-12-22)
+
+- Build Release — 0 warnings/0 errors; тесты — Domain 48, Architecture 235, Infrastructure 266,
+  Application 645, всего **1194/1194**; уязвимых пакетов нет; `git diff --check` чист;
+  `dotnet format --verify-no-changes --no-restore` на временной копии без `global.json` — exit 0.
+- Парсинг `apksigner` build-tools 36 и 37 и проверки AAB (`jarsigner`/`keytool`) проверены
+  локально на подписанном APK v0.7.3 и artifact `store-aab` v0.7.3.
+
 ## [0.7.4] - 2026-12-22
 
 ### Fixed

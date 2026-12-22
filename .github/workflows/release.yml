@@ -456,12 +456,12 @@ jobs:
           echo "ApplicationId: $APP_ID"
           "$AAPT" dump badging "$APK" | grep -F "package: name='$APP_ID' versionCode='$VERSION_CODE' versionName='$VERSION'"
           CERT_INFO="$("$APKSIGNER" verify --print-certs "$APK")"
-          SIGNER_COUNT="$(printf '%s\n' "$CERT_INFO" | grep -cE '^Signer #[0-9]+ certificate SHA-256 digest:' || true)"
+          SIGNER_COUNT="$(printf '%s\n' "$CERT_INFO" | grep -cE 'certificate SHA-256 digest:' || true)"
           if [ "$SIGNER_COUNT" -ne 1 ]; then
             echo "::error::Expected exactly one APK signer, found $SIGNER_COUNT"
             exit 1
           fi
-          CERT_DN="$(printf '%s\n' "$CERT_INFO" | sed -n 's/^Signer #1 certificate DN: //p')"
+          CERT_DN="$(printf '%s\n' "$CERT_INFO" | sed -n 's/^.*certificate DN:[[:space:]]*//p' | head -n 1)"
           echo "Signer DN: $CERT_DN"
           case "$CERT_DN" in
             *"CN=Android Debug"*)
@@ -469,7 +469,7 @@ jobs:
               exit 1
               ;;
           esac
-          CERT_SHA256="$(printf '%s\n' "$CERT_INFO" | sed -n 's/^Signer #1 certificate SHA-256 digest:[[:space:]]*//p' | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')"
+          CERT_SHA256="$(printf '%s\n' "$CERT_INFO" | sed -n 's/^.*certificate SHA-256 digest:[[:space:]]*//p' | head -n 1 | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')"
           EXPECTED_SHA256="$(printf '%s' "${EXPECTED_CERT_SHA256:-}" | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')"
           if [ -z "$EXPECTED_SHA256" ]; then
             echo "::error::vars.RELEASE_SIGNING_CERT_SHA256 is not configured; refusing to publish"

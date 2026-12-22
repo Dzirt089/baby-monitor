@@ -526,6 +526,46 @@ public sealed class StoreReadinessTests
     }
 
     [Fact]
+    public void Release_workflow_разбирает_вывод_apksigner_как_старого_так_и_V3_формата()
+    {
+        const string workflowPath = ".github/workflows/release.yml";
+        var workflow = ReadRequiredDocument(workflowPath);
+        var apkBlock = FindStepBlock(workflow, "Verify APK metadata and signing certificate");
+        Assert.NotNull(apkBlock);
+        var script = ExtractRunScript(apkBlock);
+        Assert.NotNull(script);
+        var lines = script.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
+
+        var countLine = lines.FirstOrDefault(line =>
+            line.Contains("SIGNER_COUNT=", StringComparison.Ordinal));
+        Assert.NotNull(countLine);
+        var patternMatch = Regex.Match(countLine, @"grep\s+-cE\s+'(?<pattern>[^']+)'");
+        Assert.True(
+            patternMatch.Success,
+            "SIGNER_COUNT должен использовать grep -cE с regex в одинарных кавычках.");
+        var pattern = patternMatch.Groups["pattern"].Value;
+        const string oldOutput =
+            "Signer #1 certificate DN: CN=Baby Monitor Release, C=RU\n" +
+            "Signer #1 certificate SHA-256 digest: 7704f4decb3c05946105b709c5aae5835f8083aaa772126de964542459688792";
+        const string v3Output =
+            "V3.0 Signer: certificate DN: CN=Baby Monitor Release, C=RU\n" +
+            "V3.0 Signer: certificate SHA-256 digest: 7704f4decb3c05946105b709c5aae5835f8083aaa772126de964542459688792";
+        Assert.Single(Regex.Matches(oldOutput, pattern, RegexOptions.Multiline).Cast<Match>());
+        Assert.Single(Regex.Matches(v3Output, pattern, RegexOptions.Multiline).Cast<Match>());
+
+        var dnLine = lines.FirstOrDefault(line =>
+            line.Contains("CERT_DN=", StringComparison.Ordinal));
+        var shaLine = lines.FirstOrDefault(line =>
+            line.Contains("CERT_SHA256=", StringComparison.Ordinal));
+        Assert.NotNull(dnLine);
+        Assert.NotNull(shaLine);
+        Assert.Contains("certificate DN:", dnLine, StringComparison.Ordinal);
+        Assert.Contains("certificate SHA-256 digest:", shaLine, StringComparison.Ordinal);
+        Assert.DoesNotContain("'^Signer #", dnLine, StringComparison.Ordinal);
+        Assert.DoesNotContain("'^Signer #", shaLine, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void CI_запускает_все_тестовые_проекты_и_явно_фиксирует_область_coverage()
     {
         const string workflowPath = ".github/workflows/ci.yml";
