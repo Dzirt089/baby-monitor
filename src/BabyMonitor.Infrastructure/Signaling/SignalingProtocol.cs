@@ -11,7 +11,7 @@ namespace BabyMonitor.Infrastructure.Signaling;
 internal static class SignalingProtocol
 {
     /// <summary>Единственная поддерживаемая версия протокола; неизвестная версия отклоняется без SDP/media.</summary>
-    internal const ushort CurrentVersion = 1;
+    internal const ushort CurrentVersion = 2;
 
     /// <summary>Размер заголовка кадра: тип (1 байт) и длина payload (4 байта).</summary>
     internal const int FrameHeaderBytes = 5;
@@ -19,7 +19,7 @@ internal static class SignalingProtocol
     /// <summary>Максимальный размер SDP в сообщениях offer/answer.</summary>
     internal const int MaxSdpBytes = 256 * 1024;
 
-    /// <summary>Максимальный размер control-сообщений (hello, hello_ack, ping, pong, bye, error).</summary>
+    /// <summary>Максимальный размер control-сообщений (hello, hello_ack, ping, pong, bye, error, settings, cry state).</summary>
     internal const int MaxControlBytes = 8 * 1024;
 
     /// <summary>Возвращает лимит payload для типа кадра либо -1 для неизвестного типа.</summary>
@@ -33,6 +33,10 @@ internal static class SignalingProtocol
         SignalingFrameType.Pong => MaxControlBytes,
         SignalingFrameType.Bye => MaxControlBytes,
         SignalingFrameType.Error => MaxControlBytes,
+        SignalingFrameType.Settings => MaxControlBytes,
+        SignalingFrameType.SettingsAck => MaxControlBytes,
+        SignalingFrameType.CryState => MaxControlBytes,
+        SignalingFrameType.CryStateAck => MaxControlBytes,
         _ => -1
     };
 
@@ -59,7 +63,7 @@ internal static class SignalingProtocol
     }
 }
 
-/// <summary>Тип signaling-кадра. Значение фиксировано протоколом версии 1 и не меняется без новой версии.</summary>
+/// <summary>Тип signaling-кадра. Значение фиксировано протоколом версии 2 и не меняется без новой версии.</summary>
 internal enum SignalingFrameType : byte
 {
     /// <summary>hello инициатора: версия, nonce, хэши SPKI TLS-сертификатов обеих сторон, identity assertion.</summary>
@@ -84,7 +88,19 @@ internal enum SignalingFrameType : byte
     Bye = 7,
 
     /// <summary>типизированный отказ (не содержит секретов, SDP и адресов).</summary>
-    Error = 8
+    Error = 8,
+
+    /// <summary>снимок настроек определения звука Parent → Child (3 байта, см. ControlPayloadCodec).</summary>
+    Settings = 9,
+
+    /// <summary>подтверждение Child-ом полученных настроек (3 байта).</summary>
+    SettingsAck = 10,
+
+    /// <summary>состояние ИИ-детектора плача Child (2 байта).</summary>
+    CryState = 11,
+
+    /// <summary>подтверждение Parent-ом состояния ИИ-детектора плача Child (2 байта).</summary>
+    CryStateAck = 12
 }
 
 /// <summary>Коды отказа, передаваемые в кадре error; кодируются двумя байтами (big-endian).</summary>

@@ -124,6 +124,12 @@ public sealed partial class MonitoringMediaCoordinator : IDisposable, IAsyncDisp
     private long _attemptGeneration;
     private int _audioLevelPercent;
     private CryAiDiagnostics? _cryAiDiagnostics;
+    private bool _attentionActive;
+    private AudioDetectionSettingsSnapshot? _peerConfirmedSettings;
+    private bool _childCryActive;
+    private bool _childCryConfirmed;
+    private long _controlStateVersion;
+    private long _publishedControlStateVersion;
     private long _lastAudioLevelPublishAtUnixMilliseconds = -1;
     private bool _connectedThisRun;
     private int _cryClassifierDisposed;
@@ -353,6 +359,11 @@ public sealed partial class MonitoringMediaCoordinator : IDisposable, IAsyncDisp
                 _telemetry.Reset(_timeProvider.GetUtcNow());
                 _audioLevelPercent = 0;
                 _cryAiDiagnostics = null;
+                _attentionActive = false;
+                _peerConfirmedSettings = null;
+                _childCryActive = false;
+                _childCryConfirmed = false;
+                _controlStateVersion++;
                 _lastAudioLevelPublishAtUnixMilliseconds = -1;
                 _session = MonitoringSession.Create(Guid.NewGuid().ToString("N"), _role, _timeProvider);
                 startTcs = new TaskCompletionSource<Result<MediaSessionSnapshot>>(
@@ -470,9 +481,14 @@ public sealed partial class MonitoringMediaCoordinator : IDisposable, IAsyncDisp
                 }
 
                 // Остановка снимает live-индикаторы: в Stopping/Stopped не должно оставаться
-                // последнего уровня звука и кри-диагностики.
+                // последнего уровня звука, кри-диагностики и состояния доставки настроек Child.
                 _audioLevelPercent = 0;
                 _cryAiDiagnostics = null;
+                _attentionActive = false;
+                _peerConfirmedSettings = null;
+                _childCryActive = false;
+                _childCryConfirmed = false;
+                _controlStateVersion++;
                 _lastAudioLevelPublishAtUnixMilliseconds = -1;
                 stoppingSnapshot = SetSnapshotLocked(MediaSessionState.Stopping, null);
                 stoppingHandler = CaptureSnapshotDispatcher();

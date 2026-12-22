@@ -1,6 +1,7 @@
 using Android.App;
 using Android.Content;
 using Android.Content.PM;
+using Android.Content.Res;
 using Android.OS;
 using Android.Provider;
 using Android.Util;
@@ -40,6 +41,13 @@ public sealed class MonitoringActivity : PermissionActivity
     private const float BrightnessDefault = -1f;
     private const int SensitivityMaxProgress = 4;
 
+    private enum StateBadge
+    {
+        Calm,
+        Loud,
+        Cry
+    }
+
     private readonly EventHandler _modelChangedHandler;
     private readonly CancellationTokenSource _lifetime = new();
     private AndroidForegroundSessionHost? _host;
@@ -53,6 +61,8 @@ public sealed class MonitoringActivity : PermissionActivity
     private ProgressBar? _progress;
     private View? _audioLevelSection;
     private TextView? _audioLevelLabel;
+    private TextView? _stateBadge;
+    private StateBadge? _renderedStateBadge;
     private ProgressBar? _audioLevel;
     private LevelRingView? _audioLevelRing;
     private View? _sensitivitySection;
@@ -128,6 +138,7 @@ public sealed class MonitoringActivity : PermissionActivity
         _progress = FindViewById<ProgressBar>(Resource.Id.monitoring_progress);
         _audioLevelSection = FindViewById<View>(Resource.Id.monitoring_audio_level_section);
         _audioLevelLabel = FindViewById<TextView>(Resource.Id.monitoring_audio_level_label);
+        _stateBadge = FindViewById<TextView>(Resource.Id.monitoring_state_badge);
         _audioLevel = FindViewById<ProgressBar>(Resource.Id.monitoring_audio_level);
         _audioLevelRing = FindViewById<LevelRingView>(Resource.Id.monitoring_audio_level_ring);
         _start = FindViewById<Button>(Resource.Id.monitoring_start);
@@ -934,6 +945,8 @@ public sealed class MonitoringActivity : PermissionActivity
             }
         }
 
+        RenderStateBadge(media);
+
         if (_start is not null)
         {
             _start.Enabled = _model.IsInitialized && !_model.IsBusy && !_model.IsRoleMismatch
@@ -955,6 +968,63 @@ public sealed class MonitoringActivity : PermissionActivity
         {
             ShowSoundCheckIfNeeded(snapshot);
         }
+    }
+
+    /// <summary>
+    /// Бейдж состояния Parent «Тихо / Громкий звук / Плач» в карточке уровня звука: видим только
+    /// роли Parent при активной media-сессии; источник — подтверждённый ИИ плач, иначе attention,
+    /// иначе тишина. Текст и цвета обновляются только при смене состояния, без аллокаций на
+    /// каждый Render.
+    /// </summary>
+    private void RenderStateBadge(MediaSessionSnapshot? media)
+    {
+        if (_stateBadge is null)
+        {
+            return;
+        }
+
+        if (_role is not DeviceRole.Parent || media is null || !media.IsRunning)
+        {
+            _stateBadge.Visibility = ViewStates.Gone;
+            _renderedStateBadge = null;
+            return;
+        }
+
+        _stateBadge.Visibility = ViewStates.Visible;
+        var state = media.CryAiDiagnostics?.CryConfirmed == true
+            ? StateBadge.Cry
+            : media.AttentionActive
+                ? StateBadge.Loud
+                : StateBadge.Calm;
+        if (_renderedStateBadge == state)
+        {
+            return;
+        }
+
+        _renderedStateBadge = state;
+        var (textResource, backgroundResource, textColorResource) = state switch
+        {
+            StateBadge.Cry => (
+                Resource.String.monitoring_state_cry,
+                Resource.Color.monitoring_state_cry_bg,
+                Resource.Color.monitoring_state_cry_text),
+            StateBadge.Loud => (
+                Resource.String.monitoring_state_loud,
+                Resource.Color.monitoring_state_loud_bg,
+                Resource.Color.monitoring_state_loud_text),
+            _ => (
+                Resource.String.monitoring_state_calm,
+                Resource.Color.monitoring_state_calm_bg,
+                Resource.Color.monitoring_state_calm_text)
+        };
+        var text = GetString(textResource);
+        _stateBadge.Text = text;
+        _stateBadge.SetTextColor(new Android.Graphics.Color(GetColor(textColorResource)));
+        _stateBadge.BackgroundTintList = ColorStateList.ValueOf(new Android.Graphics.Color(GetColor(backgroundResource)));
+        _stateBadge.ContentDescription = string.Format(
+            System.Globalization.CultureInfo.CurrentCulture,
+            GetString(Resource.String.cd_monitoring_state_badge),
+            text);
     }
 
     /// <summary>

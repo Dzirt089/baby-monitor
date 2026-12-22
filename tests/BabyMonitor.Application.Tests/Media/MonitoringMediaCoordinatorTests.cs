@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Reflection;
 using BabyMonitor.Application.Abstractions.Audio;
@@ -3071,6 +3072,573 @@ public sealed class MonitoringMediaCoordinatorTests
     }
 
     [Fact]
+    public async Task Parent_после_connect_отправляет_Settings_по_умолчанию()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        await using var coordinator = harness.Create(DeviceRole.Parent);
+
+        await coordinator.StartAsync(CancellationToken.None);
+        harness.Discovery.LastSession!.AddPeer(CreatePeer());
+        await WaitForStateAsync(coordinator, MediaSessionState.Connected);
+        await WaitUntilAsync(
+            () => transport.GetSentSettings().Count > 0,
+            "Parent отправил Settings после установки сессии");
+
+        var sent = Assert.Single(transport.GetSentSettings());
+        Assert.Equal(AudioDetectionSettingsSnapshot.Default, sent);
+        Assert.Equal(AudioSensitivityPreset.Normal, sent.Sensitivity);
+        Assert.True(sent.AutoCalibrate);
+        Assert.True(sent.CryAiEnabled);
+    }
+
+    [Fact]
+    public async Task Parent_отправляет_Settings_из_текущих_настроек_хранилища()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        var detectionSettings = new FakeAudioDetectionSettings
+        {
+            Current = AudioSensitivityPresets.CreateOptions(AudioSensitivityPreset.High, autoCalibrate: true),
+        };
+        var crySettings = new FakeCryDetectionSettings { CryAiEnabled = false };
+        await using var coordinator = harness.Create(
+            DeviceRole.Parent,
+            detectionSettings: detectionSettings,
+            crySettings: crySettings);
+
+        await coordinator.StartAsync(CancellationToken.None);
+        harness.Discovery.LastSession!.AddPeer(CreatePeer());
+        await WaitForStateAsync(coordinator, MediaSessionState.Connected);
+        await WaitUntilAsync(
+            () => transport.GetSentSettings().Count > 0,
+            "Parent отправил Settings из хранилища настроек");
+
+        Assert.Equal(
+            new AudioDetectionSettingsSnapshot(AudioSensitivityPreset.High, true, false),
+            Assert.Single(transport.GetSentSettings()));
+    }
+
+    [Fact]
+    public async Task Parent_повторно_отправляет_Settings_при_изменении_любого_из_трёх_полей()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        var detectionSettings = new FakeAudioDetectionSettings
+        {
+            Current = AudioSensitivityPresets.CreateOptions(AudioSensitivityPreset.Normal, autoCalibrate: false),
+        };
+        var crySettings = new FakeCryDetectionSettings { CryAiEnabled = true };
+        await using var coordinator = harness.Create(
+            DeviceRole.Parent,
+            detectionSettings: detectionSettings,
+            crySettings: crySettings);
+        await StartFlowingParentAsync(harness, coordinator, transport);
+        await WaitUntilAsync(() => transport.GetSentSettings().Count >= 1, "исходный Settings отправлен");
+
+        detectionSettings.Current = AudioSensitivityPresets.CreateOptions(
+            AudioSensitivityPreset.Low,
+            autoCalibrate: false);
+        transport.PushEncodedFrame(new byte[] { 2 });
+        await WaitUntilAsync(() => transport.GetSentSettings().Count >= 2, "Settings после смены пресета");
+
+        detectionSettings.Current = AudioSensitivityPresets.CreateOptions(
+            AudioSensitivityPreset.Low,
+            autoCalibrate: true);
+        transport.PushEncodedFrame(new byte[] { 2 });
+        await WaitUntilAsync(() => transport.GetSentSettings().Count >= 3, "Settings после смены AutoCalibrate");
+
+        crySettings.CryAiEnabled = false;
+        transport.PushEncodedFrame(new byte[] { 2 });
+        await WaitUntilAsync(() => transport.GetSentSettings().Count >= 4, "Settings после смены CryAiEnabled");
+
+        Assert.Equal(
+            new[]
+            {
+                new AudioDetectionSettingsSnapshot(AudioSensitivityPreset.Normal, false, true),
+                new AudioDetectionSettingsSnapshot(AudioSensitivityPreset.Low, false, true),
+                new AudioDetectionSettingsSnapshot(AudioSensitivityPreset.Low, true, true),
+                new AudioDetectionSettingsSnapshot(AudioSensitivityPreset.Low, true, false),
+            },
+            transport.GetSentSettings());
+    }
+
+    [Fact]
+    public async Task Parent_не_повторяет_Settings_если_настройки_не_менялись()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        var detectionSettings = new FakeAudioDetectionSettings
+        {
+            Current = AudioSensitivityPresets.CreateOptions(AudioSensitivityPreset.Normal, autoCalibrate: false),
+        };
+        await using var coordinator = harness.Create(
+            DeviceRole.Parent,
+            detectionSettings: detectionSettings,
+            crySettings: new FakeCryDetectionSettings());
+        await StartFlowingParentAsync(harness, coordinator, transport);
+        await WaitUntilAsync(() => transport.GetSentSettings().Count >= 1, "исходный Settings отправлен");
+        var sentOnConnect = transport.GetSentSettings().Count;
+        var receivedBefore = coordinator.Snapshot!.Telemetry?.ReceivedFrames ?? 0;
+
+        for (var index = 0; index < 5; index++)
+        {
+            transport.PushEncodedFrame(new byte[] { 2 });
+        }
+
+        await WaitUntilAsync(
+            () => (coordinator.Snapshot!.Telemetry?.ReceivedFrames ?? 0) >= receivedBefore + 5,
+            "кадры обработаны без изменения настроек");
+        Assert.Equal(sentOnConnect, transport.GetSentSettings().Count);
+        Assert.Single(transport.GetSentSettings());
+    }
+
+    [Fact]
+    public async Task Parent_повторяет_Settings_пока_нет_SettingsAck_и_перестаёт_после_подтверждения()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        await using var coordinator = harness.Create(DeviceRole.Parent);
+        await StartFlowingParentAsync(harness, coordinator, transport);
+        await WaitUntilAsync(() => transport.GetSentSettings().Count >= 1, "исходный Settings отправлен");
+        var sentOnConnect = transport.GetSentSettings().Count;
+
+        harness.Time.Advance(TimeSpan.FromSeconds(2));
+        var receivedBefore = coordinator.Snapshot!.Telemetry?.ReceivedFrames ?? 0;
+        transport.PushEncodedFrame(new byte[] { 2 });
+        await WaitUntilAsync(
+            () => (coordinator.Snapshot!.Telemetry?.ReceivedFrames ?? 0) >= receivedBefore + 1,
+            "кадр обработан после интервала повтора");
+        await WaitUntilAsync(
+            () => transport.GetSentSettings().Count > sentOnConnect,
+            "Settings повторно отправлен без подтверждения");
+
+        var sentSnapshot = transport.GetSentSettings()[^1];
+        transport.RaiseSettingsAckReceived(sentSnapshot);
+        transport.PushEncodedFrame(new byte[] { 2 });
+        await WaitUntilAsync(
+            () => Equals(coordinator.Snapshot!.PeerConfirmedSettings, sentSnapshot),
+            "подтверждение Settings применено");
+        var countAfterAck = transport.GetSentSettings().Count;
+
+        harness.Time.Advance(TimeSpan.FromSeconds(2));
+        var receivedBeforeSecond = coordinator.Snapshot!.Telemetry?.ReceivedFrames ?? 0;
+        transport.PushEncodedFrame(new byte[] { 2 });
+        await WaitUntilAsync(
+            () => (coordinator.Snapshot!.Telemetry?.ReceivedFrames ?? 0) >= receivedBeforeSecond + 1,
+            "кадр обработан после подтверждения");
+        Assert.Equal(countAfterAck, transport.GetSentSettings().Count);
+    }
+
+    [Fact]
+    public async Task Parent_SettingsAckReceived_обновляет_PeerConfirmedSettings_и_Stop_сбрасывает_его()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        await using var coordinator = harness.Create(DeviceRole.Parent);
+        var events = new ConcurrentQueue<MediaSessionSnapshot>();
+        coordinator.SnapshotChanged += (_, snapshot) => events.Enqueue(snapshot);
+        await StartFlowingParentAsync(harness, coordinator, transport);
+        await WaitUntilAsync(() => transport.GetSentSettings().Count >= 1, "Settings отправлен");
+
+        var confirmed = new AudioDetectionSettingsSnapshot(AudioSensitivityPreset.High, false, true);
+        transport.RaiseSettingsAckReceived(confirmed);
+        transport.PushEncodedFrame(new byte[] { 2 });
+        await WaitUntilAsync(
+            () => Equals(coordinator.Snapshot!.PeerConfirmedSettings, confirmed),
+            "SettingsAckReceived обновил PeerConfirmedSettings");
+        await WaitUntilAsync(
+            () => events.Any(snapshot => Equals(snapshot.PeerConfirmedSettings, confirmed)),
+            "событие SnapshotChanged содержит PeerConfirmedSettings");
+
+        var stop = await coordinator.StopAsync(CancellationToken.None);
+
+        Assert.Equal(MediaSessionState.Stopped, stop.Value.State);
+        Assert.Null(stop.Value.PeerConfirmedSettings);
+        Assert.Null(events.Last(snapshot => snapshot.State == MediaSessionState.Stopping).PeerConfirmedSettings);
+        Assert.Null(events.Last(snapshot => snapshot.State == MediaSessionState.Stopped).PeerConfirmedSettings);
+        Assert.Null(coordinator.Snapshot!.PeerConfirmedSettings);
+    }
+
+    [Fact]
+    public async Task Parent_состояние_Child_сбрасывается_при_Reconnecting()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        await using var coordinator = harness.Create(DeviceRole.Parent);
+        var events = new ConcurrentQueue<MediaSessionSnapshot>();
+        coordinator.SnapshotChanged += (_, snapshot) => events.Enqueue(snapshot);
+        await StartFlowingParentAsync(harness, coordinator, transport);
+        await WaitUntilAsync(() => transport.GetSentSettings().Count >= 1, "Settings отправлен");
+
+        transport.RaiseSettingsAckReceived(new AudioDetectionSettingsSnapshot(AudioSensitivityPreset.VeryHigh, true, true));
+        transport.RaiseCryStateReceived(new CrySignal(true, true));
+        transport.PushEncodedFrame(new byte[] { 2 });
+        await WaitUntilAsync(
+            () => coordinator.Snapshot is
+            {
+                PeerConfirmedSettings: not null,
+                ChildCryActive: true,
+                ChildCryConfirmed: true,
+            },
+            "состояние Child опубликовано перед Reconnecting");
+
+        transport.Fail(new Error(RealtimeTransportErrorCodes.MediaFlowLost, "Media-поток потерян."));
+        var reconnecting = await WaitForStateAsync(coordinator, MediaSessionState.Reconnecting);
+        var reconnectingEvent = events.Last(snapshot => snapshot.State == MediaSessionState.Reconnecting);
+
+        Assert.Null(reconnecting.PeerConfirmedSettings);
+        Assert.False(reconnecting.ChildCryActive);
+        Assert.False(reconnecting.ChildCryConfirmed);
+        Assert.False(reconnecting.AttentionActive);
+        Assert.Null(reconnectingEvent.PeerConfirmedSettings);
+        Assert.False(reconnectingEvent.ChildCryActive);
+        Assert.False(reconnectingEvent.ChildCryConfirmed);
+        Assert.Null(coordinator.Snapshot!.PeerConfirmedSettings);
+        Assert.False(coordinator.Snapshot.ChildCryActive);
+
+        var stop = await coordinator.StopAsync(CancellationToken.None);
+        Assert.Equal(MediaSessionState.Stopped, stop.Value.State);
+    }
+
+    [Fact]
+    public async Task Child_сам_не_отправляет_Settings()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Listener.TransportFactory = () => transport;
+        await using var coordinator = harness.Create(DeviceRole.Child);
+
+        await StartFlowingChildAsync(harness, coordinator);
+
+        Assert.Empty(transport.GetSentSettings());
+    }
+
+    [Fact]
+    public async Task Child_применяет_полученные_Settings_к_PCM_до_кодирования_и_отправляет_SettingsAck()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Listener.TransportFactory = () => transport;
+        await using var coordinator = harness.Create(
+            DeviceRole.Child,
+            crySettings: new FakeCryDetectionSettings { CryAiEnabled = false });
+        var (childTransport, capture) = await StartFlowingChildAsync(harness, coordinator);
+        Assert.Same(transport, childTransport);
+
+        var normal = new AudioDetectionSettingsSnapshot(AudioSensitivityPreset.Normal, false, false);
+        transport.RaiseSettingsReceived(normal);
+        for (var index = 0; index < 3; index++)
+        {
+            capture.PushPcm(CreatePcmFrame(1000));
+        }
+
+        await WaitUntilAsync(() => transport.GetSentSettingsAcks().Count >= 1, "Child отправил SettingsAck");
+        await WaitUntilAsync(
+            () => harness.Codec.GetEncodedPcm().Any(pcm => FrameHasAmplitude(pcm, 1000)),
+            "PCM без усиления дошёл до кодирования");
+
+        var veryHigh = new AudioDetectionSettingsSnapshot(AudioSensitivityPreset.VeryHigh, false, false);
+        transport.RaiseSettingsReceived(veryHigh);
+        for (var index = 0; index < 3; index++)
+        {
+            capture.PushPcm(CreatePcmFrame(1000));
+        }
+
+        await WaitUntilAsync(() => transport.GetSentSettingsAcks().Count >= 2, "Child отправил второй SettingsAck");
+        await WaitUntilAsync(
+            () => harness.Codec.GetEncodedPcm().Any(pcm => FrameHasAmplitude(pcm, 2000)),
+            "PCM усилен VeryHigh до кодирования");
+
+        Assert.Equal(new[] { normal, veryHigh }, transport.GetSentSettingsAcks());
+    }
+
+    [Fact]
+    public async Task Child_при_подтверждении_плача_отправляет_CryState_active_confirmed()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Listener.TransportFactory = () => transport;
+        var classifier = new FakeCryClassifier();
+        classifier.SetProbability(0.9f);
+        await using var coordinator = harness.Create(
+            DeviceRole.Child,
+            cryClassifier: classifier,
+            crySettings: new FakeCryDetectionSettings { CryAiEnabled = true });
+        var (_, capture) = await StartFlowingChildAsync(harness, coordinator);
+
+        transport.RaiseSettingsReceived(new AudioDetectionSettingsSnapshot(AudioSensitivityPreset.Normal, false, true));
+        for (var index = 0; index < 50; index++)
+        {
+            capture.PushPcm(CreatePcmFrame(2000));
+        }
+
+        await WaitUntilAsync(
+            () => transport.GetSentSettingsAcks().Count >= 1,
+            "Child подтвердил получение Settings");
+        for (var round = 0;
+             round < 10 && !transport.GetSentCryStates().Any(signal => signal.Active && signal.Confirmed);
+             round++)
+        {
+            await AdvanceTimeAsync(harness.Time, TimeSpan.FromMilliseconds(300));
+            for (var index = 0; index < 20; index++)
+            {
+                capture.PushPcm(CreatePcmFrame(2000));
+            }
+
+            await Task.Delay(15);
+        }
+
+        await WaitUntilAsync(
+            () => transport.GetSentCryStates().Any(signal => signal.Active && signal.Confirmed),
+            "Child отправил CryState с active=true и confirmed=true");
+        Assert.Contains(transport.GetSentCryStates(), signal => signal.Active && signal.Confirmed);
+        Assert.True(classifier.CallCount >= 2, $"Ожидалось не менее двух инференсов, факт: {classifier.CallCount}.");
+    }
+
+    [Fact]
+    public async Task Child_при_Settings_с_CryAiEnabled_false_не_подтверждает_плач()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Listener.TransportFactory = () => transport;
+        var classifier = new FakeCryClassifier();
+        classifier.SetProbability(0.95f);
+        await using var coordinator = harness.Create(
+            DeviceRole.Child,
+            cryClassifier: classifier,
+            crySettings: new FakeCryDetectionSettings { CryAiEnabled = true });
+        var (_, capture) = await StartFlowingChildAsync(harness, coordinator);
+        var sentBefore = coordinator.Snapshot!.Telemetry?.SentFrames ?? 0;
+
+        transport.RaiseSettingsReceived(new AudioDetectionSettingsSnapshot(AudioSensitivityPreset.Normal, false, false));
+        for (var index = 0; index < 60; index++)
+        {
+            capture.PushPcm(CreatePcmFrame(2000));
+        }
+
+        await WaitUntilAsync(
+            () => transport.GetSentSettingsAcks().Count >= 1,
+            "Child подтвердил получение Settings");
+        for (var round = 0; round < 5; round++)
+        {
+            await AdvanceTimeAsync(harness.Time, TimeSpan.FromMilliseconds(300));
+            for (var index = 0; index < 10; index++)
+            {
+                capture.PushPcm(CreatePcmFrame(2000));
+            }
+
+            await Task.Delay(10);
+        }
+
+        await WaitUntilAsync(
+            () => (coordinator.Snapshot!.Telemetry?.SentFrames ?? 0) >= sentBefore + 60,
+            "кадры Child отправлены");
+        await Task.Delay(50);
+        Assert.Equal(0, classifier.CallCount);
+        Assert.DoesNotContain(transport.GetSentCryStates(), signal => signal.Active || signal.Confirmed);
+    }
+
+    [Fact]
+    public async Task Parent_при_CryStateReceived_отправляет_CryStateAck_и_сохраняет_состояние_плача_Child()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        await using var coordinator = harness.Create(DeviceRole.Parent);
+        var events = new ConcurrentQueue<MediaSessionSnapshot>();
+        coordinator.SnapshotChanged += (_, snapshot) => events.Enqueue(snapshot);
+        await StartFlowingParentAsync(harness, coordinator, transport);
+
+        transport.RaiseCryStateReceived(new CrySignal(true, true));
+        transport.PushEncodedFrame(new byte[] { 2 });
+        await WaitUntilAsync(
+            () => transport.GetSentCryStateAcks().Any(signal => signal.Active && signal.Confirmed),
+            "Parent отправил CryStateAck на active=true confirmed=true");
+        await WaitUntilAsync(
+            () => coordinator.Snapshot is { ChildCryActive: true, ChildCryConfirmed: true },
+            "Parent сохранил ChildCryActive/ChildCryConfirmed");
+        Assert.Contains(events, snapshot => snapshot.ChildCryActive && snapshot.ChildCryConfirmed);
+
+        transport.RaiseCryStateReceived(new CrySignal(false, false));
+        transport.PushEncodedFrame(new byte[] { 2 });
+        await WaitUntilAsync(
+            () => transport.GetSentCryStateAcks().Any(signal => !signal.Active && !signal.Confirmed),
+            "Parent отправил CryStateAck на active=false confirmed=false");
+        await WaitUntilAsync(
+            () => coordinator.Snapshot is { ChildCryActive: false, ChildCryConfirmed: false },
+            "Parent сбросил ChildCryActive/ChildCryConfirmed");
+        var latestAck = transport.GetSentCryStateAcks()[^1];
+        Assert.False(latestAck.Active);
+        Assert.False(latestAck.Confirmed);
+    }
+
+    [Fact]
+    public async Task Parent_CombineAttention_при_подтверждённом_плаче_Child_включает_attention_без_своего_классификатора()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        harness.Codec.DecodedPayloadFill = [0x7F];
+        await using var coordinator = harness.Create(
+            DeviceRole.Parent,
+            crySettings: new FakeCryDetectionSettings { CryAiEnabled = true });
+        await StartFlowingParentAsync(harness, coordinator, transport);
+
+        transport.RaiseCryStateReceived(new CrySignal(true, true));
+        transport.PushEncodedFrame(new byte[] { 2 });
+        await WaitUntilAsync(
+            () => coordinator.Snapshot is { ChildCryActive: true, ChildCryConfirmed: true },
+            "Child подтвердил плач");
+        var playback = harness.Playback.LastSession!;
+
+        await PushAndAwaitParentFramesAsync(
+            harness,
+            coordinator,
+            transport,
+            AudioLevelOptions.DefaultAttackFrames + 1);
+        await WaitUntilAsync(
+            () => coordinator.Snapshot!.AttentionActive
+                && playback.GetAttentionChanges().Count > 0
+                && playback.GetAttentionChanges()[^1],
+            "CombineAttention включил attention по подтверждению Child");
+
+        Assert.True(coordinator.Snapshot!.AttentionActive);
+        Assert.True(playback.GetAttentionChanges()[^1]);
+    }
+
+    [Fact]
+    public async Task Parent_CombineAttention_при_неподтверждённом_плаче_Child_подавляет_attention()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        harness.Codec.DecodedPayloadFill = [0x7F];
+        await using var coordinator = harness.Create(
+            DeviceRole.Parent,
+            crySettings: new FakeCryDetectionSettings { CryAiEnabled = true });
+        await StartFlowingParentAsync(harness, coordinator, transport);
+
+        transport.RaiseCryStateReceived(new CrySignal(true, false));
+        transport.PushEncodedFrame(new byte[] { 2 });
+        await WaitUntilAsync(
+            () => coordinator.Snapshot is { ChildCryActive: true, ChildCryConfirmed: false },
+            "Child активен, но плач не подтверждён");
+        var playback = harness.Playback.LastSession!;
+
+        await PushAndAwaitParentFramesAsync(
+            harness,
+            coordinator,
+            transport,
+            AudioLevelOptions.DefaultAttackFrames + 2);
+
+        Assert.False(coordinator.Snapshot!.AttentionActive);
+        Assert.True(
+            playback.GetAttentionChanges().All(active => !active),
+            "При активном неподтверждённом плаче Child attention не должен включаться.");
+    }
+
+    [Fact]
+    public async Task Parent_CombineAttention_при_недоступном_классификаторе_использует_подтверждение_Child()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        harness.Codec.DecodedPayloadFill = [0x7F];
+        var classifier = new FakeCryClassifier { AlwaysFail = true };
+        await using var coordinator = harness.Create(
+            DeviceRole.Parent,
+            cryClassifier: classifier,
+            crySettings: new FakeCryDetectionSettings { CryAiEnabled = true });
+        await StartFlowingParentAsync(harness, coordinator, transport);
+
+        transport.RaiseCryStateReceived(new CrySignal(true, true));
+        transport.PushEncodedFrame(new byte[] { 2 });
+        await WaitUntilAsync(
+            () => coordinator.Snapshot is { ChildCryActive: true, ChildCryConfirmed: true },
+            "Child подтвердил плач");
+        var receivedBefore = coordinator.Snapshot!.Telemetry?.ReceivedFrames ?? 0;
+        for (var index = 0; index < 50; index++)
+        {
+            transport.PushEncodedFrame(new byte[] { 1 });
+        }
+
+        await WaitUntilAsync(
+            () => (coordinator.Snapshot!.Telemetry?.ReceivedFrames ?? 0) >= receivedBefore + 50,
+            "окно ИИ набрано 50 кадрами");
+        await AdvanceTimeAsync(harness.Time, TimeSpan.FromMilliseconds(600));
+        await WaitUntilAsync(() => classifier.CallCount >= 1, "классификатор Parent попытался выполнить инференс");
+
+        await PushAndAwaitParentFramesAsync(
+            harness,
+            coordinator,
+            transport,
+            AudioLevelOptions.DefaultAttackFrames + 1);
+        await WaitUntilAsync(
+            () => coordinator.Snapshot!.CryAiDiagnostics is { State: CryAiDiagnosticsState.Unavailable },
+            "классификатор Parent недоступен");
+        await WaitUntilAsync(
+            () => coordinator.Snapshot!.AttentionActive,
+            "CombineAttention опирается на подтверждение Child при недоступном классификаторе Parent");
+
+        Assert.Equal(CryAiDiagnosticsState.Unavailable, coordinator.Snapshot!.CryAiDiagnostics!.State);
+        Assert.True(coordinator.Snapshot.AttentionActive);
+    }
+
+    [Fact]
+    public async Task Parent_CombineAttention_при_выключенном_CryAiEnabled_использует_DSP_fallback()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        harness.Codec.DecodedPayloadFill = [0x7F];
+        await using var coordinator = harness.Create(
+            DeviceRole.Parent,
+            crySettings: new FakeCryDetectionSettings { CryAiEnabled = false });
+        await StartFlowingParentAsync(harness, coordinator, transport);
+
+        transport.RaiseCryStateReceived(new CrySignal(true, false));
+        transport.PushEncodedFrame(new byte[] { 2 });
+        await WaitUntilAsync(
+            () => coordinator.Snapshot is { ChildCryActive: true, ChildCryConfirmed: false },
+            "состояние Child сохранено");
+        var playback = harness.Playback.LastSession!;
+
+        await PushAndAwaitParentFramesAsync(
+            harness,
+            coordinator,
+            transport,
+            AudioLevelOptions.DefaultAttackFrames + 1);
+        await WaitUntilAsync(
+            () => coordinator.Snapshot!.AttentionActive
+                && playback.GetAttentionChanges().Count > 0
+                && playback.GetAttentionChanges()[^1],
+            "DSP fallback включает attention при выключенном ИИ");
+
+        Assert.Equal(CryAiDiagnosticsState.Off, coordinator.Snapshot!.CryAiDiagnostics!.State);
+        Assert.True(coordinator.Snapshot.AttentionActive);
+    }
+
+    [Fact]
     public async Task Parent_playback_восстанавливается_при_непрерывном_потоке_кадров()
     {
         var harness = new Harness();
@@ -3839,12 +4407,52 @@ public sealed class MonitoringMediaCoordinatorTests
             remove => _inner.HeartbeatReceived -= value;
         }
 
+        public event EventHandler<AudioDetectionSettingsSnapshot>? SettingsReceived
+        {
+            add => _inner.SettingsReceived += value;
+            remove => _inner.SettingsReceived -= value;
+        }
+
+        public event EventHandler<AudioDetectionSettingsSnapshot>? SettingsAckReceived
+        {
+            add => _inner.SettingsAckReceived += value;
+            remove => _inner.SettingsAckReceived -= value;
+        }
+
+        public event EventHandler<CrySignal>? CryStateReceived
+        {
+            add => _inner.CryStateReceived += value;
+            remove => _inner.CryStateReceived -= value;
+        }
+
+        public event EventHandler<CrySignal>? CryStateAckReceived
+        {
+            add => _inner.CryStateAckReceived += value;
+            remove => _inner.CryStateAckReceived -= value;
+        }
+
         public void PushEncodedFrame(byte[] encoded) => _inner.PushEncodedFrame(encoded);
 
         public void RaiseHeartbeat() => _inner.RaiseHeartbeat();
 
         public ValueTask SendAudioAsync(ReadOnlyMemory<byte> encodedAudioFrame, CancellationToken cancellationToken) =>
             _inner.SendAudioAsync(encodedAudioFrame, cancellationToken);
+
+        public Task SendSettingsAsync(
+            AudioDetectionSettingsSnapshot settings,
+            CancellationToken cancellationToken) =>
+            _inner.SendSettingsAsync(settings, cancellationToken);
+
+        public Task SendSettingsAckAsync(
+            AudioDetectionSettingsSnapshot settings,
+            CancellationToken cancellationToken) =>
+            _inner.SendSettingsAckAsync(settings, cancellationToken);
+
+        public Task SendCryStateAsync(CrySignal signal, CancellationToken cancellationToken) =>
+            _inner.SendCryStateAsync(signal, cancellationToken);
+
+        public Task SendCryStateAckAsync(CrySignal signal, CancellationToken cancellationToken) =>
+            _inner.SendCryStateAckAsync(signal, cancellationToken);
 
         public IAsyncEnumerable<ReceivedAudioFrame> ReceiveAudioAsync(CancellationToken cancellationToken) =>
             new DisposeThrowingEnumerable(_inner.ReceiveAudioAsync(cancellationToken), _disposeException);
@@ -4069,6 +4677,57 @@ public sealed class MonitoringMediaCoordinatorTests
         new TransportEndpoint("192.168.1.10", PeerDiscoveryConstants.ProvisionalTransportPort),
         DeviceRole.Child,
         PeerDiscoveryConstants.CurrentProtocolVersion);
+
+    private static byte[] CreatePcmFrame(short amplitude)
+    {
+        var frame = new byte[AudioFormat.Default.Frame20MsBytes];
+        for (var offset = 0; offset < frame.Length; offset += sizeof(short))
+        {
+            BinaryPrimitives.WriteInt16LittleEndian(frame.AsSpan(offset, sizeof(short)), amplitude);
+        }
+
+        return frame;
+    }
+
+    private static bool FrameHasAmplitude(byte[] pcm, short expected, int tolerance = 1)
+    {
+        if (pcm.Length < sizeof(short))
+        {
+            return false;
+        }
+
+        for (var offset = 0; offset + sizeof(short) <= pcm.Length; offset += sizeof(short))
+        {
+            var sample = BinaryPrimitives.ReadInt16LittleEndian(pcm.AsSpan(offset, sizeof(short)));
+            if (Math.Abs(sample - expected) > tolerance)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static async Task PushAndAwaitParentFramesAsync(
+        Harness harness,
+        MonitoringMediaCoordinator coordinator,
+        FakeRealtimeTransportSession transport,
+        int frames)
+    {
+        var receivedBefore = coordinator.Snapshot!.Telemetry?.ReceivedFrames ?? 0;
+        for (var index = 0; index < frames; index++)
+        {
+            transport.PushEncodedFrame(new byte[] { 1 });
+        }
+
+        // Live-refresh (1 с) и throttled-публикация снимка (100 мс) успевают опубликовать
+        // обновлённые AttentionActive/CryAiDiagnostics; 1.1 с < 2 с порога media stall.
+        harness.Time.Advance(TimeSpan.FromMilliseconds(1100));
+        transport.PushEncodedFrame(new byte[] { 1 });
+        await WaitUntilAsync(
+            () => (coordinator.Snapshot!.Telemetry?.ReceivedFrames ?? 0) >= receivedBefore + frames + 1,
+            "Parent обработал принятые кадры");
+    }
 
     private static async Task<(FakeRealtimeTransportSession Transport, FakeAudioCaptureSession Capture)> StartFlowingChildAsync(
         Harness harness,

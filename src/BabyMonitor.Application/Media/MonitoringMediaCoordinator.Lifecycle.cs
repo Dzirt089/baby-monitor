@@ -47,6 +47,11 @@ public sealed partial class MonitoringMediaCoordinator
             _healthMonitor.Reset();
             _audioLevelPercent = 0;
             _cryAiDiagnostics = null;
+            _attentionActive = false;
+            _peerConfirmedSettings = null;
+            _childCryActive = false;
+            _childCryConfirmed = false;
+            _controlStateVersion++;
             _lastAudioLevelPublishAtUnixMilliseconds = -1;
 
             if (_session is { } session && !session.IsTerminal)

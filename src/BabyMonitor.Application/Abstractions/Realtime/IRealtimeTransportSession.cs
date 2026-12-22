@@ -1,3 +1,5 @@
+using BabyMonitor.Application.Media;
+
 namespace BabyMonitor.Application.Abstractions.Realtime;
 
 /// <summary>
@@ -28,6 +30,18 @@ public interface IRealtimeTransportSession : IAsyncDisposable
     /// <summary>Уведомление о полученном control heartbeat (pong) от peer. Обработчики не должны блокировать поток транспорта.</summary>
     event EventHandler? HeartbeatReceived;
 
+    /// <summary>Уведомление о полученном от peer снимке настроек определения звука (Parent → Child).</summary>
+    event EventHandler<AudioDetectionSettingsSnapshot>? SettingsReceived;
+
+    /// <summary>Уведомление о подтверждении peer-ом полученных настроек определения звука.</summary>
+    event EventHandler<AudioDetectionSettingsSnapshot>? SettingsAckReceived;
+
+    /// <summary>Уведомление о полученном от peer состоянии ИИ-детектора плача Child.</summary>
+    event EventHandler<CrySignal>? CryStateReceived;
+
+    /// <summary>Уведомление о подтверждении peer-ом состояния ИИ-детектора плача.</summary>
+    event EventHandler<CrySignal>? CryStateAckReceived;
+
     /// <summary>
     /// Ставит закодированный аудиокадр в ограниченную очередь отправки.
     /// </summary>
@@ -44,6 +58,38 @@ public interface IRealtimeTransportSession : IAsyncDisposable
     /// <exception cref="RealtimeTransportClosedException">Сессия уже закрыта или завершилась ошибкой.</exception>
     /// <exception cref="OperationCanceledException">Операция отменена до постановки кадра.</exception>
     ValueTask SendAudioAsync(ReadOnlyMemory<byte> encodedAudioFrame, CancellationToken cancellationToken);
+
+    /// <summary>Отправляет peer-у снимок настроек определения звука (Parent → Child).</summary>
+    /// <param name="settings">Снимок настроек.</param>
+    /// <param name="cancellationToken">Отмена операции.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="settings"/> равен null.</exception>
+    /// <exception cref="OperationCanceledException">Операция отменена до отправки.</exception>
+    /// <exception cref="RealtimeTransportClosedException">Сессия закрыта или завершилась ошибкой.</exception>
+    Task SendSettingsAsync(AudioDetectionSettingsSnapshot settings, CancellationToken cancellationToken);
+
+    /// <summary>Отправляет peer-у подтверждение полученных настроек определения звука (Child → Parent).</summary>
+    /// <param name="settings">Подтверждённый снимок настроек.</param>
+    /// <param name="cancellationToken">Отмена операции.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="settings"/> равен null.</exception>
+    /// <exception cref="OperationCanceledException">Операция отменена до отправки.</exception>
+    /// <exception cref="RealtimeTransportClosedException">Сессия закрыта или завершилась ошибкой.</exception>
+    Task SendSettingsAckAsync(AudioDetectionSettingsSnapshot settings, CancellationToken cancellationToken);
+
+    /// <summary>Отправляет peer-у состояние ИИ-детектора плача Child.</summary>
+    /// <param name="signal">Состояние ИИ-детектора плача.</param>
+    /// <param name="cancellationToken">Отмена операции.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="signal"/> равен null.</exception>
+    /// <exception cref="OperationCanceledException">Операция отменена до отправки.</exception>
+    /// <exception cref="RealtimeTransportClosedException">Сессия закрыта или завершилась ошибкой.</exception>
+    Task SendCryStateAsync(CrySignal signal, CancellationToken cancellationToken);
+
+    /// <summary>Отправляет peer-у подтверждение полученного состояния ИИ-детектора плача.</summary>
+    /// <param name="signal">Подтверждённое состояние ИИ-детектора плача.</param>
+    /// <param name="cancellationToken">Отмена операции.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="signal"/> равен null.</exception>
+    /// <exception cref="OperationCanceledException">Операция отменена до отправки.</exception>
+    /// <exception cref="RealtimeTransportClosedException">Сессия закрыта или завершилась ошибкой.</exception>
+    Task SendCryStateAckAsync(CrySignal signal, CancellationToken cancellationToken);
 
     /// <summary>
     /// Асинхронно перечисляет принятые аудиокадры. Перечисление завершается после закрытия сессии;

@@ -1,4 +1,5 @@
 using BabyMonitor.Application.Abstractions.Realtime;
+using BabyMonitor.Application.Media;
 using BabyMonitor.Application.Results;
 
 namespace BabyMonitor.Infrastructure.Tests.Realtime;
@@ -125,6 +126,75 @@ public sealed class FakeRealtimeTransportContractTests : RealtimeTransportContra
         await session.CloseAsync(CancellationToken.None);
         session.SimulateHeartbeat();
         Assert.Equal(1, heartbeats);
+    }
+
+    [Fact]
+    public async Task SendControlCommands_записывают_переданные_значения_в_сессию()
+    {
+        var transport = new FakeRealtimeTransport();
+        var session = (FakeRealtimeTransportSession)(await transport.ConnectAsync(Endpoint, CancellationToken.None)).Value;
+        var settings = new AudioDetectionSettingsSnapshot(AudioSensitivityPreset.High, AutoCalibrate: true, CryAiEnabled: false);
+        var crySignal = new CrySignal(Active: true, Confirmed: true);
+
+        await session.SendSettingsAsync(settings, CancellationToken.None);
+        await session.SendSettingsAckAsync(settings, CancellationToken.None);
+        await session.SendCryStateAsync(crySignal, CancellationToken.None);
+        await session.SendCryStateAckAsync(crySignal, CancellationToken.None);
+
+        Assert.Equal([settings], session.SentSettings);
+        Assert.Equal([settings], session.SentSettingsAcks);
+        Assert.Equal([crySignal], session.SentCryStates);
+        Assert.Equal([crySignal], session.SentCryStateAcks);
+    }
+
+    [Fact]
+    public async Task SimulateControlEvents_поднимают_события_только_в_Connected()
+    {
+        var transport = new FakeRealtimeTransport();
+        var session = (FakeRealtimeTransportSession)(await transport.ConnectAsync(Endpoint, CancellationToken.None)).Value;
+        var settings = new AudioDetectionSettingsSnapshot(AudioSensitivityPreset.Normal, AutoCalibrate: true, CryAiEnabled: true);
+        var crySignal = new CrySignal(Active: true, Confirmed: false);
+        var settingsReceived = 0;
+        var settingsAckReceived = 0;
+        var cryStateReceived = 0;
+        var cryStateAckReceived = 0;
+        AudioDetectionSettingsSnapshot? lastSettings = null;
+        CrySignal? lastCrySignal = null;
+        session.SettingsReceived += (_, value) =>
+        {
+            settingsReceived++;
+            lastSettings = value;
+        };
+        session.SettingsAckReceived += (_, _) => settingsAckReceived++;
+        session.CryStateReceived += (_, value) =>
+        {
+            cryStateReceived++;
+            lastCrySignal = value;
+        };
+        session.CryStateAckReceived += (_, _) => cryStateAckReceived++;
+
+        session.SimulateSettingsReceived(settings);
+        session.SimulateSettingsAckReceived(settings);
+        session.SimulateCryStateReceived(crySignal);
+        session.SimulateCryStateAckReceived(crySignal);
+
+        Assert.Equal(1, settingsReceived);
+        Assert.Equal(1, settingsAckReceived);
+        Assert.Equal(1, cryStateReceived);
+        Assert.Equal(1, cryStateAckReceived);
+        Assert.Same(settings, lastSettings);
+        Assert.Same(crySignal, lastCrySignal);
+
+        await session.CloseAsync(CancellationToken.None);
+        session.SimulateSettingsReceived(settings);
+        session.SimulateSettingsAckReceived(settings);
+        session.SimulateCryStateReceived(crySignal);
+        session.SimulateCryStateAckReceived(crySignal);
+
+        Assert.Equal(1, settingsReceived);
+        Assert.Equal(1, settingsAckReceived);
+        Assert.Equal(1, cryStateReceived);
+        Assert.Equal(1, cryStateAckReceived);
     }
 
     [Fact]

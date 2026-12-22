@@ -31,9 +31,17 @@ public sealed record MediaSessionSnapshot
     /// <param name="cryAiDiagnostics">
     /// Диагностика ИИ плача Parent либо null, если данных ещё нет; для роли Child запрещена.
     /// </param>
+    /// <param name="attentionActive">
+    /// Объединённый attention Parent (DSP и ИИ плача); true допустим только для роли Parent.
+    /// </param>
+    /// <param name="peerConfirmedSettings">
+    /// Снимок настроек, подтверждённый Child-ом (SettingsAck); для роли Child запрещён.
+    /// </param>
+    /// <param name="childCryActive">ИИ-гейт плача Child активен; true допустим только для Parent.</param>
+    /// <param name="childCryConfirmed">Плач Child подтверждён; true допустим только для Parent.</param>
     /// <exception cref="ArgumentException">
-    /// Некорректная роль, ошибка не по состоянию, неверный формат fingerprint, тревога Parent или
-    /// диагностика ИИ плача у Child.
+    /// Некорректная роль, ошибка не по состоянию, неверный формат fingerprint, тревога Parent,
+    /// диагностика ИИ плача или новые Parent-only поля у Child.
     /// </exception>
     /// <exception cref="ArgumentOutOfRangeException">Уровень звука вне диапазона 0..100.</exception>
     /// <exception cref="ArgumentNullException">Для состояния Failed не передана ошибка.</exception>
@@ -47,7 +55,11 @@ public sealed record MediaSessionSnapshot
         MediaSessionTelemetry? telemetry = null,
         bool parentAlarmActive = false,
         int audioLevelPercent = 0,
-        CryAiDiagnostics? cryAiDiagnostics = null)
+        CryAiDiagnostics? cryAiDiagnostics = null,
+        bool attentionActive = false,
+        AudioDetectionSettingsSnapshot? peerConfirmedSettings = null,
+        bool childCryActive = false,
+        bool childCryConfirmed = false)
     {
         if (role is not (DeviceRole.Child or DeviceRole.Parent))
         {
@@ -101,6 +113,34 @@ public sealed record MediaSessionSnapshot
                 nameof(cryAiDiagnostics));
         }
 
+        if (attentionActive && role is not DeviceRole.Parent)
+        {
+            throw new ArgumentException(
+                "AttentionActive допустим только для роли Parent.",
+                nameof(attentionActive));
+        }
+
+        if (peerConfirmedSettings is not null && role is not DeviceRole.Parent)
+        {
+            throw new ArgumentException(
+                "Подтверждённые настройки Child допустимы только для роли Parent.",
+                nameof(peerConfirmedSettings));
+        }
+
+        if (childCryActive && role is not DeviceRole.Parent)
+        {
+            throw new ArgumentException(
+                "Состояние ИИ плача Child допустимо только для роли Parent.",
+                nameof(childCryActive));
+        }
+
+        if (childCryConfirmed && role is not DeviceRole.Parent)
+        {
+            throw new ArgumentException(
+                "Подтверждение плача Child допустимо только для роли Parent.",
+                nameof(childCryConfirmed));
+        }
+
         Role = role;
         State = state;
         Error = error;
@@ -111,6 +151,10 @@ public sealed record MediaSessionSnapshot
         ParentAlarmActive = parentAlarmActive;
         AudioLevelPercent = audioLevelPercent;
         CryAiDiagnostics = cryAiDiagnostics;
+        AttentionActive = attentionActive;
+        PeerConfirmedSettings = peerConfirmedSettings;
+        ChildCryActive = childCryActive;
+        ChildCryConfirmed = childCryConfirmed;
     }
 
     /// <summary>Роль локального устройства.</summary>
@@ -152,6 +196,24 @@ public sealed record MediaSessionSnapshot
     /// подтверждение политикой); null — данных ещё нет либо снимок не относится к Parent.
     /// </summary>
     public CryAiDiagnostics? CryAiDiagnostics { get; }
+
+    /// <summary>
+    /// Объединённый attention Parent (DSP-порог и подтверждение ИИ плача Parent/Child).
+    /// Для роли Child всегда false.
+    /// </summary>
+    public bool AttentionActive { get; }
+
+    /// <summary>
+    /// Снимок настроек, подтверждённый Child-ом (SettingsAck); null — подтверждения ещё нет
+    /// либо снимок не относится к Parent.
+    /// </summary>
+    public AudioDetectionSettingsSnapshot? PeerConfirmedSettings { get; }
+
+    /// <summary>ИИ-гейт плача Child активен (по CryState от Child); для Child всегда false.</summary>
+    public bool ChildCryActive { get; }
+
+    /// <summary>Плач Child подтверждён (по CryState от Child); для Child всегда false.</summary>
+    public bool ChildCryConfirmed { get; }
 
     /// <summary>Сеанс активен (запуск, работа или остановка).</summary>
     public bool IsRunning => State is MediaSessionState.Starting or MediaSessionState.Advertising

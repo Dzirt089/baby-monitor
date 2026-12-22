@@ -22,8 +22,9 @@ namespace BabyMonitor.Application.Media;
 /// <para>
 /// При <see cref="AudioLevelOptions.AutoCalibrate"/> оценка фонового шума (<see cref="NoiseFloorDb"/>)
 /// обучается по кадрам вне attention медленной EMA и поднимает эффективный порог входа:
-/// max(порог пресета, фон + <see cref="AudioLevelOptions.NoiseFloorMarginDb"/>); при активном
-/// attention фон не обучается. <see cref="LevelPercent"/> по-прежнему считается по пику кадра.
+/// max(порог пресета, фон + <see cref="AudioLevelOptions.NoiseFloorMarginDb"/> + смещение пресета
+/// относительно <see cref="AudioLevelOptions.DefaultLoudThresholdDb"/>); при активном attention
+/// фон не обучается. <see cref="LevelPercent"/> по-прежнему считается по пику кадра.
 /// </para>
 /// </remarks>
 public sealed class AudioLevelDetector
@@ -127,16 +128,19 @@ public sealed class AudioLevelDetector
         PushMeanSquare(frameMeanSquare);
         var windowRmsDb = ComputeWindowRmsDb();
 
-        // D13: фон обучается только вне attention и только по кадрам ниже порога пресета.
+        // D13: фон обучается только вне attention и только по кадрам ниже эффективного порога
+        // (до обновления оценки фона): громкий фон выше порога пресета, но ниже эффективного
+        // порога, должен продолжать обучать фон, а громкие кадры выше эффективного — нет.
+        var effectiveLoudDb = EffectiveLoudThresholdDb();
         if (_options.AutoCalibrate
             && !IsAttentionActive
             && _windowCount >= _options.AttackFrames
-            && windowRmsDb < _options.LoudThresholdDb)
+            && windowRmsDb < effectiveLoudDb)
         {
             UpdateNoiseFloor(windowRmsDb);
+            effectiveLoudDb = EffectiveLoudThresholdDb();
         }
 
-        var effectiveLoudDb = EffectiveLoudThresholdDb();
         var effectiveQuietDb = effectiveLoudDb - (_options.LoudThresholdDb - _options.QuietThresholdDb);
 
         if (!IsAttentionActive)
@@ -176,7 +180,12 @@ public sealed class AudioLevelDetector
         var loudThresholdDb = _options.LoudThresholdDb;
         if (_options.AutoCalibrate && _noiseFloorDb is { } noiseFloorDb)
         {
-            loudThresholdDb = Math.Max(loudThresholdDb, noiseFloorDb + _options.NoiseFloorMarginDb);
+            // Смещение пресета сохраняет относительную разницу порогов входов при шумном фоне:
+            // VeryLow (+6 дБ) выше, VeryHigh (−6 дБ) ниже относительно Normal.
+            var presetOffsetDb = _options.LoudThresholdDb - AudioLevelOptions.DefaultLoudThresholdDb;
+            loudThresholdDb = Math.Max(
+                loudThresholdDb,
+                noiseFloorDb + _options.NoiseFloorMarginDb + presetOffsetDb);
         }
 
         return loudThresholdDb;

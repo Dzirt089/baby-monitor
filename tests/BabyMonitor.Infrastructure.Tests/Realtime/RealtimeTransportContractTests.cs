@@ -1,4 +1,5 @@
 using BabyMonitor.Application.Abstractions.Realtime;
+using BabyMonitor.Application.Media;
 
 namespace BabyMonitor.Infrastructure.Tests.Realtime;
 
@@ -251,6 +252,86 @@ public abstract class RealtimeTransportContractTests
         EventHandler handler = (_, _) => { };
         session.HeartbeatReceived += handler;
         session.HeartbeatReceived -= handler;
+
+        await session.CloseAsync(CancellationToken.None);
+
+        Assert.Equal(RealtimeTransportState.Closed, session.State);
+    }
+
+    [Fact]
+    public async Task SendControlCommands_после_закрытия_бросают_RealtimeTransportClosedException()
+    {
+        var transport = CreateTransport();
+        var session = (await transport.ConnectAsync(Endpoint, CancellationToken.None)).Value;
+        await session.CloseAsync(CancellationToken.None);
+        var settings = new AudioDetectionSettingsSnapshot(AudioSensitivityPreset.Normal, AutoCalibrate: true, CryAiEnabled: true);
+        var crySignal = new CrySignal(Active: true, Confirmed: false);
+
+        await Assert.ThrowsAsync<RealtimeTransportClosedException>(
+            async () => await session.SendSettingsAsync(settings, CancellationToken.None));
+        await Assert.ThrowsAsync<RealtimeTransportClosedException>(
+            async () => await session.SendSettingsAckAsync(settings, CancellationToken.None));
+        await Assert.ThrowsAsync<RealtimeTransportClosedException>(
+            async () => await session.SendCryStateAsync(crySignal, CancellationToken.None));
+        await Assert.ThrowsAsync<RealtimeTransportClosedException>(
+            async () => await session.SendCryStateAckAsync(crySignal, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task SendControlCommands_с_отменённым_токеном_бросают_OperationCanceledException()
+    {
+        var transport = CreateTransport();
+        var session = (await transport.ConnectAsync(Endpoint, CancellationToken.None)).Value;
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+        var settings = new AudioDetectionSettingsSnapshot(AudioSensitivityPreset.Normal, AutoCalibrate: true, CryAiEnabled: true);
+        var crySignal = new CrySignal(Active: true, Confirmed: false);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            async () => await session.SendSettingsAsync(settings, cts.Token));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            async () => await session.SendSettingsAckAsync(settings, cts.Token));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            async () => await session.SendCryStateAsync(crySignal, cts.Token));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            async () => await session.SendCryStateAckAsync(crySignal, cts.Token));
+
+        await session.CloseAsync(CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task SendControlCommands_отклоняют_null_аргумент()
+    {
+        var transport = CreateTransport();
+        await using var session = (await transport.ConnectAsync(Endpoint, CancellationToken.None)).Value;
+
+        await Assert.ThrowsAsync<ArgumentNullException>(
+            async () => await session.SendSettingsAsync(null!, CancellationToken.None));
+        await Assert.ThrowsAsync<ArgumentNullException>(
+            async () => await session.SendSettingsAckAsync(null!, CancellationToken.None));
+        await Assert.ThrowsAsync<ArgumentNullException>(
+            async () => await session.SendCryStateAsync(null!, CancellationToken.None));
+        await Assert.ThrowsAsync<ArgumentNullException>(
+            async () => await session.SendCryStateAckAsync(null!, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task ControlEvents_подписка_и_отписка_безопасны()
+    {
+        var transport = CreateTransport();
+        var session = (await transport.ConnectAsync(Endpoint, CancellationToken.None)).Value;
+        EventHandler<AudioDetectionSettingsSnapshot> settingsHandler = (_, _) => { };
+        session.SettingsReceived += settingsHandler;
+        session.SettingsReceived -= settingsHandler;
+        EventHandler<AudioDetectionSettingsSnapshot> settingsAckHandler = (_, _) => { };
+        session.SettingsAckReceived += settingsAckHandler;
+        session.SettingsAckReceived -= settingsAckHandler;
+        EventHandler<CrySignal> cryStateHandler = (_, _) => { };
+        session.CryStateReceived += cryStateHandler;
+        session.CryStateReceived -= cryStateHandler;
+        EventHandler<CrySignal> cryStateAckHandler = (_, _) => { };
+        session.CryStateAckReceived += cryStateAckHandler;
+        session.CryStateAckReceived -= cryStateAckHandler;
 
         await session.CloseAsync(CancellationToken.None);
 

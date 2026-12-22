@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Threading.Channels;
 using BabyMonitor.Application.Abstractions.Realtime;
+using BabyMonitor.Application.Media;
 using BabyMonitor.Application.Results;
 
 namespace BabyMonitor.Infrastructure.Tests.Realtime;
@@ -55,6 +56,10 @@ internal sealed class FakeRealtimeTransportSession : IRealtimeTransportSession
 
     private readonly Channel<ReceivedAudioFrame> _incoming;
     private readonly List<byte[]> _sentFrames = [];
+    private readonly List<AudioDetectionSettingsSnapshot> _sentSettings = [];
+    private readonly List<AudioDetectionSettingsSnapshot> _sentSettingsAcks = [];
+    private readonly List<CrySignal> _sentCryStates = [];
+    private readonly List<CrySignal> _sentCryStateAcks = [];
     private int _state = (int)RealtimeTransportState.Connecting;
 
     public FakeRealtimeTransportSession(IReadOnlyList<byte[]> incomingFrames)
@@ -85,8 +90,32 @@ internal sealed class FakeRealtimeTransportSession : IRealtimeTransportSession
     /// <inheritdoc />
     public event EventHandler? HeartbeatReceived;
 
+    /// <inheritdoc />
+    public event EventHandler<AudioDetectionSettingsSnapshot>? SettingsReceived;
+
+    /// <inheritdoc />
+    public event EventHandler<AudioDetectionSettingsSnapshot>? SettingsAckReceived;
+
+    /// <inheritdoc />
+    public event EventHandler<CrySignal>? CryStateReceived;
+
+    /// <inheritdoc />
+    public event EventHandler<CrySignal>? CryStateAckReceived;
+
     /// <summary>Кадры, переданные через <see cref="SendAudioAsync"/> с момента создания сессии.</summary>
     public IReadOnlyList<byte[]> SentFrames => _sentFrames;
+
+    /// <summary>Снимки настроек, переданные через <see cref="SendSettingsAsync"/>.</summary>
+    public IReadOnlyList<AudioDetectionSettingsSnapshot> SentSettings => _sentSettings;
+
+    /// <summary>Подтверждения настроек, переданные через <see cref="SendSettingsAckAsync"/>.</summary>
+    public IReadOnlyList<AudioDetectionSettingsSnapshot> SentSettingsAcks => _sentSettingsAcks;
+
+    /// <summary>Состояния плача, переданные через <see cref="SendCryStateAsync"/>.</summary>
+    public IReadOnlyList<CrySignal> SentCryStates => _sentCryStates;
+
+    /// <summary>Подтверждения плача, переданные через <see cref="SendCryStateAckAsync"/>.</summary>
+    public IReadOnlyList<CrySignal> SentCryStateAcks => _sentCryStateAcks;
 
     /// <summary>Перевести сессию в Connected без прохождения реального handshake.</summary>
     public void MarkConnected()
@@ -112,6 +141,62 @@ internal sealed class FakeRealtimeTransportSession : IRealtimeTransportSession
 
         _sentFrames.Add(encodedAudioFrame.ToArray());
         return ValueTask.CompletedTask;
+    }
+
+    /// <inheritdoc />
+    public Task SendSettingsAsync(AudioDetectionSettingsSnapshot settings, CancellationToken cancellationToken)
+    {
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.FromCanceled(cancellationToken);
+        }
+
+        ArgumentNullException.ThrowIfNull(settings);
+        EnsureSessionUsable();
+        _sentSettings.Add(settings);
+        return Task.CompletedTask;
+    }
+
+    /// <inheritdoc />
+    public Task SendSettingsAckAsync(AudioDetectionSettingsSnapshot settings, CancellationToken cancellationToken)
+    {
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.FromCanceled(cancellationToken);
+        }
+
+        ArgumentNullException.ThrowIfNull(settings);
+        EnsureSessionUsable();
+        _sentSettingsAcks.Add(settings);
+        return Task.CompletedTask;
+    }
+
+    /// <inheritdoc />
+    public Task SendCryStateAsync(CrySignal signal, CancellationToken cancellationToken)
+    {
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.FromCanceled(cancellationToken);
+        }
+
+        ArgumentNullException.ThrowIfNull(signal);
+        EnsureSessionUsable();
+        _sentCryStates.Add(signal);
+        return Task.CompletedTask;
+    }
+
+    /// <inheritdoc />
+    public Task SendCryStateAckAsync(CrySignal signal, CancellationToken cancellationToken)
+    {
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.FromCanceled(cancellationToken);
+        }
+
+        ArgumentNullException.ThrowIfNull(signal);
+        EnsureSessionUsable();
+        _sentCryStateAcks.Add(signal);
+        return Task.CompletedTask;
     }
 
     /// <inheritdoc />
@@ -157,6 +242,58 @@ internal sealed class FakeRealtimeTransportSession : IRealtimeTransportSession
         }
 
         HeartbeatReceived?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>Симулировать входящий Settings от peer; событие только в Connected.</summary>
+    /// <param name="settings">Полученный снимок настроек.</param>
+    public void SimulateSettingsReceived(AudioDetectionSettingsSnapshot settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        if (State is not RealtimeTransportState.Connected)
+        {
+            return;
+        }
+
+        SettingsReceived?.Invoke(this, settings);
+    }
+
+    /// <summary>Симулировать входящий SettingsAck от peer; событие только в Connected.</summary>
+    /// <param name="settings">Подтверждённый снимок настроек.</param>
+    public void SimulateSettingsAckReceived(AudioDetectionSettingsSnapshot settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        if (State is not RealtimeTransportState.Connected)
+        {
+            return;
+        }
+
+        SettingsAckReceived?.Invoke(this, settings);
+    }
+
+    /// <summary>Симулировать входящий CryState от peer; событие только в Connected.</summary>
+    /// <param name="signal">Полученное состояние плача.</param>
+    public void SimulateCryStateReceived(CrySignal signal)
+    {
+        ArgumentNullException.ThrowIfNull(signal);
+        if (State is not RealtimeTransportState.Connected)
+        {
+            return;
+        }
+
+        CryStateReceived?.Invoke(this, signal);
+    }
+
+    /// <summary>Симулировать входящий CryStateAck от peer; событие только в Connected.</summary>
+    /// <param name="signal">Подтверждённое состояние плача.</param>
+    public void SimulateCryStateAckReceived(CrySignal signal)
+    {
+        ArgumentNullException.ThrowIfNull(signal);
+        if (State is not RealtimeTransportState.Connected)
+        {
+            return;
+        }
+
+        CryStateAckReceived?.Invoke(this, signal);
     }
 
     /// <summary>Перевести сессию в Failed с типизированной ошибкой (для проверки failure-контракта).</summary>

@@ -1,6 +1,7 @@
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Text;
+using BabyMonitor.Application.Media;
 using BabyMonitor.Application.Pairing;
 
 namespace BabyMonitor.Infrastructure.Signaling;
@@ -101,6 +102,62 @@ public sealed class TlsSignalingConnection : IAsyncDisposable
         return SendFrameAsync(SignalingFrameType.Pong, payload, cancellationToken);
     }
 
+    /// <summary>Отправляет снимок настроек определения звука Parent → Child.</summary>
+    /// <param name="settings">Снимок настроек.</param>
+    /// <param name="cancellationToken">Отмена операции.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="settings"/> равен null.</exception>
+    /// <exception cref="SignalingConnectionClosedException">Соединение закрыто.</exception>
+    public Task SendSettingsAsync(AudioDetectionSettingsSnapshot settings, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        return SendFrameAsync(
+            SignalingFrameType.Settings,
+            ControlPayloadCodec.EncodeAudioDetectionSettings(settings),
+            cancellationToken);
+    }
+
+    /// <summary>Отправляет подтверждение полученных настроек определения звука.</summary>
+    /// <param name="settings">Подтверждённый снимок настроек.</param>
+    /// <param name="cancellationToken">Отмена операции.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="settings"/> равен null.</exception>
+    /// <exception cref="SignalingConnectionClosedException">Соединение закрыто.</exception>
+    public Task SendSettingsAckAsync(AudioDetectionSettingsSnapshot settings, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        return SendFrameAsync(
+            SignalingFrameType.SettingsAck,
+            ControlPayloadCodec.EncodeAudioDetectionSettings(settings),
+            cancellationToken);
+    }
+
+    /// <summary>Отправляет состояние ИИ-детектора плача Child.</summary>
+    /// <param name="signal">Состояние ИИ-детектора плача.</param>
+    /// <param name="cancellationToken">Отмена операции.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="signal"/> равен null.</exception>
+    /// <exception cref="SignalingConnectionClosedException">Соединение закрыто.</exception>
+    public Task SendCryStateAsync(CrySignal signal, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(signal);
+        return SendFrameAsync(
+            SignalingFrameType.CryState,
+            ControlPayloadCodec.EncodeCrySignal(signal),
+            cancellationToken);
+    }
+
+    /// <summary>Отправляет подтверждение полученного состояния ИИ-детектора плача.</summary>
+    /// <param name="signal">Подтверждённое состояние ИИ-детектора плача.</param>
+    /// <param name="cancellationToken">Отмена операции.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="signal"/> равен null.</exception>
+    /// <exception cref="SignalingConnectionClosedException">Соединение закрыто.</exception>
+    public Task SendCryStateAckAsync(CrySignal signal, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(signal);
+        return SendFrameAsync(
+            SignalingFrameType.CryStateAck,
+            ControlPayloadCodec.EncodeCrySignal(signal),
+            cancellationToken);
+    }
+
     /// <summary>Отправляет bye — корректное завершение signaling-соединения.</summary>
     /// <param name="cancellationToken">Отмена операции.</param>
     public Task SendByeAsync(CancellationToken cancellationToken) =>
@@ -182,8 +239,24 @@ public sealed class TlsSignalingConnection : IAsyncDisposable
             SignalingFrameType.Pong => SignalingMessage.CreatePong(frame.Payload),
             SignalingFrameType.Bye => SignalingMessage.CreateBye(),
             SignalingFrameType.Error => SignalingMessage.CreateError(SignalingProtocol.DecodeWireError(frame.Payload)),
+            SignalingFrameType.Settings => SignalingMessage.CreateSettings(DecodeSettingsPayload(frame.Payload)),
+            SignalingFrameType.SettingsAck => SignalingMessage.CreateSettingsAck(DecodeSettingsPayload(frame.Payload)),
+            SignalingFrameType.CryState => SignalingMessage.CreateCryState(DecodeCrySignalPayload(frame.Payload)),
+            SignalingFrameType.CryStateAck => SignalingMessage.CreateCryStateAck(DecodeCrySignalPayload(frame.Payload)),
             _ => throw new SignalingProtocolException("Неожиданный тип signaling-кадра.")
         };
+    }
+
+    private static ReadOnlyMemory<byte> DecodeSettingsPayload(byte[] payload)
+    {
+        _ = ControlPayloadCodec.DecodeAudioDetectionSettings(payload);
+        return payload;
+    }
+
+    private static ReadOnlyMemory<byte> DecodeCrySignalPayload(byte[] payload)
+    {
+        _ = ControlPayloadCodec.DecodeCrySignal(payload);
+        return payload;
     }
 
     private static string DecodeSessionDescription(byte[] payload)

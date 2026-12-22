@@ -362,4 +362,92 @@ public sealed class DiagnosticsReportBuilderTests
         Assert.DoesNotContain("ИИ плача", childReport);
         Assert.DoesNotContain("ИИ плача", parentWithoutCry);
     }
+
+    [Fact]
+    public void Build_Содержит_Подтверждённые_Настройки_Child()
+    {
+        var settings = new AudioDetectionSettingsSnapshot(AudioSensitivityPreset.High, true, false);
+        var media = new MediaSessionSnapshot(
+            DeviceRole.Parent,
+            MediaSessionState.MediaFlowing,
+            peerFingerprintShort: "abcdef12",
+            health: new SessionHealth(SessionChannelState.Connected, AudioFlowState.Flowing, false, true),
+            sessionId: "sess-1",
+            peerConfirmedSettings: settings);
+        var foreground = new ForegroundSessionSnapshot(DeviceRole.Parent, MonitoringForegroundState.Running, media: media);
+
+        var report = DiagnosticsReportBuilder.Build(
+            DeviceRole.Parent,
+            foreground,
+            trustedDeviceCount: 1,
+            appVersion: "0.7.7");
+
+        Assert.Contains("Настройки Child подтверждены: да", report);
+        Assert.Contains("Пресет Child: High", report);
+        Assert.Contains("Автокалибровка Child: да", report);
+        Assert.Contains("ИИ плача Child включён: нет", report);
+    }
+
+    [Fact]
+    public void Build_Без_PeerConfirmedSettings_Не_Содержит_Строк_Подтверждения_Настроек_Child()
+    {
+        var report = DiagnosticsReportBuilder.Build(
+            DeviceRole.Parent,
+            RunningForeground(DeviceRole.Parent, HealthyMedia(DeviceRole.Parent)),
+            trustedDeviceCount: 0,
+            appVersion: "0.7.7");
+
+        Assert.DoesNotContain("Настройки Child подтверждены", report);
+        Assert.DoesNotContain("Пресет Child", report);
+        Assert.DoesNotContain("Автокалибровка Child", report);
+        Assert.DoesNotContain("ИИ плача Child включён", report);
+    }
+
+    [Fact]
+    public void Build_Содержит_Состояние_ИИ_Плача_Child_для_Parent()
+    {
+        var media = new MediaSessionSnapshot(
+            DeviceRole.Parent,
+            MediaSessionState.MediaFlowing,
+            peerFingerprintShort: "abcdef12",
+            health: new SessionHealth(SessionChannelState.Connected, AudioFlowState.Flowing, false, true),
+            sessionId: "sess-1",
+            childCryActive: true,
+            childCryConfirmed: true);
+
+        var report = DiagnosticsReportBuilder.Build(
+            DeviceRole.Parent,
+            RunningForeground(DeviceRole.Parent, media),
+            trustedDeviceCount: 1,
+            appVersion: "0.7.7");
+
+        Assert.Contains("Плач Child активен: да", report);
+        Assert.Contains("Плач Child подтверждён: да", report);
+    }
+
+    [Fact]
+    public void Build_Для_Parent_показывает_неактивное_состояние_плача_Child_по_умолчанию()
+    {
+        var report = DiagnosticsReportBuilder.Build(
+            DeviceRole.Parent,
+            RunningForeground(DeviceRole.Parent, HealthyMedia(DeviceRole.Parent)),
+            trustedDeviceCount: 0,
+            appVersion: "0.7.7");
+
+        Assert.Contains("Плач Child активен: нет", report);
+        Assert.Contains("Плач Child подтверждён: нет", report);
+    }
+
+    [Fact]
+    public void Build_Для_Child_не_показывает_строки_состояния_плача_Child()
+    {
+        var report = DiagnosticsReportBuilder.Build(
+            DeviceRole.Child,
+            RunningForeground(DeviceRole.Child, HealthyMedia(DeviceRole.Child)),
+            trustedDeviceCount: 0,
+            appVersion: "0.7.7");
+
+        Assert.DoesNotContain("Плач Child", report);
+        Assert.DoesNotContain("Настройки Child", report);
+    }
 }

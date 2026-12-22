@@ -33,6 +33,12 @@ internal sealed class AudioDetectionSettingsStore : IAudioDetectionSettings, ICr
     // координаторе) — volatile даёт гарантию видимости замены настроек на лету.
     private volatile AudioLevelOptions _current;
 
+    // Настройки читаются координатором/аудио-циклом другого потока без блокировки: volatile
+    // гарантирует видимость переключений тумблеров и пресета на лету (как и _current).
+    private volatile AudioSensitivityPreset _sensitivity;
+    private volatile bool _autoCalibrate;
+    private volatile bool _cryAiEnabled;
+
     /// <summary>Создаёт хранилище поверх SharedPreferences приложения.</summary>
     /// <param name="context">Android context (Application; Activity не удерживается).</param>
     /// <exception cref="ArgumentNullException"><paramref name="context"/> равен null.</exception>
@@ -50,13 +56,25 @@ internal sealed class AudioDetectionSettingsStore : IAudioDetectionSettings, ICr
     public AudioLevelOptions Current => _current;
 
     /// <summary>Текущий пресет чувствительности Parent (по умолчанию <see cref="AudioSensitivityPreset.Normal"/>).</summary>
-    public AudioSensitivityPreset Sensitivity { get; private set; }
+    public AudioSensitivityPreset Sensitivity
+    {
+        get => _sensitivity;
+        private set => _sensitivity = value;
+    }
 
     /// <summary>Текущий переключатель адаптации порога к фоновому шуму (по умолчанию включён).</summary>
-    public bool AutoCalibrate { get; private set; }
+    public bool AutoCalibrate
+    {
+        get => _autoCalibrate;
+        private set => _autoCalibrate = value;
+    }
 
     /// <summary>Текущий тумблер «Распознавать плач (ИИ)» (по умолчанию включён).</summary>
-    public bool CryAiEnabled { get; private set; }
+    public bool CryAiEnabled
+    {
+        get => _cryAiEnabled;
+        private set => _cryAiEnabled = value;
+    }
 
     /// <summary>Устанавливает пресет чувствительности и сохраняет его в SharedPreferences.</summary>
     /// <param name="preset">Новый пресет.</param>

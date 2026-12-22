@@ -1,4 +1,5 @@
 using BabyMonitor.Application.Abstractions.Realtime;
+using BabyMonitor.Application.Media;
 using BabyMonitor.Application.Results;
 using BabyMonitor.Infrastructure.Realtime;
 using BabyMonitor.Infrastructure.Signaling;
@@ -149,8 +150,52 @@ internal sealed class LoopbackContractSession : IRealtimeTransportSession
     }
 
     /// <inheritdoc />
+    public event EventHandler<AudioDetectionSettingsSnapshot>? SettingsReceived
+    {
+        add => _parentSession.SettingsReceived += value;
+        remove => _parentSession.SettingsReceived -= value;
+    }
+
+    /// <inheritdoc />
+    public event EventHandler<AudioDetectionSettingsSnapshot>? SettingsAckReceived
+    {
+        add => _parentSession.SettingsAckReceived += value;
+        remove => _parentSession.SettingsAckReceived -= value;
+    }
+
+    /// <inheritdoc />
+    public event EventHandler<CrySignal>? CryStateReceived
+    {
+        add => _parentSession.CryStateReceived += value;
+        remove => _parentSession.CryStateReceived -= value;
+    }
+
+    /// <inheritdoc />
+    public event EventHandler<CrySignal>? CryStateAckReceived
+    {
+        add => _parentSession.CryStateAckReceived += value;
+        remove => _parentSession.CryStateAckReceived -= value;
+    }
+
+    /// <inheritdoc />
     public ValueTask SendAudioAsync(ReadOnlyMemory<byte> encodedAudioFrame, CancellationToken cancellationToken) =>
         _parentSession.SendAudioAsync(encodedAudioFrame, cancellationToken);
+
+    /// <inheritdoc />
+    public Task SendSettingsAsync(AudioDetectionSettingsSnapshot settings, CancellationToken cancellationToken) =>
+        _parentSession.SendSettingsAsync(settings, cancellationToken);
+
+    /// <inheritdoc />
+    public Task SendSettingsAckAsync(AudioDetectionSettingsSnapshot settings, CancellationToken cancellationToken) =>
+        _parentSession.SendSettingsAckAsync(settings, cancellationToken);
+
+    /// <inheritdoc />
+    public Task SendCryStateAsync(CrySignal signal, CancellationToken cancellationToken) =>
+        _parentSession.SendCryStateAsync(signal, cancellationToken);
+
+    /// <inheritdoc />
+    public Task SendCryStateAckAsync(CrySignal signal, CancellationToken cancellationToken) =>
+        _parentSession.SendCryStateAckAsync(signal, cancellationToken);
 
     /// <inheritdoc />
     public IAsyncEnumerable<ReceivedAudioFrame> ReceiveAudioAsync(CancellationToken cancellationToken) =>

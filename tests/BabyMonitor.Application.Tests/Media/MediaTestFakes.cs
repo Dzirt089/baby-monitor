@@ -402,6 +402,10 @@ internal sealed class FakeRealtimeTransportSession : IRealtimeTransportSession
 {
     private readonly object _sync = new();
     private readonly List<byte[]> _sentFrames = new();
+    private readonly List<AudioDetectionSettingsSnapshot> _sentSettings = new();
+    private readonly List<AudioDetectionSettingsSnapshot> _sentSettingsAcks = new();
+    private readonly List<CrySignal> _sentCryStates = new();
+    private readonly List<CrySignal> _sentCryStateAcks = new();
     private readonly Channel<ReceivedAudioFrame> _received = Channel.CreateUnbounded<ReceivedAudioFrame>();
 
     public RealtimeTransportState State { get; private set; } = RealtimeTransportState.Connected;
@@ -412,7 +416,23 @@ internal sealed class FakeRealtimeTransportSession : IRealtimeTransportSession
 
     public event EventHandler? HeartbeatReceived;
 
+    public event EventHandler<AudioDetectionSettingsSnapshot>? SettingsReceived;
+
+    public event EventHandler<AudioDetectionSettingsSnapshot>? SettingsAckReceived;
+
+    public event EventHandler<CrySignal>? CryStateReceived;
+
+    public event EventHandler<CrySignal>? CryStateAckReceived;
+
     public int SendAudioCalls { get; private set; }
+
+    public int SendSettingsCalls { get; private set; }
+
+    public int SendSettingsAckCalls { get; private set; }
+
+    public int SendCryStateCalls { get; private set; }
+
+    public int SendCryStateAckCalls { get; private set; }
 
     public int CloseCalls { get; private set; }
 
@@ -426,6 +446,90 @@ internal sealed class FakeRealtimeTransportSession : IRealtimeTransportSession
         {
             return _sentFrames.Select(frame => frame.ToArray()).ToArray();
         }
+    }
+
+    public IReadOnlyList<AudioDetectionSettingsSnapshot> GetSentSettings()
+    {
+        lock (_sync)
+        {
+            return _sentSettings.ToArray();
+        }
+    }
+
+    public IReadOnlyList<AudioDetectionSettingsSnapshot> GetSentSettingsAcks()
+    {
+        lock (_sync)
+        {
+            return _sentSettingsAcks.ToArray();
+        }
+    }
+
+    public IReadOnlyList<CrySignal> GetSentCryStates()
+    {
+        lock (_sync)
+        {
+            return _sentCryStates.ToArray();
+        }
+    }
+
+    public IReadOnlyList<CrySignal> GetSentCryStateAcks()
+    {
+        lock (_sync)
+        {
+            return _sentCryStateAcks.ToArray();
+        }
+    }
+
+    public Task SendSettingsAsync(
+        AudioDetectionSettingsSnapshot settings,
+        CancellationToken cancellationToken)
+    {
+        lock (_sync)
+        {
+            EnsureOpen();
+            SendSettingsCalls++;
+            _sentSettings.Add(settings);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    public Task SendSettingsAckAsync(
+        AudioDetectionSettingsSnapshot settings,
+        CancellationToken cancellationToken)
+    {
+        lock (_sync)
+        {
+            EnsureOpen();
+            SendSettingsAckCalls++;
+            _sentSettingsAcks.Add(settings);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    public Task SendCryStateAsync(CrySignal signal, CancellationToken cancellationToken)
+    {
+        lock (_sync)
+        {
+            EnsureOpen();
+            SendCryStateCalls++;
+            _sentCryStates.Add(signal);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    public Task SendCryStateAckAsync(CrySignal signal, CancellationToken cancellationToken)
+    {
+        lock (_sync)
+        {
+            EnsureOpen();
+            SendCryStateAckCalls++;
+            _sentCryStateAcks.Add(signal);
+        }
+
+        return Task.CompletedTask;
     }
 
     public ValueTask SendAudioAsync(ReadOnlyMemory<byte> encodedAudioFrame, CancellationToken cancellationToken)
@@ -499,6 +603,30 @@ internal sealed class FakeRealtimeTransportSession : IRealtimeTransportSession
     {
         HeartbeatCount++;
         HeartbeatReceived?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>Имитирует полученный от peer кадр Settings.</summary>
+    public void RaiseSettingsReceived(AudioDetectionSettingsSnapshot settings) =>
+        SettingsReceived?.Invoke(this, settings);
+
+    /// <summary>Имитирует полученный от peer кадр SettingsAck.</summary>
+    public void RaiseSettingsAckReceived(AudioDetectionSettingsSnapshot settings) =>
+        SettingsAckReceived?.Invoke(this, settings);
+
+    /// <summary>Имитирует полученный от peer кадр CryState.</summary>
+    public void RaiseCryStateReceived(CrySignal signal) =>
+        CryStateReceived?.Invoke(this, signal);
+
+    /// <summary>Имитирует полученный от peer кадр CryStateAck.</summary>
+    public void RaiseCryStateAckReceived(CrySignal signal) =>
+        CryStateAckReceived?.Invoke(this, signal);
+
+    private void EnsureOpen()
+    {
+        if (State is RealtimeTransportState.Failed or RealtimeTransportState.Closed)
+        {
+            throw new RealtimeTransportClosedException();
+        }
     }
 }
 
@@ -888,6 +1016,7 @@ internal sealed class FakeAudioCodec : IAudioCodec, IDisposable
 {
     private readonly object _sync = new();
     private readonly List<int> _encodedPcmLengths = new();
+    private readonly List<byte[]> _encodedPcm = new();
     private readonly List<int> _decodedFrameLengths = new();
     private readonly List<bool> _decodeFecFlags = new();
 
@@ -909,6 +1038,15 @@ internal sealed class FakeAudioCodec : IAudioCodec, IDisposable
         lock (_sync)
         {
             return _encodedPcmLengths.ToArray();
+        }
+    }
+
+    /// <summary>Копии PCM-кадров, поступивших в <see cref="Encode"/> (до сжатия Opus).</summary>
+    public IReadOnlyList<byte[]> GetEncodedPcm()
+    {
+        lock (_sync)
+        {
+            return _encodedPcm.Select(pcm => pcm.ToArray()).ToArray();
         }
     }
 
@@ -939,6 +1077,11 @@ internal sealed class FakeAudioCodec : IAudioCodec, IDisposable
         if (pcm.Length != Format.Frame20MsBytes)
         {
             throw new ArgumentException("Ожидался ровно один PCM-кадр 20 мс.", nameof(pcm));
+        }
+
+        lock (_sync)
+        {
+            _encodedPcm.Add(pcm.ToArray());
         }
 
         EncodedPayload.AsSpan().CopyTo(encodedDestination);

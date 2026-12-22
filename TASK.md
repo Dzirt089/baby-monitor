@@ -244,3 +244,60 @@ F09/F42/D13/D14 — Task 24).
   README и roadmap. Локально: build Release 0 warnings/0 errors, тесты 1198/1198, format-check на
   копии без `global.json` — exit 0, уязвимых пакетов нет, `git diff --check` чист; фикс входит в
   релиз 0.7.6.
+
+## Настройки Parent не работают: доставка на Child (2026-12-22)
+
+`Одобрение плана: 2026-12-22, владелец: «Прими ответы и приступай. Решай пулом субагентов по mcp superpowers. В конце коммит, пуш, новая версия - убедись что все CI\CD прошли без ошибок, иначе исправляй.» — ответы: чувствительность на Child = цифровое усиление PCM по 5 пресетам; фоновый шум на Child = адаптивный шумовой гейт; ИИ плача = классификатор на Parent + дублирование на Child, обмен настройками/ответами в обе стороны; signaling-протокол до v2; формулу авто-калибровки менять; индикацию attention/плача в UI Parent добавить (визуально красиво). Спека docs/superpowers/specs/2026-12-22-parent-settings-child-delivery-design.md и план docs/superpowers/plans/2026-12-22-parent-settings-child-delivery.md одобрены.`
+
+**Цель:** выяснить и исправить, почему настройки Parent «чувствительность микрофона»,
+«подстраиваться под фоновый шум» и «распознавать плач (ИИ)» не дают эффекта с момента первого
+внедрения; по указанию владельца проверена и подтверждена гипотеза о доставке настроек с Parent
+на Child.
+
+**Что нельзя:**
+- не менять: pairing-криптографию, роли Child/Parent, ApplicationId/versionCode/подпись,
+  signing secrets;
+- не добавлять NuGet-пакеты; не переносить Android-типы в Domain/Application;
+- не логировать/сохранять PCM/Opus, токены, ключи, полные fingerprints, IP, персональные данные;
+- не ослаблять существующие тесты; без одобрения не менять формулу D13/D14 и протокол signaling;
+- не объявлять device-сценарии выполненными без реального прогона.
+
+**Прогресс:**
+- 2026-12-22 — `git pull --ff-only origin main` (7a4569b → 0b274f8, v0.7.6 + фикс обновлений по
+  мобильной сети). Разведка: 8 субагентов в двух веерах (UI/путь настроек, аудио-конвейер,
+  регрессия v0.7.1..HEAD, тесты/контракты, audio focus/ducking, ONNX/Release/AOT, жизненный цикл
+  UI/SharedPreferences, история/документация). Подтверждено: проводка Parent-настроек локальна
+  (UI → `AudioDetectionSettingsStore` → Parent-цикл → `AudioLevelDetector`/`CryDetector` →
+  `attention` → ducking чужих плееров); доставки настроек на Child нет вообще (в signaling нет
+  сообщения настроек, Child-цикл использует `new AudioLevelDetector()` с дефолтами, захват без
+  усиления/обработки, классификатор только на Parent). Дополнительные причины: авто-калибровка
+  по умолчанию маскирует пресеты, гейт ИИ по умолчанию сужает attention, состояние видно только
+  в «Диагностике». Созданы спека и план, код не менялся — ждём одобрения.
+
+**Прогресс (продолжение):**
+- 2026-12-22 — владелец одобрил план и ответил на вопросы (усиление PCM по 5 пресетам; адаптивный
+  шумовой гейт; ИИ плача на Parent + дублирование на Child; обмен с ответами в обе стороны;
+  signaling v2; новая формула авто-калибровки; бейдж состояния Parent). Реализация пулом
+  субагентов по TDD: RED-тесты (Application/Infrastructure/Architecture guards) → GREEN
+  Application+Infrastructure (730/322) → GREEN UI/App → исправление двух guard-падений
+  (`ChildRuntimeSettings` вынесен в отдельный файл; `MediaLoops.cs`/`Publishing.cs` разгружены
+  partial-файлами `MonitoringMediaCoordinator.Control.cs` и `.ControlPublishing.cs`).
+- 2026-12-22 — независимое ревью (2 агента): исправлены гонка ранних control-событий (повтор
+  `Settings` до `SettingsAck`, периодический повтор `CryState`, интервал 1 с), потолок гейта
+  −30 dBFS и быстрое снижение оценки фона (0.25) в `ChildAudioProcessor`, `SetAttentionActive`
+  инкрементит `_controlStateVersion`, порядок публикации attention; добавлены регрессионные тесты.
+- 2026-12-22 — проверки: Release-сборка на ASCII-копии (как CI) — 0 warnings/0 errors; тесты —
+  Domain 48, Application 733, Infrastructure 322, Architecture 247, всего **1350/1350**;
+  `dotnet format --verify-no-changes --no-restore` на копии без `global.json` — exit 0;
+  `dotnet list package --vulnerable --include-transitive` — уязвимых нет; `git diff --check` чист.
+  Version 0.7.7 (707), CHANGELOG/DECISIONS/README/roadmap/device-checklist обновлены.
+  Device-проверки (доставка, усиление/гейт, ИИ на реальном плаче, бейдж) не выполнялись —
+  ждут владельца (§F–§J).
+
+## Спека (текущая задача)
+
+`docs/superpowers/specs/2026-12-22-parent-settings-child-delivery-design.md`
+
+## План (текущая задача)
+
+`docs/superpowers/plans/2026-12-22-parent-settings-child-delivery.md`

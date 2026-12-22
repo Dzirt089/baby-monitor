@@ -99,4 +99,42 @@ public sealed class AudioSensitivityPresetsTests
 
         Assert.Equal(preset, AudioSensitivityPresets.FromLoudThresholdDb(threshold));
     }
+
+    [Theory]
+    [InlineData(AudioSensitivityPreset.VeryLow, 0.5d)]
+    [InlineData(AudioSensitivityPreset.Low, 0.7071067811865476d)]
+    [InlineData(AudioSensitivityPreset.Normal, 1.0d)]
+    [InlineData(AudioSensitivityPreset.High, 1.4142135623730951d)]
+    [InlineData(AudioSensitivityPreset.VeryHigh, 2.0d)]
+    public void GetCaptureGain_даёт_усиление_шагом_корень_из_двух(
+        AudioSensitivityPreset preset,
+        double expectedGain)
+    {
+        var gain = AudioSensitivityPresets.GetCaptureGain(preset);
+
+        Assert.InRange(gain, expectedGain - 1e-6, expectedGain + 1e-6);
+    }
+
+    [Fact]
+    public void GetCaptureGain_монотонно_растёт_и_симметричен_относительно_Normal()
+    {
+        var veryLow = AudioSensitivityPresets.GetCaptureGain(AudioSensitivityPreset.VeryLow);
+        var low = AudioSensitivityPresets.GetCaptureGain(AudioSensitivityPreset.Low);
+        var normal = AudioSensitivityPresets.GetCaptureGain(AudioSensitivityPreset.Normal);
+        var high = AudioSensitivityPresets.GetCaptureGain(AudioSensitivityPreset.High);
+        var veryHigh = AudioSensitivityPresets.GetCaptureGain(AudioSensitivityPreset.VeryHigh);
+
+        Assert.True(veryLow < low && low < normal && normal < high && high < veryHigh);
+        Assert.InRange(veryLow * veryHigh, 1d - 1e-9, 1d + 1e-9);
+        Assert.InRange(low * high, 1d - 1e-9, 1d + 1e-9);
+    }
+
+    [Fact]
+    public void Неизвестный_пресет_для_усиления_бросает_ArgumentOutOfRangeException()
+    {
+        var exception = Assert.Throws<ArgumentOutOfRangeException>(
+            () => AudioSensitivityPresets.GetCaptureGain((AudioSensitivityPreset)42));
+
+        Assert.Equal("preset", exception.ParamName);
+    }
 }

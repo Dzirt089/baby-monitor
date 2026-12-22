@@ -1,3 +1,4 @@
+using System.Threading.Channels;
 using BabyMonitor.Application.Abstractions.Audio;
 using BabyMonitor.Application.Abstractions.Realtime;
 using BabyMonitor.Application.Monitoring;
@@ -26,8 +27,29 @@ public sealed partial class MonitoringMediaCoordinator
         var captureBackoff = new AudioRecoveryBackoff();
         var nextCaptureRetryAt = _timeProvider.GetUtcNow();
         // D8 (F24): локальный индикатор Child — детектор уровня по захваченному PCM (только
-        // LevelPercent для снимка, attention не используется; настройки по умолчанию).
+        // LevelPercent для снимка, attention не используется; настройки обновляются из Settings).
         var childLevelDetector = new AudioLevelDetector();
+        var childAudioProcessor = new ChildAudioProcessor();
+        var runtimeSettings = new ChildRuntimeSettings();
+        var appliedChildSettings = runtimeSettings.Current;
+        childAudioProcessor.UpdateSettings(appliedChildSettings);
+        childLevelDetector.UpdateOptions(
+            AudioSensitivityPresets.CreateOptions(appliedChildSettings.Sensitivity, appliedChildSettings.AutoCalibrate));
+        var childCryDetector = CreateChildCryDetector(runtimeSettings);
+        var lastSentCrySignal = new CrySignal(Active: false, Confirmed: false);
+        var lastCrySentAt = DateTimeOffset.MinValue;
+        var settingsAckChannel = Channel.CreateUnbounded<AudioDetectionSettingsSnapshot>(new UnboundedChannelOptions
+        {
+            SingleReader = true,
+            SingleWriter = false
+        });
+        using var controlPumpCts = new CancellationTokenSource();
+        Task? settingsAckPumpTask = null;
+        EventHandler<AudioDetectionSettingsSnapshot> settingsHandler = (_, settings) =>
+        {
+            runtimeSettings.Update(settings);
+            settingsAckChannel.Writer.TryWrite(settings);
+        };
         if (capture is null)
         {
             nextCaptureRetryAt += captureBackoff.NextDelay();
@@ -45,6 +67,7 @@ public sealed partial class MonitoringMediaCoordinator
         };
 
         transport.StateChanged += transportHandler;
+        transport.SettingsReceived += settingsHandler;
         try
         {
             UpdateTransportState(transport.State);
@@ -57,6 +80,16 @@ public sealed partial class MonitoringMediaCoordinator
             }
 
             using var mediaCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            if (childCryDetector is not null)
+            {
+                await childCryDetector.StartAsync(mediaCts.Token).ConfigureAwait(false);
+            }
+
+            settingsAckPumpTask = PumpChildSettingsAcksAsync(
+                transport,
+                settingsAckChannel.Reader,
+                failure,
+                controlPumpCts.Token);
             var mediaFlowingFlag = new bool[1];
             using var watchdog = StartMediaWatchdog(
                 failure,
@@ -225,12 +258,25 @@ public sealed partial class MonitoringMediaCoordinator
                     for (var offset = 0; offset < bytesRead; offset += pcmFrameBytes)
                     {
                         mediaCts.Token.ThrowIfCancellationRequested();
-                        childLevelDetector.Process(pcmBuffer.AsSpan(offset, pcmFrameBytes));
+                        var currentChildSettings = runtimeSettings.Current;
+                        if (!ReferenceEquals(appliedChildSettings, currentChildSettings))
+                        {
+                            appliedChildSettings = currentChildSettings;
+                            childAudioProcessor.UpdateSettings(currentChildSettings);
+                            childLevelDetector.UpdateOptions(AudioSensitivityPresets.CreateOptions(
+                                currentChildSettings.Sensitivity,
+                                currentChildSettings.AutoCalibrate));
+                        }
+
+                        var frameSpan = pcmBuffer.AsSpan(offset, pcmFrameBytes);
+                        childAudioProcessor.ProcessFrame(frameSpan);
+                        childLevelDetector.Process(frameSpan);
                         UpdateAudioLevelPercent(childLevelDetector.LevelPercent, mediaCts.Token);
+                        childCryDetector?.PushFrame(frameSpan);
                         int encodedBytes;
                         try
                         {
-                            encodedBytes = _codec.Encode(pcmBuffer.AsSpan(offset, pcmFrameBytes), encodedBuffer);
+                            encodedBytes = _codec.Encode(frameSpan, encodedBuffer);
                         }
                         catch (Exception) when (mediaCts.IsCancellationRequested)
                         {
@@ -293,6 +339,47 @@ public sealed partial class MonitoringMediaCoordinator
                             PublishMediaFlowing();
                             audioDegraded = false;
                         }
+
+                        if (childCryDetector is not null)
+                        {
+                            var currentSettings = runtimeSettings.Current;
+                            var active = childCryDetector.IsReady
+                                && childCryDetector.IsAvailable
+                                && currentSettings.CryAiEnabled;
+                            var signal = new CrySignal(active, childCryDetector.IsCryConfirmed);
+                            var now = _timeProvider.GetUtcNow();
+                            if (!signal.Equals(lastSentCrySignal) || now - lastCrySentAt >= ControlResendInterval)
+                            {
+                                try
+                                {
+                                    await transport.SendCryStateAsync(signal, mediaCts.Token);
+                                    lastSentCrySignal = signal;
+                                    lastCrySentAt = now;
+                                }
+                                catch (OperationCanceledException) when (mediaCts.IsCancellationRequested)
+                                {
+                                    throw;
+                                }
+                                catch (RealtimeTransportClosedException)
+                                {
+                                    return AttemptOutcome.SessionLost(
+                                        transport.LastError ?? CreateMediaFlowLostError(),
+                                        DisconnectReason.TransportError,
+                                        mediaFlowing);
+                                }
+                                catch (Exception) when (mediaCts.IsCancellationRequested)
+                                {
+                                    throw new OperationCanceledException(mediaCts.Token);
+                                }
+                                catch (Exception exception)
+                                {
+                                    return AttemptOutcome.SessionLost(
+                                        MapAdapterFailure(exception),
+                                        DisconnectReason.TransportError,
+                                        mediaFlowing);
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -323,12 +410,38 @@ public sealed partial class MonitoringMediaCoordinator
         finally
         {
             transport.StateChanged -= transportHandler;
+            transport.SettingsReceived -= settingsHandler;
             foreach (var pendingRelease in pendingReleases)
             {
                 await pendingRelease;
             }
 
             await ReleaseCaptureAsync(currentCapture);
+            settingsAckChannel.Writer.TryComplete();
+            CancelQuietly(controlPumpCts);
+            if (settingsAckPumpTask is not null)
+            {
+                try
+                {
+                    await settingsAckPumpTask;
+                }
+                catch (OperationCanceledException)
+                {
+                    // Штатное завершение pump-а подтверждений при остановке попытки.
+                }
+            }
+
+            if (childCryDetector is not null)
+            {
+                try
+                {
+                    await childCryDetector.DisposeAsync().ConfigureAwait(false);
+                }
+                catch (Exception exception)
+                {
+                    NotifyCleanupFailure(exception);
+                }
+            }
         }
     }
 
@@ -351,6 +464,13 @@ public sealed partial class MonitoringMediaCoordinator
         var cryDetector = CreateCryDetector();
         var playbackBackoff = new AudioRecoveryBackoff();
         var pendingReleases = new List<Task>();
+        var cryAckChannel = Channel.CreateUnbounded<CrySignal>(new UnboundedChannelOptions
+        {
+            SingleReader = true,
+            SingleWriter = false
+        });
+        using var controlPumpCts = new CancellationTokenSource();
+        Task? cryAckPumpTask = null;
 
         EventHandler<RealtimeTransportStateChangedEventArgs> transportHandler = (_, args) =>
         {
@@ -360,8 +480,17 @@ public sealed partial class MonitoringMediaCoordinator
                 failure.TrySetResult(args.Error ?? transport.LastError ?? CreateMediaFlowLostError());
             }
         };
+        EventHandler<AudioDetectionSettingsSnapshot> settingsAckHandler = (_, settings) =>
+            UpdatePeerConfirmedSettings(settings);
+        EventHandler<CrySignal> cryStateHandler = (_, signal) =>
+        {
+            UpdateChildCryState(signal);
+            cryAckChannel.Writer.TryWrite(signal);
+        };
 
         transport.StateChanged += transportHandler;
+        transport.SettingsAckReceived += settingsAckHandler;
+        transport.CryStateReceived += cryStateHandler;
         try
         {
             UpdateTransportState(transport.State);
@@ -378,6 +507,59 @@ public sealed partial class MonitoringMediaCoordinator
             if (cryDetector is not null)
             {
                 await cryDetector.StartAsync(mediaCts.Token).ConfigureAwait(false);
+            }
+
+            cryAckPumpTask = PumpParentControlAsync(
+                transport,
+                cryAckChannel.Reader,
+                failure,
+                controlPumpCts.Token);
+
+            AudioDetectionSettingsSnapshot? lastSentSettings = null;
+            var lastSentAt = DateTimeOffset.MinValue;
+            Error? settingsSendError = null;
+
+            async ValueTask<bool> EnsureSettingsSentAsync()
+            {
+                GetCurrentSettingsFields(out var preset, out var autoCalibrate, out var cryAiEnabled);
+                var snapshot = new AudioDetectionSettingsSnapshot(preset, autoCalibrate, cryAiEnabled);
+                var now = _timeProvider.GetUtcNow();
+                if (lastSentSettings == snapshot
+                    && (IsPeerSettingsConfirmed(snapshot) || now - lastSentAt < ControlResendInterval))
+                {
+                    return true;
+                }
+
+                try
+                {
+                    await transport.SendSettingsAsync(snapshot, mediaCts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (mediaCts.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (RealtimeTransportClosedException)
+                {
+                    settingsSendError = transport.LastError ?? CreateMediaFlowLostError();
+                    return false;
+                }
+                catch (Exception exception)
+                {
+                    settingsSendError = MapAdapterFailure(exception);
+                    return false;
+                }
+
+                lastSentSettings = snapshot;
+                lastSentAt = now;
+                return true;
+            }
+
+            if (!await EnsureSettingsSentAsync())
+            {
+                return AttemptOutcome.SessionLost(
+                    settingsSendError!,
+                    ReasonFromError(settingsSendError!),
+                    mediaFlowing);
             }
 
             var mediaFlowingFlag = new bool[1];
@@ -587,6 +769,15 @@ public sealed partial class MonitoringMediaCoordinator
                         // невосстановимом отказе playback.
                         async ValueTask<bool> ProcessDecodedPcmAsync(byte[] pcm, int length)
                         {
+                            if (!await EnsureSettingsSentAsync())
+                            {
+                                terminalOutcome = AttemptOutcome.SessionLost(
+                                    settingsSendError!,
+                                    ReasonFromError(settingsSendError!),
+                                    mediaFlowing);
+                                return false;
+                            }
+
                             if (_detectionSettings is not null)
                             {
                                 var currentDetectionOptions = _detectionSettings.Current;
@@ -605,16 +796,17 @@ public sealed partial class MonitoringMediaCoordinator
 
                             var dspAttention = levelDetector.Process(pcm.AsSpan(0, length));
                             var attention = CombineAttention(dspAttention, cryDetector);
+                            if (attention != attentionActive)
+                            {
+                                attentionActive = attention;
+                                SetAttentionActive(attention);
+                                playback?.SetAttention(attention);
+                            }
+
                             if (_role is DeviceRole.Parent)
                             {
                                 UpdateAudioLevelPercent(levelDetector.LevelPercent, mediaCts.Token);
                                 UpdateCryAiDiagnostics(cryDetector, mediaCts.Token);
-                            }
-
-                            if (attention != attentionActive)
-                            {
-                                attentionActive = attention;
-                                playback?.SetAttention(attention);
                             }
 
                             if (playback is null)
@@ -776,12 +968,28 @@ public sealed partial class MonitoringMediaCoordinator
         finally
         {
             transport.StateChanged -= transportHandler;
+            transport.SettingsAckReceived -= settingsAckHandler;
+            transport.CryStateReceived -= cryStateHandler;
             foreach (var pendingRelease in pendingReleases)
             {
                 await pendingRelease;
             }
 
             await ReleasePlaybackAsync(playback);
+            cryAckChannel.Writer.TryComplete();
+            CancelQuietly(controlPumpCts);
+            if (cryAckPumpTask is not null)
+            {
+                try
+                {
+                    await cryAckPumpTask;
+                }
+                catch (OperationCanceledException)
+                {
+                    // Штатное завершение pump-а подтверждений при остановке попытки.
+                }
+            }
+
             if (cryDetector is not null)
             {
                 try
@@ -812,82 +1020,25 @@ public sealed partial class MonitoringMediaCoordinator
             _timeProvider);
     }
 
+    private CryDetector? CreateChildCryDetector(ChildRuntimeSettings settings)
+    {
+        if (_cryClassifier is null)
+        {
+            return null;
+        }
+
+        return new CryDetector(
+            _cryClassifier,
+            settings,
+            () => settings.Current.Sensitivity,
+            _timeProvider);
+    }
+
     private AudioSensitivityPreset CurrentSensitivityPreset()
     {
         var loudThresholdDb = _detectionSettings?.Current.LoudThresholdDb
             ?? AudioLevelOptions.DefaultLoudThresholdDb;
         return AudioSensitivityPresets.FromLoudThresholdDb(loudThresholdDb);
-    }
-
-    private bool CombineAttention(bool dspAttention, CryDetector? cryDetector)
-    {
-        if (cryDetector is null
-            || !cryDetector.IsReady
-            || !(_crySettings?.CryAiEnabled ?? true)
-            || !cryDetector.IsAvailable)
-        {
-            return dspAttention;
-        }
-
-        return dspAttention && cryDetector.IsCryConfirmed;
-    }
-
-    /// <summary>Источник настроек ИИ по умолчанию: классификатор включён, если тумблер не передан.</summary>
-    private sealed class AlwaysEnabledCryDetectionSettings : ICryDetectionSettings
-    {
-        public static AlwaysEnabledCryDetectionSettings Instance { get; } = new();
-
-        public bool CryAiEnabled => true;
-    }
-
-    private async Task<Error?> TrySendSilenceFrameAsync(
-        IRealtimeTransportSession transport,
-        byte[] pcmBuffer,
-        byte[] encodedBuffer,
-        CancellationToken token)
-    {
-        Array.Clear(pcmBuffer);
-        int encodedBytes;
-        try
-        {
-            encodedBytes = _codec.Encode(pcmBuffer, encodedBuffer);
-        }
-        catch (OperationCanceledException) when (token.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception exception)
-        {
-            return MapAudioFailure(exception);
-        }
-
-        if (encodedBytes <= 0 || encodedBytes > encodedBuffer.Length)
-        {
-            return new Error(
-                AudioErrorCodes.AdapterFailed,
-                "Кодек вернул Opus-кадр тишины некорректного размера.");
-        }
-
-        try
-        {
-            await transport.SendAudioAsync(encodedBuffer.AsMemory(0, encodedBytes), token);
-        }
-        catch (OperationCanceledException) when (token.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (RealtimeTransportClosedException)
-        {
-            return transport.LastError ?? CreateMediaFlowLostError();
-        }
-        catch (Exception exception)
-        {
-            return MapAdapterFailure(exception);
-        }
-
-        RecordSentFrame();
-        _healthMonitor.MarkMediaFrame();
-        return null;
     }
 
 }

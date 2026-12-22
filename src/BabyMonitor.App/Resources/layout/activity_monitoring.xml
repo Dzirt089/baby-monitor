@@ -100,6 +100,25 @@
                 android:text="@string/monitoring_audio_level_label"
                 android:textAppearance="@style/TextAppearance.BabyMonitor.Title" />
 
+            <TextView
+                android:id="@+id/monitoring_state_badge"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:accessibilityLiveRegion="polite"
+                android:background="@drawable/bg_state_pill"
+                android:contentDescription="@string/cd_monitoring_state_badge"
+                android:paddingLeft="16dp"
+                android:paddingTop="6dp"
+                android:paddingRight="16dp"
+                android:paddingBottom="6dp"
+                android:text="@string/monitoring_state_calm"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Body"
+                android:textColor="@color/monitoring_state_calm_text"
+                android:textSize="18sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
+
             <ProgressBar
                 android:id="@+id/monitoring_audio_level"
                 style="?android:attr/progressBarStyleHorizontal"

@@ -17,6 +17,12 @@
     <color name="parent_container">#DCEEEA</color>
     <color name="on_parent_container">#153C35</color>
     <color name="monitoring_error_color">#B3261E</color>
+    <color name="monitoring_state_calm_bg">#D7EEE7</color>
+    <color name="monitoring_state_calm_text">#143C32</color>
+    <color name="monitoring_state_loud_bg">#FFE4D4</color>
+    <color name="monitoring_state_loud_text">#4A2416</color>
+    <color name="monitoring_state_cry_bg">#F7D6D2</color>
+    <color name="monitoring_state_cry_text">#7A1C14</color>
     <color name="ripple_on_primary">#1FFFFFFF</color>
     <color name="ripple_primary">#1F2F7D68</color>
 </resources>

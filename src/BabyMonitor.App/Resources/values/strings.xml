@@ -73,6 +73,10 @@
     <string name="monitoring_media_state_failed">ошибка</string>
     <string name="monitoring_audio_level_label">Уровень звука</string>
     <string name="monitoring_audio_level_value_format">Уровень звука: {0}%</string>
+    <string name="monitoring_state_calm">Тихо</string>
+    <string name="monitoring_state_loud">Громкий звук</string>
+    <string name="monitoring_state_cry">Плач</string>
+    <string name="cd_monitoring_state_badge">Состояние звука: {0}</string>
     <string name="cd_monitoring_start">Запустить мониторинг</string>
     <string name="cd_monitoring_stop">Остановить мониторинг</string>
     <string name="monitoring_progress_cd">Идёт операция мониторинга</string>
@@ -190,6 +194,10 @@
     <string name="diagnostics_cry_ai_probability_unknown">н/д</string>
     <string name="diagnostics_cry_ai_yes">да</string>
     <string name="diagnostics_cry_ai_no">нет</string>
+    <string name="diagnostics_yes">да</string>
+    <string name="diagnostics_no">нет</string>
+    <string name="diagnostics_peer_settings_format">Настройки Child подтверждены: пресет {0} · автокалибровка {1} · ИИ плача {2}</string>
+    <string name="diagnostics_child_cry_ai_format">ИИ плача Child: активен {0} · подтверждён {1}</string>
     <string name="diagnostics_app_version_format">Версия приложения: {0}</string>
     <string name="diagnostics_trusted_title">Доверенные устройства</string>
     <string name="diagnostics_trusted_empty">Нет доверенных устройств</string>

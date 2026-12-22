@@ -44,7 +44,8 @@ public sealed record AudioLevelOptions
     /// <param name="holdFrames">Число кадров удержания после громкого звука.</param>
     /// <param name="autoCalibrate">
     /// Подстраивать порог входа под фоновый шум: эффективный порог =
-    /// max(<paramref name="loudThresholdDb"/>, фон + <paramref name="noiseFloorMarginDb"/>).
+    /// max(<paramref name="loudThresholdDb"/>, фон + <paramref name="noiseFloorMarginDb"/> +
+    /// (<paramref name="loudThresholdDb"/> − <see cref="DefaultLoudThresholdDb"/>)).
     /// </param>
     /// <param name="noiseFloorMarginDb">Маржа над фоновым шумом, дБ; допустимо 3..30.</param>
     /// <exception cref="ArgumentOutOfRangeException">Пороги, длительности или маржа некорректны.</exception>

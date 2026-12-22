@@ -100,7 +100,7 @@ public sealed class TlsSignalingSecurityTests
         await using var rawClient = await RawSignalingClient.ConnectAsync(serverSession.BoundPort, timeout.Token);
 
         var hello = new SignalingHello(
-            protocolVersion: 2,
+            protocolVersion: 3,
             RandomNumberGenerator.GetBytes(32),
             rawClient.LocalCertificateSpkiHash,
             rawClient.RemoteCertificateSpkiHash,
@@ -216,7 +216,7 @@ public sealed class TlsSignalingSecurityTests
             peers.ChildKeyStore,
             tamperEchoNonce: false,
             tamperSignature: false,
-            helloAckProtocolVersion: 2);
+            helloAckProtocolVersion: 3);
         using var timeout = SignalingLoopbackHarness.CreateTimeout();
         var client = new TlsSignalingClient(
             new TransportEndpoint("127.0.0.1", rogueServer.BoundPort),

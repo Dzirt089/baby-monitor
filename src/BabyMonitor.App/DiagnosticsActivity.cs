@@ -44,6 +44,8 @@ public sealed class DiagnosticsActivity : PermissionActivity
     private TextView? _mediaText;
     private TextView? _telemetryText;
     private TextView? _cryAiText;
+    private TextView? _peerSettingsText;
+    private TextView? _childCryAiText;
     private TextView? _lastErrorText;
     private TextView? _appVersionText;
     private TextView? _errorText;
@@ -87,6 +89,8 @@ public sealed class DiagnosticsActivity : PermissionActivity
         _mediaText = FindViewById<TextView>(Resource.Id.diagnostics_media);
         _telemetryText = FindViewById<TextView>(Resource.Id.diagnostics_telemetry);
         _cryAiText = FindViewById<TextView>(Resource.Id.diagnostics_cry_ai);
+        _peerSettingsText = FindViewById<TextView>(Resource.Id.diagnostics_peer_settings);
+        _childCryAiText = FindViewById<TextView>(Resource.Id.diagnostics_child_cry_ai);
         _lastErrorText = FindViewById<TextView>(Resource.Id.diagnostics_last_error);
         _appVersionText = FindViewById<TextView>(Resource.Id.diagnostics_app_version);
         _errorText = FindViewById<TextView>(Resource.Id.diagnostics_error);
@@ -298,6 +302,7 @@ public sealed class DiagnosticsActivity : PermissionActivity
                 FormatUptime(telemetry.Uptime));
 
         RenderCryAi(foreground?.Media?.CryAiDiagnostics);
+        RenderChildDelivery(foreground?.Media);
 
         _lastErrorText!.Text = string.Format(
             CultureInfo.CurrentCulture,
@@ -449,6 +454,92 @@ public sealed class DiagnosticsActivity : PermissionActivity
                 ? Resource.String.diagnostics_cry_ai_yes
                 : Resource.String.diagnostics_cry_ai_no));
     }
+
+    /// <summary>
+    /// Строки доставки настроек Parent → Child показываются только на Parent-снимке: для Child
+    /// этих данных нет, а строки подтверждения/ИИ плача Child скрыты до появления снимка сеанса,
+    /// чтобы не показывать ложные «нет».
+    /// </summary>
+    private void RenderChildDelivery(MediaSessionSnapshot? media)
+    {
+        if (_role is not DeviceRole.Parent)
+        {
+            HideChildDeliveryRows();
+            return;
+        }
+
+        RenderPeerConfirmedSettings(media);
+        RenderChildCryAi(media);
+    }
+
+    private void HideChildDeliveryRows()
+    {
+        if (_peerSettingsText is not null)
+        {
+            _peerSettingsText.Visibility = ViewStates.Gone;
+        }
+
+        if (_childCryAiText is not null)
+        {
+            _childCryAiText.Visibility = ViewStates.Gone;
+        }
+    }
+
+    private void RenderPeerConfirmedSettings(MediaSessionSnapshot? media)
+    {
+        if (_peerSettingsText is null)
+        {
+            return;
+        }
+
+        if (media?.PeerConfirmedSettings is not { } settings)
+        {
+            _peerSettingsText.Visibility = ViewStates.Gone;
+            return;
+        }
+
+        _peerSettingsText.Visibility = ViewStates.Visible;
+        _peerSettingsText.Text = string.Format(
+            CultureInfo.CurrentCulture,
+            GetString(Resource.String.diagnostics_peer_settings_format),
+            GetString(MapSensitivityLabel(settings.Sensitivity)),
+            FormatYesNo(settings.AutoCalibrate),
+            FormatYesNo(settings.CryAiEnabled));
+    }
+
+    private void RenderChildCryAi(MediaSessionSnapshot? media)
+    {
+        if (_childCryAiText is null)
+        {
+            return;
+        }
+
+        if (media is null)
+        {
+            _childCryAiText.Visibility = ViewStates.Gone;
+            return;
+        }
+
+        _childCryAiText.Visibility = ViewStates.Visible;
+        _childCryAiText.Text = string.Format(
+            CultureInfo.CurrentCulture,
+            GetString(Resource.String.diagnostics_child_cry_ai_format),
+            FormatYesNo(media.ChildCryActive),
+            FormatYesNo(media.ChildCryConfirmed));
+    }
+
+    private string FormatYesNo(bool value) => GetString(value
+        ? Resource.String.diagnostics_yes
+        : Resource.String.diagnostics_no);
+
+    private static int MapSensitivityLabel(AudioSensitivityPreset preset) => preset switch
+    {
+        AudioSensitivityPreset.VeryLow => Resource.String.monitoring_sensitivity_very_low,
+        AudioSensitivityPreset.Low => Resource.String.monitoring_sensitivity_low,
+        AudioSensitivityPreset.High => Resource.String.monitoring_sensitivity_high,
+        AudioSensitivityPreset.VeryHigh => Resource.String.monitoring_sensitivity_very_high,
+        _ => Resource.String.monitoring_sensitivity_normal
+    };
 
     private static int MapCryAiState(CryAiDiagnosticsState state) => state switch
     {

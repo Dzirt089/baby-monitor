@@ -84,6 +84,26 @@ public static class AudioSensitivityPresets
     };
 
     /// <summary>
+    /// Возвращает усиление PCM на Child для пресета чувствительности: шаг √2 относительно
+    /// Normal (0.5, 1/√2, 1.0, √2, 2.0). Применяется к кадру до Opus-кодирования.
+    /// </summary>
+    /// <param name="preset">Пресет чувствительности.</param>
+    /// <returns>Множитель усиления PCM-сэмплов.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">Пресет неизвестен.</exception>
+    public static double GetCaptureGain(AudioSensitivityPreset preset) => preset switch
+    {
+        AudioSensitivityPreset.VeryLow => 0.5d,
+        AudioSensitivityPreset.Low => Math.Sqrt(0.5d),
+        AudioSensitivityPreset.Normal => 1.0d,
+        AudioSensitivityPreset.High => Math.Sqrt(2d),
+        AudioSensitivityPreset.VeryHigh => 2.0d,
+        _ => throw new ArgumentOutOfRangeException(
+            nameof(preset),
+            preset,
+            "Неизвестный пресет чувствительности детектора громкости."),
+    };
+
+    /// <summary>
     /// Восстанавливает пресет чувствительности по порогу входа из <see cref="AudioLevelOptions.LoudThresholdDb"/>.
     /// Используется, когда доступны только опции DSP-детектора (источник <c>IAudioDetectionSettings</c>),
     /// а нейродетектору нужен пресет для <see cref="GetCryThresholds"/>.

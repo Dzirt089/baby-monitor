@@ -483,6 +483,211 @@ public sealed class AudioLevelDetectorTests
         Assert.True(detector.LevelPercent > 0, "Промежуточный уровень 700 должен давать LevelPercent > 0.");
     }
 
+    [Theory]
+    [InlineData(AudioSensitivityPreset.VeryLow, -17d)]
+    [InlineData(AudioSensitivityPreset.Low, -20d)]
+    [InlineData(AudioSensitivityPreset.Normal, -23d)]
+    [InlineData(AudioSensitivityPreset.High, -26d)]
+    [InlineData(AudioSensitivityPreset.VeryHigh, -29d)]
+    public void Авто_калибровка_при_фоне_минус_35_dBFS_даёт_разные_эффективные_пороги_пресетов(
+        AudioSensitivityPreset preset,
+        double expectedEffectiveThresholdDb)
+    {
+        // effectiveLoud = max(LoudThresholdDb, noiseFloor + 12 + (LoudThresholdDb − (−30))).
+        // attackFrames=1 изолирует порог от сглаживания окна: обучение фона на кадре не успевает
+        // подтянуть порог к пробному тону во время заполнения 10-кадрового окна.
+        var options = CreatePresetOptionsForFormula(preset, attackFrames: 1);
+        var detector = new AudioLevelDetector(options);
+        CalibrateNoiseFloor(detector, backgroundDb: -35d, frames: 200);
+
+        Assert.NotNull(detector.NoiseFloorDb);
+        Assert.InRange(detector.NoiseFloorDb!.Value, -35.5d, -34.5d);
+        var expectedFromActualFloor = Math.Max(
+            options.LoudThresholdDb,
+            detector.NoiseFloorDb.Value
+                + options.NoiseFloorMarginDb
+                + (options.LoudThresholdDb - AudioLevelOptions.DefaultLoudThresholdDb));
+        Assert.InRange(
+            expectedFromActualFloor,
+            expectedEffectiveThresholdDb - 0.5d,
+            expectedEffectiveThresholdDb + 0.5d);
+
+        // На 1 дБ выше эффективного порога attention включается.
+        var above = CreatePcm(AmplitudeForDb(expectedFromActualFloor + 1d));
+        Assert.True(
+            detector.Process(above),
+            $"Звук на 1 дБ выше эффективного порога {expectedEffectiveThresholdDb} dBFS должен включать attention.");
+
+        // На 1 дБ ниже — не включается (свежий детектор, чтобы обучение фона не сдвигало порог).
+        var belowDetector = new AudioLevelDetector(options);
+        CalibrateNoiseFloor(belowDetector, backgroundDb: -35d, frames: 200);
+
+        var below = CreatePcm(AmplitudeForDb(expectedFromActualFloor - 1d));
+        Assert.False(
+            belowDetector.Process(below),
+            $"Звук на 1 дБ ниже эффективного порога {expectedEffectiveThresholdDb} dBFS не должен включать attention.");
+    }
+
+    [Fact]
+    public void При_фоне_минус_35_dBFS_VeryHigh_срабатывает_на_более_тихий_звук_чем_VeryLow()
+    {
+        var veryHighDetector = new AudioLevelDetector(
+            AudioSensitivityPresets.CreateOptions(AudioSensitivityPreset.VeryHigh, autoCalibrate: true));
+        var veryLowDetector = new AudioLevelDetector(
+            AudioSensitivityPresets.CreateOptions(AudioSensitivityPreset.VeryLow, autoCalibrate: true));
+        CalibrateNoiseFloor(veryHighDetector, backgroundDb: -35d, frames: 200);
+        CalibrateNoiseFloor(veryLowDetector, backgroundDb: -35d, frames: 200);
+        // −24 dBFS выше порога VeryHigh (−29), но ниже VeryLow (−17).
+        var tone = CreatePcm(AmplitudeForDb(-24d));
+
+        for (var index = 0; index < 20; index++)
+        {
+            veryHighDetector.Process(tone);
+            veryLowDetector.Process(tone);
+        }
+
+        Assert.True(veryHighDetector.IsAttentionActive, "VeryHigh при фоне −35 dBFS должен срабатывать на звук −24 dBFS.");
+        Assert.False(veryLowDetector.IsAttentionActive, "VeryLow при фоне −35 dBFS не должен срабатывать на звук −24 dBFS.");
+    }
+
+    [Fact]
+    public void Авто_калибровка_обучает_фон_когда_windowRms_выше_порога_пресета_но_ниже_эффективного()
+    {
+        var options = AudioSensitivityPresets.CreateOptions(AudioSensitivityPreset.Normal, autoCalibrate: true);
+        var detector = new AudioLevelDetector(options);
+        var quietFloor = CreatePcm(AmplitudeForDb(-35d));
+        for (var index = 0; index < 30; index++)
+        {
+            Assert.False(detector.Process(quietFloor));
+        }
+
+        Assert.NotNull(detector.NoiseFloorDb);
+        var initialFloor = detector.NoiseFloorDb!.Value;
+
+        // «Громкий фон» −26 dBFS: выше порога пресета −30, но ниже эффективного порога
+        // max(−30, фон + 12) ≈ −23 после первичной оценки фона.
+        var loudBackground = CreatePcm(AmplitudeForDb(-26d));
+        for (var index = 0; index < 150; index++)
+        {
+            Assert.False(
+                detector.Process(loudBackground),
+                $"Кадр громкого фона {index} не должен включать attention.");
+        }
+
+        Assert.NotNull(detector.NoiseFloorDb);
+        Assert.True(
+            detector.NoiseFloorDb.Value > -29d,
+            $"Фон должен обучаться выше порога пресета: было {initialFloor:F2}, стало {detector.NoiseFloorDb.Value:F2} dBFS.");
+        Assert.False(detector.IsAttentionActive);
+
+        // Поднятый эффективный порог (≈ фон + 12) пропускает громкий звук −10 dBFS.
+        var loud = CreatePcm(AmplitudeForDb(-10d));
+        for (var index = 0; index < 20; index++)
+        {
+            detector.Process(loud);
+        }
+
+        Assert.True(detector.IsAttentionActive);
+    }
+
+    [Fact]
+    public void При_выключенном_AutoCalibrate_порог_равен_пресету_и_фон_не_обучается()
+    {
+        var options = AudioSensitivityPresets.CreateOptions(AudioSensitivityPreset.Normal, autoCalibrate: false);
+        var detector = new AudioLevelDetector(options);
+        var quiet = CreatePcm(AmplitudeForDb(-40d));
+        for (var index = 0; index < 30; index++)
+        {
+            Assert.False(detector.Process(quiet));
+        }
+
+        Assert.Null(detector.NoiseFloorDb);
+
+        var below = CreatePcm(AmplitudeForDb(-32d));
+        for (var index = 0; index < AudioLevelOptions.DefaultAttackFrames; index++)
+        {
+            Assert.False(detector.Process(below));
+        }
+
+        Assert.Null(detector.NoiseFloorDb);
+
+        var above = CreatePcm(AmplitudeForDb(-28d));
+        for (var index = 0; index < AudioLevelOptions.DefaultAttackFrames; index++)
+        {
+            detector.Process(above);
+        }
+
+        Assert.True(detector.IsAttentionActive);
+        Assert.Null(detector.NoiseFloorDb);
+    }
+
+    [Fact]
+    public void Переключение_AutoCalibrate_false_на_лету_возвращает_порог_пресета()
+    {
+        var detector = new AudioLevelDetector(
+            AudioSensitivityPresets.CreateOptions(AudioSensitivityPreset.Normal, autoCalibrate: true));
+        var background = CreatePcm(AmplitudeForDb(-35d));
+        for (var index = 0; index < 30; index++)
+        {
+            Assert.False(detector.Process(background));
+        }
+
+        Assert.NotNull(detector.NoiseFloorDb);
+        // При автокалибровке эффективный порог ≈ −23 dBFS (фон −35 + 12): звук −26 не громкий.
+        var tone = CreatePcm(AmplitudeForDb(-26d));
+        for (var index = 0; index < AudioLevelOptions.DefaultAttackFrames; index++)
+        {
+            Assert.False(detector.Process(tone));
+        }
+
+        detector.UpdateOptions(AudioSensitivityPresets.CreateOptions(AudioSensitivityPreset.Normal, autoCalibrate: false));
+
+        Assert.True(
+            detector.Process(tone),
+            "После выключения автокалибровки порог должен стать −30 dBFS, и звук −26 dBFS громкий.");
+    }
+
+    private static AudioLevelOptions CreatePresetOptionsForFormula(AudioSensitivityPreset preset, int attackFrames)
+    {
+        var presetOptions = AudioSensitivityPresets.CreateOptions(preset, autoCalibrate: true);
+        return new AudioLevelOptions(
+            loudThresholdDb: presetOptions.LoudThresholdDb,
+            quietThresholdDb: presetOptions.QuietThresholdDb,
+            attackFrames: attackFrames,
+            holdFrames: presetOptions.HoldFrames,
+            autoCalibrate: true,
+            noiseFloorMarginDb: presetOptions.NoiseFloorMarginDb);
+    }
+
+    /// <summary>
+    /// Обучает оценку фона до <paramref name="backgroundDb"/>: сначала более тихий фон ниже самого
+    /// низкого порога пресета (−36 dBFS), иначе для VeryHigh фон −35 dBFS выше стартового порога
+    /// и attention включается до обучения фона.
+    /// </summary>
+    private static void CalibrateNoiseFloor(
+        AudioLevelDetector detector,
+        double backgroundDb,
+        int frames)
+    {
+        var quiet = CreatePcm(AmplitudeForDb(-40d));
+        for (var index = 0; index < 15; index++)
+        {
+            Assert.False(detector.Process(quiet), $"Тихий фон кадр {index} не должен включать attention.");
+        }
+
+        var background = CreatePcm(AmplitudeForDb(backgroundDb));
+        for (var index = 0; index < frames; index++)
+        {
+            Assert.False(detector.Process(background), $"Фоновый кадр {index} не должен включать attention.");
+        }
+    }
+
+    private static short AmplitudeForDb(double decibels)
+    {
+        var amplitude = 32768d * Math.Pow(10d, decibels / 20d);
+        return (short)Math.Clamp(Math.Round(amplitude, MidpointRounding.AwayFromZero), short.MinValue, short.MaxValue);
+    }
+
     private static int ProcessFrames(short amplitude, int frames)
     {
         var detector = new AudioLevelDetector();

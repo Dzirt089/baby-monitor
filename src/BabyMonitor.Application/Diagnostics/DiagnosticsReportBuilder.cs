@@ -56,9 +56,37 @@ public static class DiagnosticsReportBuilder
         lines.AppendLine("Ошибка: " + FormatError(foreground?.Error ?? media?.Error));
         lines.AppendLine("Health: " + FormatHealth(media?.Health));
         AppendCryAi(lines, media?.CryAiDiagnostics);
+        AppendChildDeliveryState(lines, role, media);
         lines.Append("Телеметрия: " + FormatTelemetry(media?.Telemetry));
 
         return lines.ToString();
+    }
+
+    /// <summary>
+    /// Строки о подтверждённых настройках Child и состоянии ИИ плача Child добавляются только в
+    /// отчёт Parent: для Child этих данных нет, а подтверждение настроек показывается лишь после
+    /// фактического SettingsAck от Child.
+    /// </summary>
+    private static void AppendChildDeliveryState(
+        StringBuilder lines,
+        DeviceRole role,
+        MediaSessionSnapshot? media)
+    {
+        if (role is not DeviceRole.Parent)
+        {
+            return;
+        }
+
+        if (media?.PeerConfirmedSettings is { } settings)
+        {
+            lines.AppendLine("Настройки Child подтверждены: " + FormatActive(true));
+            lines.AppendLine("Пресет Child: " + settings.Sensitivity);
+            lines.AppendLine("Автокалибровка Child: " + FormatActive(settings.AutoCalibrate));
+            lines.AppendLine("ИИ плача Child включён: " + FormatActive(settings.CryAiEnabled));
+        }
+
+        lines.AppendLine("Плач Child активен: " + FormatActive(media?.ChildCryActive ?? false));
+        lines.AppendLine("Плач Child подтверждён: " + FormatActive(media?.ChildCryConfirmed ?? false));
     }
 
     /// <summary>

@@ -342,6 +342,11 @@ public sealed partial class MonitoringMediaCoordinator
                 // оставаться в снимке, иначе UI показывает ненулевой «Уровень звука» при обрыве связи.
                 _audioLevelPercent = 0;
                 _cryAiDiagnostics = null;
+                _attentionActive = false;
+                _peerConfirmedSettings = null;
+                _childCryActive = false;
+                _childCryConfirmed = false;
+                _controlStateVersion++;
                 _lastAudioLevelPublishAtUnixMilliseconds = -1;
 
                 // Снимок публикуем принудительно: даже если State/Error уже Reconnecting,
@@ -476,6 +481,11 @@ public sealed partial class MonitoringMediaCoordinator
                 // lock, что и терминальный переход, чтобы поздний кадр их не вернул.
                 _audioLevelPercent = 0;
                 _cryAiDiagnostics = null;
+                _attentionActive = false;
+                _peerConfirmedSettings = null;
+                _childCryActive = false;
+                _childCryConfirmed = false;
+                _controlStateVersion++;
                 _lastAudioLevelPublishAtUnixMilliseconds = -1;
             }
 
@@ -540,7 +550,11 @@ public sealed partial class MonitoringMediaCoordinator
             _session is null ? null : BuildTelemetryLocked(),
             IsParentAlarmActiveLocked(state, error),
             _audioLevelPercent,
-            _cryAiDiagnostics);
+            _cryAiDiagnostics,
+            _attentionActive,
+            _peerConfirmedSettings,
+            _childCryActive,
+            _childCryConfirmed);
     }
 
     /// <summary>
@@ -573,7 +587,9 @@ public sealed partial class MonitoringMediaCoordinator
                 }
 
                 _audioLevelPercent = Math.Clamp(level, 0, 100);
-                if (_lastAudioLevelPublishAtUnixMilliseconds >= 0
+                var controlStateChanged = _publishedControlStateVersion != _controlStateVersion;
+                if (!controlStateChanged
+                    && _lastAudioLevelPublishAtUnixMilliseconds >= 0
                     && nowUnixMilliseconds - _lastAudioLevelPublishAtUnixMilliseconds
                         < AudioLevelPublishIntervalMilliseconds)
                 {
@@ -581,6 +597,7 @@ public sealed partial class MonitoringMediaCoordinator
                 }
 
                 _lastAudioLevelPublishAtUnixMilliseconds = nowUnixMilliseconds;
+                _publishedControlStateVersion = _controlStateVersion;
                 snapshot = CreateSnapshotLocked(_snapshot.State, _snapshot.Error);
                 _snapshot = snapshot;
                 handler = CaptureSnapshotDispatcher();

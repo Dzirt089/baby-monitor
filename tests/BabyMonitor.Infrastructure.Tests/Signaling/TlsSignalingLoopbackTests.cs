@@ -140,9 +140,33 @@ public sealed class TlsSignalingLoopbackTests
     public async Task Неизвестная_версия_протокола_отклоняется_как_unsupported_version()
     {
         using var peers = new SignalingTestPeers();
+        // 3 — заведомо неизвестная версия (CurrentVersion протокола v2 равен 2).
         var parentOptions = new SignalingOptions(SignalingLoopbackHarness.DefaultTimeout)
         {
-            ProtocolVersion = 2
+            ProtocolVersion = 3
+        };
+        using var timeout = SignalingLoopbackHarness.CreateTimeout();
+
+        await using var loopback = await SignalingLoopback.ConnectAsync(
+            peers,
+            parentOptions: parentOptions,
+            childOptions: new SignalingOptions(SignalingLoopbackHarness.DefaultTimeout),
+            cancellationToken: timeout.Token);
+
+        Assert.False(loopback.ServerResult.IsSuccess);
+        Assert.Equal(RealtimeTransportErrorCodes.UnsupportedVersion, loopback.ServerResult.Error!.Code);
+        Assert.False(loopback.ClientResult.IsSuccess);
+        Assert.Equal(RealtimeTransportErrorCodes.UnsupportedVersion, loopback.ClientResult.Error!.Code);
+    }
+
+    [Fact]
+    public async Task Peer_с_версией_протокола_1_отклоняется_как_unsupported_version()
+    {
+        using var peers = new SignalingTestPeers();
+        // Протокол v2 несовместим с v1: старый peer отклоняется на handshake, без SDP/media.
+        var parentOptions = new SignalingOptions(SignalingLoopbackHarness.DefaultTimeout)
+        {
+            ProtocolVersion = 1
         };
         using var timeout = SignalingLoopbackHarness.CreateTimeout();
 

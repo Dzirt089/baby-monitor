@@ -110,12 +110,9 @@ internal sealed class MediaSessionFactory : IMonitoringMediaSessionFactory
             var playback = new AndroidAudioPlayback(_context);
             codec = new ConcentusAudioCodec();
             connectivity = new AndroidConnectivityMonitor(_context);
-            if (role is DeviceRole.Parent)
-            {
-                // D14: модель читается из вшитого asset-а один раз; при любой ошибке загрузки
-                // классификатор null — координатор остаётся на DSP-only fallback.
-                cryClassifier = CreateCryClassifier();
-            }
+            // D14: модель читается из вшитого asset-а один раз; при любой ошибке загрузки
+            // классификатор null — координатор остаётся на DSP-only fallback.
+            cryClassifier = CreateCryClassifier();
 
             var coordinator = new MonitoringMediaCoordinator(
                 role,

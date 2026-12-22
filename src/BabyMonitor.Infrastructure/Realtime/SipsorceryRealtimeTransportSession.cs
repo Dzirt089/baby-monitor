@@ -1,6 +1,7 @@
 using System.Net;
 using System.Threading.Channels;
 using BabyMonitor.Application.Abstractions.Realtime;
+using BabyMonitor.Application.Media;
 using BabyMonitor.Application.Results;
 using BabyMonitor.Infrastructure.Signaling;
 using SIPSorcery.Net;
@@ -99,6 +100,18 @@ public sealed class SipsorceryRealtimeTransportSession : IRealtimeTransportSessi
     public event EventHandler? HeartbeatReceived;
 
     /// <inheritdoc />
+    public event EventHandler<AudioDetectionSettingsSnapshot>? SettingsReceived;
+
+    /// <inheritdoc />
+    public event EventHandler<AudioDetectionSettingsSnapshot>? SettingsAckReceived;
+
+    /// <inheritdoc />
+    public event EventHandler<CrySignal>? CryStateReceived;
+
+    /// <inheritdoc />
+    public event EventHandler<CrySignal>? CryStateAckReceived;
+
+    /// <inheritdoc />
     public ValueTask SendAudioAsync(ReadOnlyMemory<byte> encodedAudioFrame, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -115,6 +128,50 @@ public sealed class SipsorceryRealtimeTransportSession : IRealtimeTransportSessi
         // Копия кадра до возврата управления: вызывающий вправе переиспользовать буфер.
         _sendQueue.Writer.TryWrite(encodedAudioFrame.ToArray());
         return ValueTask.CompletedTask;
+    }
+
+    /// <inheritdoc />
+    public Task SendSettingsAsync(AudioDetectionSettingsSnapshot settings, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ArgumentNullException.ThrowIfNull(settings);
+        EnsureConnected();
+        return SendControlFrameAsync(
+            token => _signalingConnection.SendSettingsAsync(settings, token),
+            cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public Task SendSettingsAckAsync(AudioDetectionSettingsSnapshot settings, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ArgumentNullException.ThrowIfNull(settings);
+        EnsureConnected();
+        return SendControlFrameAsync(
+            token => _signalingConnection.SendSettingsAckAsync(settings, token),
+            cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public Task SendCryStateAsync(CrySignal signal, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ArgumentNullException.ThrowIfNull(signal);
+        EnsureConnected();
+        return SendControlFrameAsync(
+            token => _signalingConnection.SendCryStateAsync(signal, token),
+            cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public Task SendCryStateAckAsync(CrySignal signal, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ArgumentNullException.ThrowIfNull(signal);
+        EnsureConnected();
+        return SendControlFrameAsync(
+            token => _signalingConnection.SendCryStateAckAsync(signal, token),
+            cancellationToken);
     }
 
     /// <inheritdoc />
@@ -187,6 +244,26 @@ public sealed class SipsorceryRealtimeTransportSession : IRealtimeTransportSessi
                         break;
                     case SignalingMessageKind.Pong:
                         OnPongReceived();
+                        break;
+                    case SignalingMessageKind.Settings:
+                        RaiseControlEvent(
+                            SettingsReceived,
+                            ControlPayloadCodec.DecodeAudioDetectionSettings(message.ControlPayload.Span));
+                        break;
+                    case SignalingMessageKind.SettingsAck:
+                        RaiseControlEvent(
+                            SettingsAckReceived,
+                            ControlPayloadCodec.DecodeAudioDetectionSettings(message.ControlPayload.Span));
+                        break;
+                    case SignalingMessageKind.CryState:
+                        RaiseControlEvent(
+                            CryStateReceived,
+                            ControlPayloadCodec.DecodeCrySignal(message.ControlPayload.Span));
+                        break;
+                    case SignalingMessageKind.CryStateAck:
+                        RaiseControlEvent(
+                            CryStateAckReceived,
+                            ControlPayloadCodec.DecodeCrySignal(message.ControlPayload.Span));
                         break;
                     case SignalingMessageKind.Bye:
                         FailSession(SignalingErrors.MediaFlowLost());
@@ -276,6 +353,47 @@ public sealed class SipsorceryRealtimeTransportSession : IRealtimeTransportSessi
         }
 
         HeartbeatReceived?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void RaiseControlEvent<T>(EventHandler<T>? handler, T value)
+    {
+        if (Volatile.Read(ref _closing) != 0 || State is not RealtimeTransportState.Connected)
+        {
+            return;
+        }
+
+        handler?.Invoke(this, value);
+    }
+
+    private void EnsureConnected()
+    {
+        if (State is not RealtimeTransportState.Connected)
+        {
+            throw new RealtimeTransportClosedException("Transport-сессия не готова к отправке control-сообщения.");
+        }
+    }
+
+    private async Task SendControlFrameAsync(
+        Func<CancellationToken, Task> send,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await send(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            // Обрыв signaling-канала при отправке control-сообщения — потеря media flow:
+            // переводим сессию в Failed и пробрасываем контрактное исключение закрытой сессии.
+            FailSession(SignalingErrors.MediaFlowLost());
+            throw new RealtimeTransportClosedException(
+                "Control-сообщение не отправлено: signaling-канал потерян.",
+                exception);
+        }
     }
 
     private void OnRtpPacketReceived(IPEndPoint remoteEndPoint, SDPMediaTypesEnum mediaType, RTPPacket rtpPacket)

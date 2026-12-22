@@ -19,7 +19,19 @@ public enum SignalingMessageKind
     Bye = 5,
 
     /// <summary>Типизированный отказ peer-а.</summary>
-    Error = 6
+    Error = 6,
+
+    /// <summary>Снимок настроек определения звука Parent → Child.</summary>
+    Settings = 7,
+
+    /// <summary>Подтверждение Child-ом полученных настроек.</summary>
+    SettingsAck = 8,
+
+    /// <summary>Состояние ИИ-детектора плача Child.</summary>
+    CryState = 9,
+
+    /// <summary>Подтверждение Parent-ом состояния ИИ-детектора плача Child.</summary>
+    CryStateAck = 10
 }
 
 /// <summary>
@@ -69,4 +81,16 @@ public sealed class SignalingMessage
 
     internal static SignalingMessage CreateError(SignalingWireError wireError) =>
         new(SignalingMessageKind.Error, null, ReadOnlyMemory<byte>.Empty, wireError);
+
+    internal static SignalingMessage CreateSettings(ReadOnlyMemory<byte> payload) =>
+        new(SignalingMessageKind.Settings, null, payload, null);
+
+    internal static SignalingMessage CreateSettingsAck(ReadOnlyMemory<byte> payload) =>
+        new(SignalingMessageKind.SettingsAck, null, payload, null);
+
+    internal static SignalingMessage CreateCryState(ReadOnlyMemory<byte> payload) =>
+        new(SignalingMessageKind.CryState, null, payload, null);
+
+    internal static SignalingMessage CreateCryStateAck(ReadOnlyMemory<byte> payload) =>
+        new(SignalingMessageKind.CryStateAck, null, payload, null);
 }
