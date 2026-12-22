@@ -52,6 +52,8 @@ public sealed class PairingActivity : PermissionActivity
 
     private TextView? _status;
     private TextView? _step;
+    private ProgressBar? _stepProgress;
+    private View? _stepperCard;
     private TextView? _note;
     private TextView? _error;
     private ProgressBar? _progress;
@@ -194,6 +196,8 @@ public sealed class PairingActivity : PermissionActivity
     {
         _status = FindViewById<TextView>(Resource.Id.pairing_status);
         _step = FindViewById<TextView>(Resource.Id.pairing_step);
+        _stepProgress = FindViewById<ProgressBar>(Resource.Id.pairing_step_progress);
+        _stepperCard = FindViewById<View>(Resource.Id.pairing_stepper_card);
         _note = FindViewById<TextView>(Resource.Id.pairing_note);
         _error = FindViewById<TextView>(Resource.Id.pairing_error);
         _progress = FindViewById<ProgressBar>(Resource.Id.pairing_progress);
@@ -697,9 +701,9 @@ public sealed class PairingActivity : PermissionActivity
 
         _status!.Text = GetString(MapStatusString(state));
         var step = MapStep(state);
+        var showStep = step is not null && state is not PairingFlowState.Completed and not PairingFlowState.Failed;
         if (_step is not null)
         {
-            var showStep = step is not null && state is not PairingFlowState.Completed and not PairingFlowState.Failed;
             _step.Visibility = showStep ? ViewStates.Visible : ViewStates.Gone;
             if (showStep)
             {
@@ -708,6 +712,21 @@ public sealed class PairingActivity : PermissionActivity
                     GetString(Resource.String.pairing_step_format),
                     step!.Value.Number,
                     step.Value.Total);
+            }
+        }
+
+        if (_stepperCard is not null)
+        {
+            _stepperCard.Visibility = showStep ? ViewStates.Visible : ViewStates.Gone;
+        }
+
+        if (_stepProgress is not null)
+        {
+            _stepProgress.Visibility = showStep ? ViewStates.Visible : ViewStates.Gone;
+            if (showStep)
+            {
+                _stepProgress.Max = step!.Value.Total;
+                _stepProgress.Progress = step.Value.Number;
             }
         }
 

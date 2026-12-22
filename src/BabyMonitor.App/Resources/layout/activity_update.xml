@@ -46,11 +46,12 @@
                 android:id="@+id/update_progress"
                 style="?android:attr/progressBarStyleHorizontal"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
+                android:layout_height="12dp"
+                android:layout_marginTop="12dp"
                 android:importantForAccessibility="no"
                 android:indeterminate="false"
                 android:max="100"
+                android:progressTint="@color/primary"
                 android:visibility="gone" />
 
             <TextView

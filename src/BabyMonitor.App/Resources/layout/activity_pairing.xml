@@ -16,16 +16,38 @@
             android:layout_height="wrap_content"
             android:accessibilityLiveRegion="polite"
             android:text="@string/pairing_state_idle"
-            android:textAppearance="@style/TextAppearance.BabyMonitor.Headline" />
+            android:textAppearance="@style/TextAppearance.BabyMonitor.Headline"
+            android:textSize="28sp" />
 
-        <!-- Пошаговая подсказка для сценария двух телефонов; скрывается на Completed/Failed. -->
-        <TextView
-            android:id="@+id/pairing_step"
+        <!-- Пошаговый stepper для сценария двух телефонов; скрывается на Completed/Failed. -->
+        <LinearLayout
+            android:id="@+id/pairing_stepper_card"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:accessibilityLiveRegion="polite"
-            android:textAppearance="@style/TextAppearance.BabyMonitor.Caption" />
+            android:layout_marginTop="14dp"
+            android:background="@drawable/bg_card"
+            android:orientation="vertical"
+            android:padding="16dp">
+
+            <TextView
+                android:id="@+id/pairing_step"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:accessibilityLiveRegion="polite"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Title" />
+
+            <ProgressBar
+                android:id="@+id/pairing_step_progress"
+                style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="match_parent"
+                android:layout_height="8dp"
+                android:layout_marginTop="10dp"
+                android:importantForAccessibility="no"
+                android:indeterminate="false"
+                android:max="2"
+                android:progress="1"
+                android:progressTint="@color/primary" />
+        </LinearLayout>
 
         <TextView
             android:id="@+id/pairing_note"

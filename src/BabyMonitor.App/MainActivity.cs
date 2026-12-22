@@ -28,6 +28,8 @@ public sealed class MainActivity : PermissionActivity
 
     private CancellationTokenSource? _autoCheckCts;
     private Task? _autoCheckTask;
+    private bool _autoCheckStarted;
+    private bool _skipAutoUpdateOnResume;
     private readonly EventHandler _modelChangedHandler;
     private readonly CancellationTokenSource _lifetime = new();
     private AndroidForegroundSessionHost? _sessionHost;
@@ -52,6 +54,8 @@ public sealed class MainActivity : PermissionActivity
         FindViewById<View>(Resource.Id.role_child)!.Click += (_, _) => OpenPairing(DeviceRole.Child);
         FindViewById<View>(Resource.Id.role_parent)!.Click += (_, _) => OpenPairing(DeviceRole.Parent);
         FindViewById<Button>(Resource.Id.updates_button)!.Click += (_, _) => OpenUpdates();
+        FindViewById<Button>(Resource.Id.main_help_button)!.Click += (_, _) => OpenTutorial();
+        FindViewById<Button>(Resource.Id.main_tutorial_button)!.Click += (_, _) => OpenTutorial();
 
         _activeSession = FindViewById<View>(Resource.Id.main_active_session);
         _activeSessionText = FindViewById<TextView>(Resource.Id.main_active_session_text);
@@ -61,7 +65,11 @@ public sealed class MainActivity : PermissionActivity
         _sessionModel = composition.Model;
         _sessionModel.Changed += _modelChangedHandler;
 
-        StartAutoUpdateCheck();
+        if (savedInstanceState is null && TutorialSettingsStore.TryConsumeFirstRun(this))
+        {
+            _skipAutoUpdateOnResume = true;
+            OpenTutorial();
+        }
     }
 
     /// <inheritdoc />
@@ -69,6 +77,13 @@ public sealed class MainActivity : PermissionActivity
     {
         base.OnResume();
         RefreshActiveSession();
+        if (_skipAutoUpdateOnResume)
+        {
+            _skipAutoUpdateOnResume = false;
+            return;
+        }
+
+        StartAutoUpdateCheck();
     }
 
     /// <inheritdoc />
@@ -112,6 +127,11 @@ public sealed class MainActivity : PermissionActivity
         }
 
         StartActivity(intent);
+    }
+
+    private void OpenTutorial()
+    {
+        StartActivity(new Intent(this, typeof(TutorialActivity)));
     }
 
     /// <summary>
@@ -197,12 +217,18 @@ public sealed class MainActivity : PermissionActivity
     /// </summary>
     private void StartAutoUpdateCheck()
     {
+        if (_autoCheckStarted)
+        {
+            return;
+        }
+
         var updates = (Application as BabyMonitorApplication)?.Updates;
         if (updates is null || !updates.AutoCheckEnabled)
         {
             return;
         }
 
+        _autoCheckStarted = true;
         _autoCheckCts = new CancellationTokenSource();
         _autoCheckTask = RunAutoUpdateCheckAsync(updates, _autoCheckCts.Token);
     }

@@ -41,6 +41,7 @@ public sealed class ScreenRedesignTests
         "MonitoringActivity.cs",
         "DiagnosticsActivity.cs",
         "UpdateActivity.cs",
+        "TutorialActivity.cs",
     ];
 
     [Fact]
@@ -233,75 +234,42 @@ public sealed class ScreenRedesignTests
     }
 
     [Fact]
-    public void Главные_карточки_ролей_кликабельны()
-    {
-        foreach (var (cardId, hintId, expectedBackground) in new[]
-        {
-            ("@+id/role_child", "@+id/role_child_hint", "@drawable/bg_role_child"),
-            ("@+id/role_parent", "@+id/role_parent_hint", "@drawable/bg_role_parent"),
-        })
-        {
-            var document = LoadLayout("activity_main.xml");
-            var card = document.Descendants().SingleOrDefault(element =>
-                string.Equals((string?)element.Attribute(AndroidNamespace + "id"), cardId, StringComparison.Ordinal));
-
-            Assert.True(card is not null, $"activity_main.xml: не найден элемент с android:id=\"{cardId}\".");
-
-            var clickable = (string?)card!.Attribute(AndroidNamespace + "clickable");
-            Assert.True(
-                string.Equals(clickable, "true", StringComparison.Ordinal),
-                $"{cardId}: android:clickable=\"{clickable ?? "<не задано>"}\" — ожидалось true.");
-
-            var background = (string?)card.Attribute(AndroidNamespace + "background");
-            Assert.True(
-                string.Equals(background, expectedBackground, StringComparison.Ordinal),
-                $"{cardId}: android:background=\"{background ?? "<не задано>"}\" — ожидался {expectedBackground}.");
-
-            var hint = document.Descendants().SingleOrDefault(element =>
-                string.Equals((string?)element.Attribute(AndroidNamespace + "id"), hintId, StringComparison.Ordinal));
-            Assert.True(hint is not null, $"activity_main.xml: не найден TextView с android:id=\"{hintId}\".");
-
-            Assert.True(
-                card.Descendants().Contains(hint!),
-                $"{cardId}: TextView {hintId} должен находиться внутри карточки.");
-        }
-    }
-
-    [Fact]
-    public void Карточки_ролей_не_содержат_contentDescription_и_читают_hint()
+    public void Главные_карточки_ролей_кликабельны_и_без_постоянных_подсказок()
     {
         var document = LoadLayout("activity_main.xml");
 
-        foreach (var (cardId, titleId, titleText, hintId, hintText) in new[]
+        foreach (var (cardId, titleId, titleText, expectedBackground) in new[]
         {
-            ("@+id/role_child", "@+id/role_child_title", "@string/role_child_button", "@+id/role_child_hint", "@string/role_child_hint"),
-            ("@+id/role_parent", "@+id/role_parent_title", "@string/role_parent_button", "@+id/role_parent_hint", "@string/role_parent_hint"),
+            ("@+id/role_child", "@+id/role_child_title", "@string/role_child_button", "@drawable/bg_role_child"),
+            ("@+id/role_parent", "@+id/role_parent_title", "@string/role_parent_button", "@drawable/bg_role_parent"),
         })
         {
             var card = FindById(document, cardId);
             Assert.True(card is not null, $"activity_main.xml: не найден элемент с android:id=\"{cardId}\".");
-
             Assert.Null(card!.Attribute(AndroidNamespace + "contentDescription"));
 
-            var clickable = (string?)card.Attribute(AndroidNamespace + "clickable");
-            Assert.True(
-                string.Equals(clickable, "true", StringComparison.Ordinal),
-                $"{cardId}: android:clickable=\"{clickable ?? "<не задано>"}\" — ожидалось true.");
-
-            var focusable = (string?)card.Attribute(AndroidNamespace + "focusable");
-            Assert.True(
-                string.Equals(focusable, "true", StringComparison.Ordinal),
-                $"{cardId}: android:focusable=\"{focusable ?? "<не задано>"}\" — ожидалось true.");
+            Assert.Equal("true", (string?)card.Attribute(AndroidNamespace + "clickable"));
+            Assert.Equal("true", (string?)card.Attribute(AndroidNamespace + "focusable"));
+            Assert.Equal(expectedBackground, (string?)card.Attribute(AndroidNamespace + "background"));
 
             var title = FindById(document, titleId);
             Assert.True(title is not null, $"activity_main.xml: не найден TextView с android:id=\"{titleId}\".");
             Assert.True(card.Descendants().Contains(title!), $"{cardId}: TextView {titleId} должен находиться внутри карточки.");
             Assert.Equal(titleText, (string?)title!.Attribute(AndroidNamespace + "text"));
+        }
 
-            var hint = FindById(document, hintId);
-            Assert.True(hint is not null, $"activity_main.xml: не найден TextView с android:id=\"{hintId}\".");
-            Assert.True(card.Descendants().Contains(hint!), $"{cardId}: TextView {hintId} должен находиться внутри карточки.");
-            Assert.Equal(hintText, (string?)hint!.Attribute(AndroidNamespace + "text"));
+        foreach (var forbiddenId in new[]
+        {
+            "@+id/onboarding_card",
+            "@+id/onboarding_title",
+            "@+id/onboarding_body",
+            "@+id/role_note",
+            "@+id/role_child_hint",
+            "@+id/role_parent_hint",
+            "@+id/media_note",
+        })
+        {
+            Assert.Null(FindById(document, forbiddenId));
         }
     }
 

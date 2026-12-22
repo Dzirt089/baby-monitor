@@ -1,6 +1,24 @@
 <resources>
     <string name="app_name">Радионяня</string>
 
+    <string name="main_help_button">?</string>
+    <string name="cd_main_help">Обучение и помощь</string>
+    <string name="main_tutorial_button">Обучение</string>
+    <string name="tutorial_title">Обучение</string>
+    <string name="cd_tutorial_back">Вернуться к выбору роли</string>
+    <string name="tutorial_step_format">Шаг {0} из {1}</string>
+    <string name="tutorial_back">Назад</string>
+    <string name="tutorial_next">Далее</string>
+    <string name="tutorial_done">Понятно</string>
+    <string name="tutorial_step1_title">Два телефона</string>
+    <string name="tutorial_step1_body">Один телефон — у ребёнка, второй — у родителя. Оба должны быть в одной Wi-Fi-сети. Без аккаунта и облака: звук идёт напрямую и не записывается.</string>
+    <string name="tutorial_step2_title">Выберите роль</string>
+    <string name="tutorial_step2_body">На детском телефоне выберите «Я ребёнок» — он только слушает комнату. На своём телефоне выберите «Я родитель» — он только воспроизводит звук.</string>
+    <string name="tutorial_step3_title">Сопряжение по QR</string>
+    <string name="tutorial_step3_body">Откройте сопряжение на обоих телефонах и отсканируйте QR-код. Сверьте одинаковый код на экранах и подтвердите — устройства запомнят друг друга.</string>
+    <string name="tutorial_step4_title">Мониторинг и тревога</string>
+    <string name="tutorial_step4_body">Нажмите «Запустить мониторинг». Если связь пропадёт, родительский телефон подаст тревогу — нажмите «Понял», чтобы её отключить. Приложение не является медицинским изделием.</string>
+
     <string name="onboarding_title">Как это работает</string>
     <string name="onboarding_body">Нужны два телефона в одной Wi-Fi-сети. Телефон у ребёнка слушает комнату и передаёт звук, ваш телефон его воспроизводит. Сначала выберите роль на каждом телефоне и сопряжите их по QR-коду. Без аккаунта и облака: звук идёт напрямую по Wi-Fi и не записывается. Приложение не является медицинским изделием и не заменяет наблюдение взрослого.</string>
 

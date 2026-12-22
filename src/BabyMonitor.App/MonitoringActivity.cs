@@ -54,6 +54,7 @@ public sealed class MonitoringActivity : PermissionActivity
     private View? _audioLevelSection;
     private TextView? _audioLevelLabel;
     private ProgressBar? _audioLevel;
+    private LevelRingView? _audioLevelRing;
     private View? _sensitivitySection;
     private SeekBar? _sensitivity;
     private TextView? _sensitivityValue;
@@ -128,6 +129,7 @@ public sealed class MonitoringActivity : PermissionActivity
         _audioLevelSection = FindViewById<View>(Resource.Id.monitoring_audio_level_section);
         _audioLevelLabel = FindViewById<TextView>(Resource.Id.monitoring_audio_level_label);
         _audioLevel = FindViewById<ProgressBar>(Resource.Id.monitoring_audio_level);
+        _audioLevelRing = FindViewById<LevelRingView>(Resource.Id.monitoring_audio_level_ring);
         _start = FindViewById<Button>(Resource.Id.monitoring_start);
         _stop = FindViewById<Button>(Resource.Id.monitoring_stop);
         _acknowledgeAlarm = FindViewById<Button>(Resource.Id.monitoring_acknowledge_alarm);
@@ -902,10 +904,24 @@ public sealed class MonitoringActivity : PermissionActivity
         if (showAudioLevel)
         {
             var audioLevelPercent = Math.Clamp(media?.AudioLevelPercent ?? 0, 0, 100);
-            if (_audioLevel is not null && _lastAudioLevelPercent != audioLevelPercent)
+            if (_audioLevel is not null)
+            {
+                _audioLevel.Visibility = _role == DeviceRole.Parent ? ViewStates.Visible : ViewStates.Gone;
+                if (_lastAudioLevelPercent != audioLevelPercent)
+                {
+                    _audioLevel.Progress = audioLevelPercent;
+                }
+            }
+
+            if (_audioLevelRing is not null)
+            {
+                _audioLevelRing.Visibility = _role == DeviceRole.Child ? ViewStates.Visible : ViewStates.Gone;
+                _audioLevelRing.SetLevel(audioLevelPercent);
+            }
+
+            if (_lastAudioLevelPercent != audioLevelPercent)
             {
                 _lastAudioLevelPercent = audioLevelPercent;
-                _audioLevel.Progress = audioLevelPercent;
             }
 
             if (_audioLevelLabel is not null)

@@ -10,65 +10,77 @@
         android:orientation="vertical"
         android:padding="24dp">
 
-        <TextView
-            android:id="@+id/monitoring_status"
+        <!-- Hero-карточка статуса: крупное состояние, тревога и действие «Понял». -->
+        <LinearLayout
+            android:id="@+id/monitoring_hero_card"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:accessibilityLiveRegion="polite"
-            android:text="@string/monitoring_state_initial"
-            android:textAppearance="@style/TextAppearance.BabyMonitor.Headline" />
+            android:background="@drawable/bg_card"
+            android:orientation="vertical"
+            android:padding="20dp">
 
-        <ProgressBar
-            android:id="@+id/monitoring_progress"
-            style="?android:attr/progressBarStyleHorizontal"
-            android:contentDescription="@string/monitoring_progress_cd"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:indeterminate="true"
-            android:visibility="gone" />
+            <TextView
+                android:id="@+id/monitoring_status"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:accessibilityLiveRegion="polite"
+                android:text="@string/monitoring_state_initial"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Headline" />
 
-        <TextView
-            android:id="@+id/monitoring_error"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:accessibilityLiveRegion="polite"
-            android:textAppearance="@style/TextAppearance.BabyMonitor.Body"
-            android:textColor="@color/monitoring_error_color"
-            android:visibility="gone" />
+            <ProgressBar
+                android:id="@+id/monitoring_progress"
+                style="?android:attr/progressBarStyleHorizontal"
+                android:contentDescription="@string/monitoring_progress_cd"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:indeterminate="true"
+                android:visibility="gone" />
 
-        <!-- F25: при активной сессии другой роли Start заблокирован — показываем понятное пояснение. -->
-        <TextView
-            android:id="@+id/monitoring_notice"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:accessibilityLiveRegion="polite"
-            android:textAppearance="@style/TextAppearance.BabyMonitor.Body"
-            android:visibility="gone" />
+            <TextView
+                android:id="@+id/monitoring_error"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:accessibilityLiveRegion="polite"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Body"
+                android:textColor="@color/monitoring_error_color"
+                android:visibility="gone" />
 
-        <!-- Parent подтверждает тревогу без шторки уведомлений: кнопка видна только при активной тревоге. -->
-        <Button
-            android:id="@+id/monitoring_acknowledge_alarm"
-            style="@style/Widget.BabyMonitor.Button.Primary"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:contentDescription="@string/cd_monitoring_acknowledge_alarm"
-            android:text="@string/monitoring_acknowledge_alarm"
-            android:visibility="gone" />
+            <!-- F25: при активной сессии другой роли Start заблокирован — показываем понятное пояснение. -->
+            <TextView
+                android:id="@+id/monitoring_notice"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:accessibilityLiveRegion="polite"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Body"
+                android:visibility="gone" />
 
-        <!-- Путь из тупика при запрещённом разрешении: показывается только при permission denied. -->
-        <Button
-            android:id="@+id/monitoring_permission_settings"
-            style="@style/Widget.BabyMonitor.Button.Secondary"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:contentDescription="@string/cd_monitoring_open_settings"
-            android:text="@string/monitoring_open_settings"
-            android:visibility="gone" />
+            <!-- Parent подтверждает тревогу без шторки уведомлений: кнопка видна только при активной тревоге. -->
+            <Button
+                android:id="@+id/monitoring_acknowledge_alarm"
+                style="@style/Widget.BabyMonitor.Button.Primary"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:contentDescription="@string/cd_monitoring_acknowledge_alarm"
+                android:minHeight="64dp"
+                android:text="@string/monitoring_acknowledge_alarm"
+                android:textSize="20sp"
+                android:visibility="gone" />
+
+            <!-- Путь из тупика при запрещённом разрешении: показывается только при permission denied. -->
+            <Button
+                android:id="@+id/monitoring_permission_settings"
+                style="@style/Widget.BabyMonitor.Button.Secondary"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:contentDescription="@string/cd_monitoring_open_settings"
+                android:text="@string/monitoring_open_settings"
+                android:visibility="gone" />
+        </LinearLayout>
 
         <!-- Индикатор уровня звука (Phase 1.2, D8/F24): Parent — уровень воспроизводимого звука, Child — локальный уровень захвата. -->
         <LinearLayout
@@ -78,7 +90,7 @@
             android:layout_marginTop="16dp"
             android:background="@drawable/bg_card"
             android:orientation="vertical"
-            android:padding="@dimen/card_padding"
+            android:padding="20dp"
             android:visibility="gone">
 
             <TextView
@@ -86,14 +98,14 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:text="@string/monitoring_audio_level_label"
-                android:textAppearance="@style/TextAppearance.BabyMonitor.Body" />
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Title" />
 
             <ProgressBar
                 android:id="@+id/monitoring_audio_level"
                 style="?android:attr/progressBarStyleHorizontal"
                 android:layout_width="match_parent"
                 android:layout_height="@dimen/level_meter_height"
-                android:layout_marginTop="8dp"
+                android:layout_marginTop="12dp"
                 android:importantForAccessibility="no"
                 android:indeterminate="false"
                 android:max="100"
@@ -102,6 +114,15 @@
                 android:padding="0dp"
                 android:progress="0"
                 android:progressDrawable="@drawable/level_meter" />
+
+            <BabyMonitor.App.LevelRingView
+                android:id="@+id/monitoring_audio_level_ring"
+                android:layout_width="168dp"
+                android:layout_height="168dp"
+                android:layout_gravity="center_horizontal"
+                android:layout_marginTop="12dp"
+                android:importantForAccessibility="no"
+                android:visibility="gone" />
         </LinearLayout>
 
         <!-- D13: чувствительность детектора громкости Parent. Секция видна только роли Parent. -->

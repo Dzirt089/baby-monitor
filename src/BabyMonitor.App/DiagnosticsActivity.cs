@@ -364,8 +364,10 @@ public sealed class DiagnosticsActivity : PermissionActivity
                         : Resource.String.monitoring_role_parent),
                     device.FingerprintShort,
                     device.PairedAt.ToLocalTime().ToString("g", CultureInfo.CurrentCulture)),
-                TextSize = 14
+                TextSize = 15
             };
+            item.SetPadding(0, 10, 0, 10);
+            item.SetLineSpacing(0f, 1.15f);
             _trustedList.AddView(item);
         }
     }
