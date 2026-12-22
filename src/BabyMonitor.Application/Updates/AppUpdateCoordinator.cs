@@ -1,4 +1,3 @@
-using BabyMonitor.Application.Abstractions.Connectivity;
 using BabyMonitor.Application.Results;
 using BabyMonitor.Domain.Updates;
 
@@ -6,8 +5,9 @@ namespace BabyMonitor.Application.Updates;
 
 /// <summary>
 /// Application use case проверки и установки обновлений приложения (009, ADR-0012):
-/// Wi-Fi-only gate, суточный throttle автопроверки, сравнение versionCode, скачивание и установка
-/// через порты. Не содержит HTTP/Android/JSON-деталей; секреты и PII не логируются.
+/// проверка и скачивание по любой сети (Wi-Fi, Ethernet или мобильная), суточный throttle
+/// автопроверки, сравнение versionCode, скачивание и установка через порты. Не содержит
+/// HTTP/Android/JSON-деталей; секреты и PII не логируются.
 /// </summary>
 /// <remarks>
 /// Операции сериализованы: повторный вызов во время активной проверки/установки возвращает
@@ -23,7 +23,6 @@ public sealed class AppUpdateCoordinator
     private readonly IUpdateInstaller _installer;
     private readonly IAppVersionProvider _versionProvider;
     private readonly IUpdateSettingsStore _settings;
-    private readonly IConnectivityMonitor _connectivity;
     private readonly TimeProvider _timeProvider;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
@@ -33,7 +32,6 @@ public sealed class AppUpdateCoordinator
     /// <param name="installer">Установщик APK (проверка подписи/versionCode, PackageInstaller).</param>
     /// <param name="versionProvider">Провайдер установленной версии и packageId.</param>
     /// <param name="settings">Сохранённые настройки автообновления (enabled, lastCheck).</param>
-    /// <param name="connectivity">Порт состояния сети для Wi-Fi gate.</param>
     /// <param name="timeProvider">Инжектированное время (fake в тестах, throttle 24h).</param>
     /// <exception cref="ArgumentNullException">Любой обязательный порт равен null.</exception>
     public AppUpdateCoordinator(
@@ -42,7 +40,6 @@ public sealed class AppUpdateCoordinator
         IUpdateInstaller installer,
         IAppVersionProvider versionProvider,
         IUpdateSettingsStore settings,
-        IConnectivityMonitor connectivity,
         TimeProvider timeProvider)
     {
         ArgumentNullException.ThrowIfNull(source);
@@ -50,7 +47,6 @@ public sealed class AppUpdateCoordinator
         ArgumentNullException.ThrowIfNull(installer);
         ArgumentNullException.ThrowIfNull(versionProvider);
         ArgumentNullException.ThrowIfNull(settings);
-        ArgumentNullException.ThrowIfNull(connectivity);
         ArgumentNullException.ThrowIfNull(timeProvider);
 
         _source = source;
@@ -58,15 +54,15 @@ public sealed class AppUpdateCoordinator
         _installer = installer;
         _versionProvider = versionProvider;
         _settings = settings;
-        _connectivity = connectivity;
         _timeProvider = timeProvider;
     }
 
     /// <summary>
     /// Проверяет наличие обновления. Для <see cref="AppUpdateCheckTrigger.Automatic"/> учитывает
     /// выключенную автопроверку (disabled) и суточный throttle; ручная проверка их игнорирует.
-    /// Wi-Fi gate проверяется после throttle; успешная проверка (включая «обновлений нет»)
-    /// обновляет <see cref="IUpdateSettingsStore.LastSuccessfulCheckAt"/>.
+    /// Проверка доступна по любой сети; при отсутствии интернета HTTP-слой возвращает сетевую
+    /// ошибку. Успешная проверка (включая «обновлений нет») обновляет
+    /// <see cref="IUpdateSettingsStore.LastSuccessfulCheckAt"/>.
     /// </summary>
     /// <param name="trigger">Причина проверки: ручная или автоматическая.</param>
     /// <param name="cancellationToken">Отмена проверки.</param>
@@ -106,15 +102,9 @@ public sealed class AppUpdateCoordinator
                 if (lastCheckAt is not null
                     && _timeProvider.GetUtcNow() - lastCheckAt.Value < AutoCheckInterval)
                 {
-                    // Throttle проверяется до Wi-Fi gate: авто-проверка просто пропускается.
+                    // Throttle проверяется до обращения к источнику: авто-проверка просто пропускается.
                     return Result<AppUpdateInfo?>.SuccessNullable(null);
                 }
-            }
-
-            var networkError = await CheckLanNetworkAsync(cancellationToken);
-            if (networkError is not null)
-            {
-                return Result<AppUpdateInfo?>.Failure(networkError);
             }
 
             var manifestResult = await _source.GetLatestManifestAsync(cancellationToken);
@@ -155,8 +145,9 @@ public sealed class AppUpdateCoordinator
     }
 
     /// <summary>
-    /// Скачивает и устанавливает обновление по манифесту: Wi-Fi gate, downloader (SHA-256/size),
-    /// затем installer (signature/PackageInstaller). Ошибки портов пробрасываются как есть.
+    /// Скачивает и устанавливает обновление по манифесту: downloader (SHA-256/size), затем
+    /// installer (signature/PackageInstaller). Сеть может быть любой (Wi-Fi, Ethernet, мобильная);
+    /// ошибки портов пробрасываются как есть.
     /// </summary>
     /// <param name="manifest">Манифест обновления, полученный из <see cref="CheckAsync"/>.</param>
     /// <param name="progress">Прогресс загрузки 0..1 либо null.</param>
@@ -178,12 +169,6 @@ public sealed class AppUpdateCoordinator
 
         try
         {
-            var networkError = await CheckLanNetworkAsync(cancellationToken);
-            if (networkError is not null)
-            {
-                return Result.Failure(networkError);
-            }
-
             var downloaded = await _downloader.DownloadAsync(manifest, progress, cancellationToken);
             if (!downloaded.IsSuccess)
             {
@@ -202,23 +187,6 @@ public sealed class AppUpdateCoordinator
         {
             _gate.Release();
         }
-    }
-
-    private async Task<Error?> CheckLanNetworkAsync(CancellationToken cancellationToken)
-    {
-        var snapshot = await _connectivity.GetSnapshotAsync(cancellationToken);
-        if (!snapshot.IsSuccess)
-        {
-            return new Error(
-                AppUpdateErrorCodes.Network,
-                "Не удалось проверить состояние сети.");
-        }
-
-        return snapshot.Value.HasLanNetwork
-            ? null
-            : new Error(
-                AppUpdateErrorCodes.NoWifi,
-                "Обновления доступны только по Wi-Fi.");
     }
 
     private static Error BusyError() => new(

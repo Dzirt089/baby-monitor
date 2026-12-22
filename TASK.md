@@ -228,5 +228,19 @@ F09/F42/D13/D14 — Task 24).
 `Одобрение плана: 2026-12-22, владелец: «Закоммить и запушь эти изменения, выпусти новый релиз и проследи чтобы он выпустился» — спека docs/superpowers/specs/2026-12-22-release-0.7.6-design.md и план docs/superpowers/plans/2026-12-22-release-0.7.6.md одобрены.`
 
 - 2026-12-22 — релиз 0.7.6 (versionCode 706): в CHANGELOG перенесены дизайн Calm Night и обучение,
-  версия поднята в Directory.Build.props, README/roadmap обновлены; далее локальные проверки,
-  коммит/пуш, зелёный CI, тег v0.7.6 и контроль Release workflow.
+  версия поднята в Directory.Build.props, README/roadmap обновлены; дополнительно в 0.7.6 включены
+  обновления по мобильной сети (Wi-Fi-only gate удалён). Далее локальные проверки, коммит/пуш,
+  зелёный CI, тег v0.7.6 и контроль Release workflow.
+
+## Обновления по мобильной сети (2026-12-22)
+
+`Одобрение плана: 2026-12-22, владелец: «Добавь скачивание обновлений и по мобильной сети, а то требует только Wi-Fi» — спека docs/superpowers/specs/2026-12-22-updates-mobile-network-design.md и план docs/superpowers/plans/2026-12-22-updates-mobile-network.md одобрены.`
+
+- 2026-12-22 — Wi-Fi-only gate проверки и скачивания обновлений заменён на любую сеть
+  (Wi-Fi/Ethernet/мобильная); при отсутствии интернета ошибка приходит из HTTP-слоя как
+  `updates.network`. Удалены зависимость `AppUpdateCoordinator` от `IConnectivityMonitor` и код
+  `AppUpdateErrorCodes.NoWifi`; обновлены `UpdateComposition`, строки `update_auto_check` /
+  `update_network_note`, `AppUpdateCoordinatorTests` (RED→GREEN), ADR-0012, spec/plan/tasks 009,
+  README и roadmap. Локально: build Release 0 warnings/0 errors, тесты 1198/1198, format-check на
+  копии без `global.json` — exit 0, уязвимых пакетов нет, `git diff --check` чист; фикс входит в
+  релиз 0.7.6.

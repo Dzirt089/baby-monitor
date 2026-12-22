@@ -9,9 +9,9 @@
     sha256, sizeBytes, notes, publishedAt.
   - Порты: IAppUpdateSource (fetch manifest), IUpdatePackageDownloader (download+sha/size verify),
     IUpdateInstaller (signature verify + PackageInstaller), IAppVersionProvider,
-    IUpdateSettingsStore (autoCheck enabled, lastCheckAt), IConnectivityMonitor (existing).
-  - AppUpdateCoordinator: CheckAsync(trigger Manual/Auto), DownloadAndInstallAsync; Wi-Fi gate,
-    24h throttle (TimeProvider), typed AppUpdateErrorCodes.
+    IUpdateSettingsStore (autoCheck enabled, lastCheckAt).
+  - AppUpdateCoordinator: CheckAsync(trigger Manual/Auto), DownloadAndInstallAsync; любая сеть
+    (Wi-Fi/Ethernet/мобильная), 24h throttle (TimeProvider), typed AppUpdateErrorCodes.
 - **Infrastructure**: GitHubReleaseUpdateSource (HttpClient GET manifest, JSON schema, HTTPS-only,
   timeout), ApkUpdateDownloader (stream to cache, incremental SHA-256, size limit), tests with fake
   HttpMessageHandler/temp files.
@@ -19,12 +19,12 @@
   AndroidApkUpdateInstaller: signature cert SHA-256 compare, PackageInstaller session, FileProvider,
   unknown-sources settings intent. Manifest permissions INTERNET/REQUEST_INSTALL_PACKAGES.
 - **App**: UpdateActivity + ViewModel; auto-check once per launch/day from MainActivity (background,
-  Wi-Fi only), dialog if update; button «Проверить обновления»; checkbox; composition wiring; strings.
+  по любой сети), dialog if update; button «Проверить обновления»; checkbox; composition wiring; strings.
 
 ## Поток
 
-Check: Wi-Fi? + throttle (auto) → HTTP manifest → schema/packageId validate → compare versionCode →
-Result<AppUpdateInfo>. Download: Wi-Fi → GET APK → temp file + SHA-256/size verify → installer.
+Check: throttle (auto) → HTTP manifest → schema/packageId validate → compare versionCode →
+Result<AppUpdateInfo>. Download: GET APK → temp file + SHA-256/size verify → installer.
 Install: signature/package/versionCode checks → PackageInstaller session → user confirmation → after
 install app restart (user).
 

@@ -6,9 +6,6 @@ namespace BabyMonitor.Application.Updates;
 /// </summary>
 public static class AppUpdateErrorCodes
 {
-    /// <summary>Нет Wi-Fi/LAN: обновления разрешены только по локальной сети (Wi-Fi gate).</summary>
-    public const string NoWifi = "updates.no_wifi";
-
     /// <summary>Сетевая ошибка проверки манифеста/загрузки (без деталей и URL с параметрами).</summary>
     public const string Network = "updates.network";
 

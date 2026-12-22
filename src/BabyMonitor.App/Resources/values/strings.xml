@@ -223,8 +223,8 @@
     <string name="update_status_failed">Не удалось выполнить операцию</string>
     <string name="update_check_button">Проверить обновления</string>
     <string name="update_install_button">Скачать и установить</string>
-    <string name="update_auto_check">Проверять автоматически раз в сутки (только Wi-Fi)</string>
-    <string name="update_network_note">Обновления скачиваются только по Wi-Fi; установку подтверждает пользователь.</string>
+    <string name="update_auto_check">Проверять автоматически раз в сутки</string>
+    <string name="update_network_note">Обновления скачиваются по Wi-Fi или мобильной сети; установку подтверждает пользователь.</string>
     <string name="update_progress_percent_format">Загрузка обновления: {0}%</string>
     <string name="cd_update_check">Проверить обновления</string>
     <string name="cd_update_install">Скачать и установить обновление</string>

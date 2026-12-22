@@ -201,8 +201,8 @@ approval на GitHub Free для private-репозитория недоступ
 До публичного распространения тестовые сборки выкладываются как **GitHub Releases** (репозиторий
 публичный по решению владельца) и устанавливаются на устройства вручную; в v0.5.0 добавляется
 встроенная проверка обновлений ([ADR-0012](docs/architecture/adr/0012-app-auto-update.md),
-[spec 009](.specify/specs/009-app-auto-update/spec.md)), ручная/автоматическая (раз в сутки, Wi-Fi-only,
-отключаемо) с проверкой SHA-256/подписи и установкой через PackageInstaller:
+[spec 009](.specify/specs/009-app-auto-update/spec.md)), ручная/автоматическая (раз в сутки, по любой
+сети — Wi-Fi или мобильной, отключаемо) с проверкой SHA-256/подписи и установкой через PackageInstaller:
 
 1. GitHub → Releases → нужная версия → скачать `io.github.dzirt089.babymonitor-Signed.apk` и
    `app-release.apk.sha256`.

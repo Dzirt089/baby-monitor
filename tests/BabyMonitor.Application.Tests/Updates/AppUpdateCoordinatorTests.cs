@@ -5,8 +5,9 @@ using BabyMonitor.Domain.Updates;
 namespace BabyMonitor.Application.Tests.Updates;
 
 /// <summary>
-/// Use case проверки/установки обновлений: сравнение версий, auto disabled/throttle, Wi-Fi-only,
-/// schema/packageId validation, lastCheck, download+install порядок, ошибки портов, busy, отмена.
+/// Use case проверки/установки обновлений: сравнение версий, auto disabled/throttle, работа без
+/// Wi-Fi (включая мобильную сеть), schema/packageId validation, lastCheck, download+install порядок,
+/// ошибки портов, busy, отмена.
 /// </summary>
 public sealed class AppUpdateCoordinatorTests
 {
@@ -26,15 +27,12 @@ public sealed class AppUpdateCoordinatorTests
 
         public FakeUpdateSettingsStore Settings { get; } = new();
 
-        public FakeUpdateConnectivityMonitor Connectivity { get; } = new();
-
         public AppUpdateCoordinator Create() => new(
             Source,
             Downloader,
             Installer,
             VersionProvider,
             Settings,
-            Connectivity,
             Time);
 
         public static AppUpdateManifest Manifest(
@@ -68,7 +66,6 @@ public sealed class AppUpdateCoordinatorTests
         Assert.Equal(manifest, info.Manifest);
         Assert.Equal(new AppVersion(100, "0.4.6"), info.CurrentVersion);
         Assert.Equal(1, harness.Source.Calls);
-        Assert.Equal(1, harness.Connectivity.Calls);
         Assert.Equal(harness.Time.GetUtcNow(), harness.Settings.LastSuccessfulCheckAt);
     }
 
@@ -89,11 +86,10 @@ public sealed class AppUpdateCoordinatorTests
     }
 
     [Fact]
-    public async Task Автопроверка_отключена_даёт_disabled_без_сети_и_источника()
+    public async Task Автопроверка_отключена_даёт_disabled_без_обращения_к_источнику()
     {
         var harness = new Harness();
         harness.Settings.AutoCheckEnabled = false;
-        harness.Connectivity.GoOffline();
         var coordinator = harness.Create();
 
         var result = await coordinator.CheckAsync(AppUpdateCheckTrigger.Automatic, CancellationToken.None);
@@ -101,15 +97,13 @@ public sealed class AppUpdateCoordinatorTests
         Assert.False(result.IsSuccess);
         Assert.Equal(AppUpdateErrorCodes.Disabled, result.Error!.Code);
         Assert.Equal(0, harness.Source.Calls);
-        Assert.Equal(0, harness.Connectivity.Calls);
     }
 
     [Fact]
-    public async Task Автопроверка_throttle_24h_пропускается_до_WiFi_gate()
+    public async Task Автопроверка_throttle_24h_пропускается_до_обращения_к_источнику()
     {
         var harness = new Harness();
         harness.Settings.LastSuccessfulCheckAt = harness.Time.GetUtcNow() - TimeSpan.FromHours(1);
-        harness.Connectivity.GoOffline();
         var coordinator = harness.Create();
 
         var result = await coordinator.CheckAsync(AppUpdateCheckTrigger.Automatic, CancellationToken.None);
@@ -117,23 +111,21 @@ public sealed class AppUpdateCoordinatorTests
         Assert.True(result.IsSuccess);
         Assert.Null(result.Value);
         Assert.Equal(0, harness.Source.Calls);
-        Assert.Equal(0, harness.Connectivity.Calls);
     }
 
     [Fact]
-    public async Task Автопроверка_после_24h_уже_проверяет_сеть()
+    public async Task Автопроверка_после_24h_проверяет_источник_без_WiFi()
     {
         var harness = new Harness();
         harness.Settings.LastSuccessfulCheckAt = harness.Time.GetUtcNow() - TimeSpan.FromHours(25);
-        harness.Connectivity.GoOffline();
+        harness.Source.Result = Result<AppUpdateManifest>.Success(Harness.Manifest());
         var coordinator = harness.Create();
 
         var result = await coordinator.CheckAsync(AppUpdateCheckTrigger.Automatic, CancellationToken.None);
 
-        Assert.False(result.IsSuccess);
-        Assert.Equal(AppUpdateErrorCodes.NoWifi, result.Error!.Code);
-        Assert.Equal(1, harness.Connectivity.Calls);
-        Assert.Equal(0, harness.Source.Calls);
+        Assert.True(result.IsSuccess);
+        Assert.NotNull(result.Value);
+        Assert.Equal(1, harness.Source.Calls);
     }
 
     [Fact]
@@ -155,17 +147,17 @@ public sealed class AppUpdateCoordinatorTests
     [Theory]
     [InlineData(AppUpdateCheckTrigger.Manual)]
     [InlineData(AppUpdateCheckTrigger.Automatic)]
-    public async Task Нет_WiFi_даёт_no_wifi(AppUpdateCheckTrigger trigger)
+    public async Task Проверка_обновлений_работает_без_WiFi(AppUpdateCheckTrigger trigger)
     {
         var harness = new Harness();
-        harness.Connectivity.GoOffline();
+        harness.Source.Result = Result<AppUpdateManifest>.Success(Harness.Manifest());
         var coordinator = harness.Create();
 
         var result = await coordinator.CheckAsync(trigger, CancellationToken.None);
 
-        Assert.False(result.IsSuccess);
-        Assert.Equal(AppUpdateErrorCodes.NoWifi, result.Error!.Code);
-        Assert.Equal(0, harness.Source.Calls);
+        Assert.True(result.IsSuccess);
+        Assert.NotNull(result.Value);
+        Assert.Equal(1, harness.Source.Calls);
     }
 
     [Fact]
@@ -264,21 +256,23 @@ public sealed class AppUpdateCoordinatorTests
     }
 
     [Fact]
-    public async Task DownloadAndInstall_нет_WiFi_даёт_no_wifi_без_загрузки()
+    public async Task DownloadAndInstall_работает_без_WiFi()
     {
         var harness = new Harness();
-        harness.Connectivity.GoOffline();
+        var manifest = Harness.Manifest();
+        var package = new DownloadedUpdatePackage(manifest, "/tmp/mobile-update.apk");
+        harness.Downloader.Result = Result<DownloadedUpdatePackage>.Success(package);
+        harness.Installer.Result = Result.Success();
         var coordinator = harness.Create();
 
         var result = await coordinator.DownloadAndInstallAsync(
-            Harness.Manifest(),
+            manifest,
             null,
             CancellationToken.None);
 
-        Assert.False(result.IsSuccess);
-        Assert.Equal(AppUpdateErrorCodes.NoWifi, result.Error!.Code);
-        Assert.Equal(0, harness.Downloader.Calls);
-        Assert.Equal(0, harness.Installer.Calls);
+        Assert.True(result.IsSuccess);
+        Assert.Equal(1, harness.Downloader.Calls);
+        Assert.Equal(1, harness.Installer.Calls);
     }
 
     [Fact]

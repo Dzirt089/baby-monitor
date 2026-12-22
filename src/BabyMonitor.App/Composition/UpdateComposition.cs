@@ -2,7 +2,6 @@ using Android.Content;
 using BabyMonitor.App.Presentation;
 using BabyMonitor.Application.Updates;
 using BabyMonitor.Infrastructure.Updates;
-using BabyMonitor.Platform.Android.Connectivity;
 using BabyMonitor.Platform.Android.Updates;
 using UpdateCheckResult = BabyMonitor.Application.Results.Result<BabyMonitor.Application.Updates.AppUpdateInfo?>;
 
@@ -11,8 +10,8 @@ namespace BabyMonitor.App.Composition;
 /// <summary>
 /// Composition root обновлений (singleton на процесс, владелец — BabyMonitorApplication):
 /// HttpClient с таймаутом 20 с, GitHub Releases source, APK downloader во внутреннем кэше,
-/// Android-адаптеры версии/настроек/установки, connectivity monitor для Wi-Fi gate и
-/// AppUpdateCoordinator. Activity получает ViewModel отсюда, а не собирает зависимости сама.
+/// Android-адаптеры версии/настроек/установки и AppUpdateCoordinator. Activity получает
+/// ViewModel отсюда, а не собирает зависимости сама.
 /// </summary>
 internal sealed class UpdateComposition : IAsyncDisposable
 {
@@ -21,7 +20,6 @@ internal sealed class UpdateComposition : IAsyncDisposable
     private const string UserAgentPrefix = "BabyMonitor/";
 
     private readonly HttpClient _httpClient;
-    private readonly AndroidConnectivityMonitor _connectivity;
     private readonly IUpdateSettingsStore _settings;
     private readonly IAppVersionProvider _versionProvider;
     private readonly UpdateInstallStatusSource _installStatusSource;
@@ -46,7 +44,6 @@ internal sealed class UpdateComposition : IAsyncDisposable
         _installNotCompletedMessage = applicationContext.GetString(Resource.String.update_install_not_completed);
         _checkFailedMessage = applicationContext.GetString(Resource.String.update_check_failed_message);
         _installFailedMessage = applicationContext.GetString(Resource.String.update_install_failed_message);
-        _connectivity = new AndroidConnectivityMonitor(applicationContext);
         _httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(HttpTimeoutSeconds) };
         _httpClient.DefaultRequestHeaders.UserAgent.ParseAdd(
             UserAgentPrefix + _versionProvider.GetCurrentVersion().VersionName);
@@ -60,7 +57,6 @@ internal sealed class UpdateComposition : IAsyncDisposable
             installer,
             _versionProvider,
             _settings,
-            _connectivity,
             timeProvider);
     }
 
@@ -81,22 +77,22 @@ internal sealed class UpdateComposition : IAsyncDisposable
             _checkFailedMessage,
             _installFailedMessage);
 
-    /// <summary>Фоновая автопроверка при запуске (throttle/Wi-Fi gate — внутри координатора).</summary>
+    /// <summary>Фоновая автопроверка при запуске (throttle — внутри координатора).</summary>
     /// <param name="cancellationToken">Отмена при завершении Activity.</param>
     public Task<UpdateCheckResult> CheckAutomaticAsync(CancellationToken cancellationToken) =>
         Coordinator.CheckAsync(AppUpdateCheckTrigger.Automatic, cancellationToken);
 
     /// <inheritdoc />
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 1)
         {
-            return;
+            return ValueTask.CompletedTask;
         }
 
         _installStatusSource.Dispose();
         _httpClient.Dispose();
-        await _connectivity.DisposeAsync().ConfigureAwait(false);
+        return ValueTask.CompletedTask;
     }
 
     private static string ResolveCacheDirectory(Context context)

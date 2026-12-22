@@ -18,8 +18,9 @@ namespace BabyMonitor.App;
 /// <summary>
 /// Экран выбора роли. Роль выбирается явно и передаётся в PairingActivity (006 phase 2);
 /// скрытого default нет, сопряжение предшествует мониторингу. Здесь же — кнопка «Обновления» (009)
-/// и фоновая автопроверка обновлений при запуске: не блокирует UI, Wi-Fi-only и суточный throttle
-/// проверяет Application-координатор, пользователю при найденном обновлении показывается диалог.
+/// и фоновая автопроверка обновлений при запуске: не блокирует UI, работает по любой сети и
+/// суточный throttle проверяет Application-координатор, пользователю при найденном обновлении
+/// показывается диалог.
 /// </summary>
 [Activity(Label = "@string/app_name", MainLauncher = true, Exported = true)]
 public sealed class MainActivity : PermissionActivity
@@ -212,7 +213,7 @@ public sealed class MainActivity : PermissionActivity
     }
 
     /// <summary>
-    /// Запускает фоновую автопроверку обновлений, если она включена. Wi-Fi gate и суточный throttle
+    /// Запускает фоновую автопроверку обновлений, если она включена. Суточный throttle
     /// выполняет AppUpdateCoordinator; проверка не блокирует UI и не мешает мониторингу.
     /// </summary>
     private void StartAutoUpdateCheck()

@@ -2,12 +2,13 @@
 
 **Status**: Accepted (owner selected option B: public repo + auto-update)
 **Date**: 2026-11-08
+**Amended**: 2026-12-22 — Wi-Fi-only заменён на любую сеть (Wi-Fi/Ethernet/мобильная).
 
 ## Context
 
 Тестовые сборки side-load через GitHub Releases. Владелец хочет проверку обновлений по кнопке и при
-запуске, с проверкой версии/SHA-256/подписи, скачиванием и подтверждаемой установкой, Wi-Fi-only,
-раз в сутки, отключаемо. Репозиторий стал public явным решением владельца. Вшивание GitHub token в
+запуске, с проверкой версии/SHA-256/подписи, скачиванием и подтверждаемой установкой, по любой
+сети (Wi-Fi/Ethernet/мобильная), раз в сутки, отключаемо. Репозиторий стал public явным решением владельца. Вшивание GitHub token в
 APK запрещено (утечка секрета). Play-канал (008) пока недоступен.
 
 ## Decision
@@ -18,9 +19,11 @@ APK запрещено (утечка секрета). Play-канал (008) по
 2. Манифест schemaVersion=1: packageId, versionName, versionCode, apkAssetName, sha256, sizeBytes,
    notes, publishedAt.
 3. Клиент: HTTPS system trust; проверка packageId/schema; versionCode strictly greater; скачивание
-   только Wi-Fi; сверка размера/SHA-256; проверка signing certificate SHA-256 APK == установленной;
-   установка только через PackageInstaller с подтверждением пользователя.
-4. Авто-проверка: при запуске, не чаще 1/24h, только Wi-Fi, отключаема; UI-диалог при наличии
+   по любой сети (Wi-Fi/Ethernet/мобильная); сверка размера/SHA-256; проверка signing certificate
+   SHA-256 APK == установленной; установка только через PackageInstaller с подтверждением
+   пользователя.
+4. Авто-проверка: при запуске, не чаще 1/24h, по любой сети (включая мобильную), отключаема;
+   UI-диалог при наличии
    обновления. Silent install запрещён.
 5. Release workflow генерирует и прикладывает манифест к каждому release, начиная с v0.5.0.
 
