@@ -8,6 +8,9 @@
 
 _Следующая версия._
 
+- Tests: стабилизирован `TlsSignalingServerAcceptTests` — тестовый `HandshakeTimeout` увеличен
+  с 500 мс до 2 с, чтобы TLS-handshake не флейкал `signaling_timeout` на нагруженных CI-раннерах.
+
 ## [0.7.8] - 2026-12-23
 
 ### Added

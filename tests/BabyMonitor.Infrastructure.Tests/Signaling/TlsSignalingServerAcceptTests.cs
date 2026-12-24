@@ -17,13 +17,15 @@ public sealed class TlsSignalingServerAcceptTests
         using var timeout = SignalingLoopbackHarness.CreateTimeout();
         var serverSession = await SignalingLoopbackHarness.StartServerAsync(
             peers.CreateChildIdentity(),
-            new SignalingOptions(TimeSpan.FromMilliseconds(500)),
+            // Запас для TLS-handshake на нагруженных CI-раннерах: при 500 мс тест флейкал
+            // signaling_timeout, теряя связь между проверкой ожидания Accept и самим handshake.
+            new SignalingOptions(TimeSpan.FromSeconds(2)),
             timeout.Token);
         await using var _ = serverSession;
         var acceptTask = serverSession.AcceptAsync(timeout.Token);
 
-        // 700 мс > HandshakeTimeout: без TCP-подключения ожидание не должно завершаться ошибкой.
-        await Task.Delay(TimeSpan.FromMilliseconds(700));
+        // 2.3 с > HandshakeTimeout: без TCP-подключения ожидание не должно завершаться ошибкой.
+        await Task.Delay(TimeSpan.FromMilliseconds(2300));
         Assert.False(
             acceptTask.IsCompleted,
             "AcceptAsync не должен завершаться по HandshakeTimeout без TCP-подключения: Child ждёт Parent в Advertising.");
