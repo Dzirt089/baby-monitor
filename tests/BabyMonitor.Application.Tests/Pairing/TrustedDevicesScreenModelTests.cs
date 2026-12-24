@@ -207,6 +207,64 @@ public sealed class TrustedDevicesScreenModelTests
     }
 
     [Fact]
+    public async Task Refresh_исключение_подписчика_Changed_не_оставляет_IsBusy_и_не_блокирует_повтор()
+    {
+        using var seed = new DeviceSeed();
+        var store = new InMemoryTrustedDeviceStore();
+        await store.SaveAsync(seed.Create(DeviceRole.Child, PairedAt), None);
+        var model = new TrustedDevicesScreenModel(store);
+        var thrown = false;
+        EventHandler handler = (_, _) =>
+        {
+            if (!thrown)
+            {
+                thrown = true;
+                throw new InvalidOperationException("Changed subscriber failed.");
+            }
+        };
+        model.Changed += handler;
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => model.RefreshAsync(DeviceRole.Child, None));
+
+        model.Changed -= handler;
+        Assert.False(model.IsBusy);
+        await model.RefreshAsync(DeviceRole.Child, None);
+        Assert.Single(model.Devices);
+        Assert.Null(model.ErrorCode);
+    }
+
+    [Fact]
+    public async Task Forget_исключение_подписчика_Changed_не_оставляет_IsBusy_и_не_блокирует_повтор()
+    {
+        using var seed = new DeviceSeed();
+        var store = new InMemoryTrustedDeviceStore();
+        var device = seed.Create(DeviceRole.Child, PairedAt);
+        await store.SaveAsync(device, None);
+        var model = new TrustedDevicesScreenModel(store);
+        await model.RefreshAsync(DeviceRole.Child, None);
+        var thrown = false;
+        EventHandler handler = (_, _) =>
+        {
+            if (!thrown)
+            {
+                thrown = true;
+                throw new InvalidOperationException("Changed subscriber failed.");
+            }
+        };
+        model.Changed += handler;
+
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => model.ForgetAsync(device.PeerIdentity.FingerprintSha256, DeviceRole.Child, None));
+
+        model.Changed -= handler;
+        Assert.False(model.IsBusy);
+        await model.ForgetAsync(device.PeerIdentity.FingerprintSha256, DeviceRole.Child, None);
+        Assert.Empty(model.Devices);
+        Assert.Null(model.ErrorCode);
+        Assert.False((await store.IsTrustedAsync(device.PeerIdentity.FingerprintSha256, None)).Value);
+    }
+
+    [Fact]
     public async Task Некорректная_роль_бросает_ArgumentException()
     {
         var model = new TrustedDevicesScreenModel(new InMemoryTrustedDeviceStore());

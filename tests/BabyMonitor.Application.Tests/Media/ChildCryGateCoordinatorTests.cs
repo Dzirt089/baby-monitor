@@ -30,7 +30,6 @@ public sealed class ChildCryGateCoordinatorTests
             cryClassifier: classifier,
             crySettings: new FakeCryDetectionSettings { CryAiEnabled = true });
         var (_, capture) = await FixHarnessHelpers.StartChildSessionAsync(harness, coordinator);
-        await Task.Delay(100);
         var settings = new AudioDetectionSettingsSnapshot(
             AudioSensitivityPreset.VeryHigh,
             autoCalibrate: false,
@@ -51,7 +50,6 @@ public sealed class ChildCryGateCoordinatorTests
         await FixHarnessHelpers.WaitUntilOrAssertAsync(
             () => capture.ReadCalls >= readsBefore + frames,
             "кадры захвата обработаны");
-        await Task.Delay(20);
         await FixHarnessHelpers.AdvanceTimeAsync(harness.Time, TimeSpan.FromMilliseconds(400));
 
         await FixHarnessHelpers.WaitUntilOrAssertAsync(
@@ -95,17 +93,20 @@ public sealed class ChildCryGateCoordinatorTests
         await FixHarnessHelpers.WaitUntilOrAssertAsync(
             () => transport.GetSentSettingsAcks().Contains(settings),
             "Child подтвердил получение Settings");
-        await FixHarnessHelpers.AdvanceTimeAsync(harness.Time, TimeSpan.FromMilliseconds(400));
-        for (var index = 0; index < 3; index++)
-        {
-            capture.PushPcm(FixHarnessHelpers.CreatePcmFrame(1000));
-        }
-
-        await Task.Delay(30);
-        await PushHeartbeatUntilAsync(
-            transport,
+        await FixHarnessHelpers.AdvanceUntilOrAssertAsync(
+            harness.Time,
             () => transport.GetSentCryStates().Any(signal => signal.Active && !signal.Confirmed),
-            "Child сообщил active=true confirmed=false");
+            "Child сообщил active=true confirmed=false",
+            async remaining =>
+            {
+                transport.RaiseHeartbeat();
+                var frameReadsBefore = capture.ReadCalls;
+                capture.PushPcm(FixHarnessHelpers.CreatePcmFrame(1000));
+                await FixHarnessHelpers.WaitUntilOrAssertAsync(
+                    () => capture.ReadCalls >= frameReadsBefore + 1,
+                    "кадр захвата обработан",
+                    timeout: remaining);
+            });
         var sentAfterWarmup = transport.SendAudioCalls;
 
         const int frames = 20;
@@ -118,7 +119,7 @@ public sealed class ChildCryGateCoordinatorTests
         await FixHarnessHelpers.WaitUntilOrAssertAsync(
             () => capture.ReadCalls >= readsBeforeProbe + frames,
             "кадры захвата обработаны");
-        await Task.Delay(50);
+        await FixHarnessHelpers.PumpAsync();
 
         Assert.Equal(sentAfterWarmup, transport.SendAudioCalls);
         Assert.Equal(sentAfterWarmup, harness.Codec.GetEncodedPcmLengths().Count);
@@ -138,7 +139,6 @@ public sealed class ChildCryGateCoordinatorTests
             cryClassifier: classifier,
             crySettings: new FakeCryDetectionSettings { CryAiEnabled = true });
         var (_, capture) = await FixHarnessHelpers.StartChildSessionAsync(harness, coordinator);
-        await Task.Delay(100);
         var settings = new AudioDetectionSettingsSnapshot(
             AudioSensitivityPreset.Normal,
             autoCalibrate: false,
@@ -150,29 +150,24 @@ public sealed class ChildCryGateCoordinatorTests
             "Child подтвердил получение Settings");
 
         // Набираем окно и дожидаемся подтверждения плача (политика Normal: вход 0.55).
-        for (var round = 0; round < 15; round++)
-        {
-            var readsBeforeRound = capture.ReadCalls;
-            for (var index = 0; index < 55; index++)
-            {
-                capture.PushPcm(FixHarnessHelpers.CreatePcmFrame(2000));
-            }
-
-            await FixHarnessHelpers.WaitUntilOrAssertAsync(
-                () => capture.ReadCalls >= readsBeforeRound + 55,
-                "кадры захвата обработаны");
-            await Task.Delay(10);
-            harness.Time.Advance(TimeSpan.FromMilliseconds(300));
-            await Task.Delay(10);
-            if (transport.GetSentCryStates().Any(signal => signal.Active && signal.Confirmed))
-            {
-                break;
-            }
-        }
-
-        await FixHarnessHelpers.WaitUntilOrAssertAsync(
+        await FixHarnessHelpers.AdvanceUntilOrAssertAsync(
+            harness.Time,
             () => transport.GetSentCryStates().Any(signal => signal.Active && signal.Confirmed),
-            "Child отправил CryState active=true confirmed=true");
+            "Child отправил CryState active=true confirmed=true",
+            async remaining =>
+            {
+                transport.RaiseHeartbeat();
+                var readsBeforeRound = capture.ReadCalls;
+                for (var index = 0; index < 10; index++)
+                {
+                    capture.PushPcm(FixHarnessHelpers.CreatePcmFrame(2000));
+                }
+
+                await FixHarnessHelpers.WaitUntilOrAssertAsync(
+                    () => capture.ReadCalls >= readsBeforeRound + 10,
+                    "кадры захвата обработаны",
+                    timeout: remaining);
+            });
         await FixHarnessHelpers.WaitUntilOrAssertAsync(
             () => transport.SendAudioCalls > 0,
             "При подтверждённом плаче кадры кодируются и отправляются");
@@ -180,40 +175,42 @@ public sealed class ChildCryGateCoordinatorTests
 
         // Плач стих: политика снимает подтверждение, но hold ещё удерживает передачу открытой.
         classifier.SetProbability(0.0f);
-        for (var round = 0; round < 12; round++)
-        {
-            for (var index = 0; index < 10; index++)
-            {
-                capture.PushPcm(FixHarnessHelpers.CreatePcmFrame(2000));
-            }
-
-            await Task.Delay(10);
-            harness.Time.Advance(TimeSpan.FromMilliseconds(300));
-            await Task.Delay(10);
-            if (IndexOfLastNonConfirmedAfter(transport, confirmedIndex) >= 0)
-            {
-                break;
-            }
-        }
-
-        await FixHarnessHelpers.WaitUntilOrAssertAsync(
+        await FixHarnessHelpers.AdvanceUntilOrAssertAsync(
+            harness.Time,
             () => IndexOfLastNonConfirmedAfter(transport, confirmedIndex) >= 0,
-            "Child отправил CryState confirmed=false после снятия подтверждения");
+            "Child отправил CryState confirmed=false после снятия подтверждения",
+            async remaining =>
+            {
+                transport.RaiseHeartbeat();
+                var readsBeforeRound = capture.ReadCalls;
+                for (var index = 0; index < 5; index++)
+                {
+                    capture.PushPcm(FixHarnessHelpers.CreatePcmFrame(2000));
+                }
+
+                await FixHarnessHelpers.WaitUntilOrAssertAsync(
+                    () => capture.ReadCalls >= readsBeforeRound + 5,
+                    "кадры захвата обработаны",
+                    timeout: remaining);
+            });
 
         // Проходит hold (10 с): передача закрывается, несмотря на продолжающиеся кадры.
-        for (var step = 0; step < 21; step++)
-        {
-            transport.RaiseHeartbeat();
-            for (var index = 0; index < 5; index++)
+        await FixHarnessHelpers.AdvanceUntilOrAssertAsync(
+            harness.Time,
+            () => coordinator.Snapshot!.ChildTransmitGateOpen == false,
+            "Гейт передачи не закрылся после истечения hold",
+            async remaining =>
             {
+                transport.RaiseHeartbeat();
+                var frameReadsBefore = capture.ReadCalls;
                 capture.PushPcm(FixHarnessHelpers.CreatePcmFrame(2000));
-            }
-
-            harness.Time.Advance(TimeSpan.FromMilliseconds(500));
-            await Task.Delay(5);
-        }
-
-        await Task.Delay(50);
+                await FixHarnessHelpers.WaitUntilOrAssertAsync(
+                    () => capture.ReadCalls >= frameReadsBefore + 1,
+                    "кадр захвата обработан",
+                    timeout: remaining);
+            },
+            step: TimeSpan.FromMilliseconds(500));
+        await FixHarnessHelpers.PumpAsync();
         var sentAfterHold = transport.SendAudioCalls;
         var readsBefore = capture.ReadCalls;
         for (var index = 0; index < 20; index++)
@@ -224,7 +221,7 @@ public sealed class ChildCryGateCoordinatorTests
         await FixHarnessHelpers.WaitUntilOrAssertAsync(
             () => capture.ReadCalls >= readsBefore + 20,
             "кадры после hold обработаны");
-        await Task.Delay(50);
+        await FixHarnessHelpers.PumpAsync();
 
         Assert.Equal(sentAfterHold, transport.SendAudioCalls);
         Assert.NotEqual(MediaSessionState.Reconnecting, coordinator.Snapshot!.State);
@@ -243,7 +240,6 @@ public sealed class ChildCryGateCoordinatorTests
             cryClassifier: classifier,
             crySettings: new FakeCryDetectionSettings { CryAiEnabled = true });
         var (_, capture) = await FixHarnessHelpers.StartChildSessionAsync(harness, coordinator);
-        await Task.Delay(100);
         var settings = new AudioDetectionSettingsSnapshot(
             AudioSensitivityPreset.Normal,
             autoCalibrate: false,
@@ -279,7 +275,6 @@ public sealed class ChildCryGateCoordinatorTests
             cryClassifier: classifier,
             crySettings: new FakeCryDetectionSettings { CryAiEnabled = true });
         var (_, capture) = await FixHarnessHelpers.StartChildSessionAsync(harness, coordinator);
-        await Task.Delay(100);
         var settings = new AudioDetectionSettingsSnapshot(
             AudioSensitivityPreset.Normal,
             autoCalibrate: false,
@@ -306,23 +301,11 @@ public sealed class ChildCryGateCoordinatorTests
     /// Ждёт условие, поддерживая heartbeat живым: иначе watchdog сработает по heartbeat_missed
     /// раньше, чем свойство теста успеет проявиться.
     /// </summary>
-    private static async Task PushHeartbeatUntilAsync(
+    private static Task PushHeartbeatUntilAsync(
         FakeRealtimeTransportSession transport,
         Func<bool> condition,
-        string message)
-    {
-        var deadline = DateTime.UtcNow + FixHarness.DefaultWaitTimeout;
-        while (!condition())
-        {
-            if (DateTime.UtcNow > deadline)
-            {
-                Assert.Fail(message);
-            }
-
-            transport.RaiseHeartbeat();
-            await Task.Delay(5);
-        }
-    }
+        string message) =>
+        FixHarnessHelpers.WaitWithHeartbeatAsync(transport, condition, message);
 
     private static int IndexOfLastConfirmedCryState(FakeRealtimeTransportSession transport)
     {

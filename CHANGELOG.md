@@ -8,8 +8,78 @@
 
 _Следующая версия._
 
+## [0.7.9] - 2026-12-24
+
+### Fixed
+
+- **Аудит 2026-12-24 по золотому стандарту коммерческой продуктовой инженерии** (отчёт
+  `docs/operations/audit-2026-12-24-gold-standard-commercial.md`):
+  - Child: закрытый гейт передачи по плачу больше не роняет `media flow` в watchdog через
+    `MediaTimeout` (ожидаемая пауза подавляет media stall при живом захвате);
+  - `MonitoringMediaCoordinator`: терминальные/Stopping-снимки доставляются последовательно
+    и вне `_terminalPublicationGate` (блокирующийся подписчик не вешает Stop/Dispose);
+    изоляция исключений подписчиков; `SetupFailure` установленной сессии публикует
+    Degraded/Reconnecting и синхронизирует доменное состояние; таймаут setup ограничивает
+    `StartAsync` capture/playback; ошибка периодической отправки Settings не теряется;
+    `StartAsync` после терминального снимка возвращает `invalid_state`; Stop во время Starting
+    доводит доменную сессию до терминальной; `ParentLossAlarm.Reset` синхронизирован;
+    `CombineAttention` учитывает свежесть `CryState` Child; ветка паузы Child обновляет
+    гейт/статус/`CryState`; ack-каналы bounded; `SettingsAck` отправляется только после
+    применения настроек; устранена гонка `ChildRuntimeSettings` (потеря SettingsAck без
+    нового кадра); `Bye` от peer маппится в `SessionClosed`/`PeerClosed`.
+  - Транспорт/TLS: `FailSession` закрывает signaling-сокет и отменяет control-отправки
+    (heartbeat-таймаут не блокируется `_sendLock`); `DisposeAsync`/`CloseCoreAsync` доводят
+    освобождение в `finally`; кадр signaling пишется одним буфером, ошибка протокола закрывает
+    соединение; исключения подписчиков control-событий изолированы; `setLocalDescription`
+    ограничен токеном; сервер сигналинга принимает handshake параллельно с per-source
+    лимитом pending и cooldown после неудачного handshake (защита от DoS одного rogue-пира),
+    `BindAddress` конфигурируем;
+    redirect-проверки обновлений выполняются вручную с `AllowAutoRedirect=false`; кэш
+    устаревших APK чистится по TTL и при старте; `OnnxCryClassifier` не ловит OOM и валидирует
+    размерность входа.
+  - Platform.Android: терминальная тревога Parent остаётся со звуком до «Понял»; alarm
+    intent ведёт в `MonitoringActivity` активной роли; NSD-ошибки завершают очереди и
+    обрабатывают `DropOldest`; endpoint из NSD валидируется как локальный и на порт signaling;
+    LAN-проверка видит все сети (Wi-Fi без интернета при активном cellular), ошибка
+    регистрации callback отличается от отсутствия LAN и повторяется; гонка
+    `OnServiceAttached`/`Dispose` устранена, `_bindCompletion` завершается ошибкой.
+  - Pairing/диагностика: `Dispose` сессий/моделей не даёт `ObjectDisposedException` и не
+    утечает эфемерный ключ/транскрипты; `DiagnosticsReportBuilder` содержит privacy-safe
+    окружение и время; экран/отчёт диагностики показывает «н/д» до первого `CryState` от Child;
+    для несовместимой версии протокола добавлен совет обновить оба устройства.
+  - UI/UX: игнорируется снимок чужой роли; бейдж «Тихо» только при `MediaFlowing`; обновление
+    баннера активной сессии по `SnapshotChanged`; жизненный цикл диалога обновления;
+    подсказка звука по `MediaFlowing`; поворот `UpdateActivity` не теряет загрузку; установка
+    заблокирована (fail-closed) при активном мониторинге/неизвестном статусе и дополнительно
+    перепроверяет активный мониторинг непосредственно перед установкой после загрузки (ADR-0008);
+    показ размера и release notes, подтверждение загрузки по мобильной сети; передача найденного обновления
+    без повторной проверки и persisted 24h throttle; обучение отмечается после показа,
+    сохраняет шаг и поддерживает пропуск; preflight проверяет trusted peer и LAN до запроса
+    разрешений; кликабельная ссылка релиза и исправленный ShareSheet; мелкие исправления
+    доступности/ресурсов (ripple-маска, contentDescription, dp, удалённые мёртвые строки).
+  - Документация/CI: Data Safety и privacy-политика синхронизированы с manifest (+ guard);
+    release workflow проверяет `zipalign -c -P 16`/ELF 16 KB (fail-closed)/`bundletool
+    validate`/`dump manifest`, tag==props и ancestry на main, формирует notes из CHANGELOG,
+    идемпотентен, coverage gate 60 % в release verify; добавлены `SECURITY.md`,
+    `CONTRIBUTING.md`, актуализированы threat model, runbooks (rollback/hotfix/incident/
+    post-release smoke), `THIRD-PARTY-NOTICES.md`, README/vision/roadmap/exit report.
 - Tests: стабилизирован `TlsSignalingServerAcceptTests` — тестовый `HandshakeTimeout` увеличен
   с 500 мс до 2 с, чтобы TLS-handshake не флейкал `signaling_timeout` на нагруженных CI-раннерах.
+- Tests: устранены флейки тестов координатора (управляемое время/сигналы вместо фиксированных
+  циклов `PumpAsync`), добавлены TDD-тесты на гонки и отказы.
+
+### Known / owner-gated
+
+- Полный device-прогон новых исправлений (гейт плача Child, доставка настроек, тревога/DND,
+  звонки/ducking, Bluetooth, 8h soak, 100 reconnect-циклов, battery, TalkBack) не выполнялся —
+  ожидает владельца по чеклисту §F–§L.
+- Решения владельца: `RECORD_AUDIO` в едином APK против конституции и `uses-feature microphone`;
+  Store-флейвор/Play App Signing; публичные URL политики/условий/контакты; «No data collected»
+  vs запросы к GitHub (IP/UA); ABI/R8/размер APK; lock-файлы NuGet (нужна перегенерация под CI
+  SDK 10.0.400); лицензии NuGet-компонентов в APK; защита main/release environment; U19
+  (пользовательские тексты ошибок в Application/Updates → ресурсы App).
+- CI workflow с новыми проверками синтаксически проверен локально, но реальный прогон на
+  GitHub Actions (SDK 10.0.400, Android SDK, bundletool, `gh release`) не выполнялся.
 
 ## [0.7.8] - 2026-12-23
 
@@ -74,6 +144,12 @@ _Следующая версия._
   светлая и ночная темы, live-region для TalkBack).
 - **Диагностика доставки:** экран и отчёт «Диагностика» показывают подтверждённые Child-ом
   настройки и состояние ИИ плача Child.
+
+### Breaking
+
+- Signaling protocol v2 несовместим с v1: `CurrentVersion = 2`, новые кадры `Settings=9`,
+  `SettingsAck=10`, `CryState=11`, `CryStateAck=12`; старые APK отклоняются на handshake
+  (`UnsupportedVersion`). Обновляйте Child и Parent одновременно.
 
 ### Changed
 

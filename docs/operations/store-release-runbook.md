@@ -90,13 +90,26 @@ workflow для ручной загрузки владельцем в выбра
   Пользователь выбирает один канал установки (Play или GitHub Releases).
 - Решение о публикации в Play и использовании Play App Signing — **owner-gated**.
 
-## 6. Rollback / инцидент
+## 6. Rollback / hotfix / инцидент
 
-- Rollback обычного релиза — установка предыдущей версии приложения; см.
-  [release-runbook.md](release-runbook.md).
-- Отзыв релиза/тега — только владелец.
-- При критическом дефекте/утечке — согласованное исправление и честное уведомление
-  (см. release-runbook).
+- **Google Play не позволяет откатить установленную версию приложения на предыдущую**: после
+  загрузки нового AAB пользователи получают только новую версию (понижение `versionCode`
+  невозможно). Реальный rollout-rollback: остановить staged rollout (Play Console → Release →
+  **Halt rollout**) и выпустить **новый AAB с большим `versionCode`** (hotfix/forward-fix),
+  затем провести новый rollout. Остановка rollout не отзывает уже установленную версию.
+- **Side-load APK (GitHub Releases):** установка предыдущего APK поверх более новой версии
+  штатно блокируется Android (version downgrade). Безопасный откат — hotfix с `versionCode` выше.
+  Если нужен именно предыдущий APK: удалить приложение (теряются trusted store, настройки и
+  Keystore-ключи → повторное сопряжение) и установить APK с тем же сертификатом release keystore;
+  смена сертификата тоже требует удаления. Подробности — [release-runbook.md](release-runbook.md)
+  (разделы Rollback/Hotfix/Incident).
+- **Play App Signing:** AAB в Play подписывается/переподписывается сертификатом магазина; side-load
+  APK из GitHub Releases подписан постоянным release keystore проекта. Каналы несовместимы для
+  обновления «поверх» (см. §5).
+- **Отзыв релиза/тега** — только владелец; теги не двигаются.
+- При критическом дефекте/утечке — процедура incident response в
+  [release-runbook.md](release-runbook.md) (остановка rollout, оценка, ротация секретов,
+  hotfix, честное уведомление, разбор).
 
 ## 7. Ссылки
 

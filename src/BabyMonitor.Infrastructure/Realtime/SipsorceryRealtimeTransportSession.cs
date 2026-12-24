@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Threading.Channels;
 using BabyMonitor.Application.Abstractions.Realtime;
@@ -30,22 +31,27 @@ public sealed class SipsorceryRealtimeTransportSession : IRealtimeTransportSessi
     private readonly Channel<ReceivedAudioFrame> _receiveQueue;
     private readonly RtpSequenceTracker _rtpSequenceTracker = new();
     private readonly CancellationTokenSource _lifetimeCts = new();
+    private readonly CancellationToken _lifetimeToken;
+    private readonly Action<Exception>? _failureObserver;
     private readonly TimeProvider _timeProvider;
     private readonly TimeSpan _heartbeatInterval;
     private readonly TimeSpan _heartbeatTimeout;
     private readonly Task _sendPumpTask;
     private readonly Task _controlPumpTask;
     private readonly Task _heartbeatPumpTask;
+    private Task? _pendingPingTask;
     private long _lastPongTimestamp;
     private int _state = (int)RealtimeTransportState.Connected;
     private int _closing;
     private Error? _lastError;
     private Task? _closeTask;
+    private Task? _cleanupTask;
 
     internal SipsorceryRealtimeTransportSession(
         TlsSignalingConnection signalingConnection,
         RTCPeerConnection peerConnection,
-        SipsorceryTransportOptions options)
+        SipsorceryTransportOptions options,
+        Action<Exception>? failureObserver = null)
     {
         ArgumentNullException.ThrowIfNull(signalingConnection);
         ArgumentNullException.ThrowIfNull(peerConnection);
@@ -53,10 +59,12 @@ public sealed class SipsorceryRealtimeTransportSession : IRealtimeTransportSessi
 
         _signalingConnection = signalingConnection;
         _peerConnection = peerConnection;
+        _failureObserver = failureObserver;
         _timeProvider = options.Signaling.TimeProvider;
         _heartbeatInterval = options.HeartbeatInterval;
         _heartbeatTimeout = options.HeartbeatTimeout;
         _lastPongTimestamp = _timeProvider.GetTimestamp();
+        _lifetimeToken = _lifetimeCts.Token;
 
         _sendQueue = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(options.SendQueueCapacity)
         {
@@ -266,7 +274,9 @@ public sealed class SipsorceryRealtimeTransportSession : IRealtimeTransportSessi
                             ControlPayloadCodec.DecodeCrySignal(message.ControlPayload.Span));
                         break;
                     case SignalingMessageKind.Bye:
-                        FailSession(SignalingErrors.MediaFlowLost());
+                        // Корректный Bye — штатное завершение peer-ом, а не обрыв media flow:
+                        // код realtime.session_closed маппится в DisconnectReason.PeerClosed.
+                        FailSession(SignalingErrors.SessionClosed());
                         return;
                     default:
                         FailSession(SignalingErrors.MediaFlowLost());
@@ -300,9 +310,9 @@ public sealed class SipsorceryRealtimeTransportSession : IRealtimeTransportSessi
     {
         try
         {
-            while (!_lifetimeCts.IsCancellationRequested)
+            while (!_lifetimeToken.IsCancellationRequested)
             {
-                await Task.Delay(_heartbeatInterval, _timeProvider, _lifetimeCts.Token).ConfigureAwait(false);
+                await Task.Delay(_heartbeatInterval, _timeProvider, _lifetimeToken).ConfigureAwait(false);
                 if (Volatile.Read(ref _closing) != 0 || State is not RealtimeTransportState.Connected)
                 {
                     return;
@@ -315,22 +325,12 @@ public sealed class SipsorceryRealtimeTransportSession : IRealtimeTransportSessi
                     return;
                 }
 
-                try
+                var pendingPing = Volatile.Read(ref _pendingPingTask);
+                if (pendingPing is null || pendingPing.IsCompleted)
                 {
-                    // Пустой control payload: ping не содержит данных/SDP/секретов, pong эхом возвращает его.
-                    await _signalingConnection
-                        .SendPingAsync(ReadOnlyMemory<byte>.Empty, _lifetimeCts.Token)
-                        .ConfigureAwait(false);
-                }
-                catch (OperationCanceledException)
-                {
-                    return;
-                }
-                catch (Exception exception) when (exception is SignalingConnectionClosedException or SignalingProtocolException or IOException)
-                {
-                    // Control-канал потерян: media-flow мог не заметить этого сразу, поэтому typed отказ.
-                    FailSession(SignalingErrors.MediaFlowLost());
-                    return;
+                    // Отправка ping не блокирует цикл проверки таймаута: залипший TLS-write
+                    // не должен мешать независимой проверке heartbeat timeout.
+                    Volatile.Write(ref _pendingPingTask, SendHeartbeatPingAsync());
                 }
             }
         }
@@ -344,6 +344,26 @@ public sealed class SipsorceryRealtimeTransportSession : IRealtimeTransportSessi
         }
     }
 
+    private async Task SendHeartbeatPingAsync()
+    {
+        try
+        {
+            // Пустой control payload: ping не содержит данных/SDP/секретов, pong эхом возвращает его.
+            await _signalingConnection
+                .SendPingAsync(ReadOnlyMemory<byte>.Empty, _lifetimeToken)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // Lifetime отменён при закрытии/отказе сессии.
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            // Control-канал потерян: media-flow мог не заметить этого сразу, поэтому typed отказ.
+            FailSession(SignalingErrors.MediaFlowLost());
+        }
+    }
+
     private void OnPongReceived()
     {
         Interlocked.Exchange(ref _lastPongTimestamp, _timeProvider.GetTimestamp());
@@ -352,7 +372,24 @@ public sealed class SipsorceryRealtimeTransportSession : IRealtimeTransportSessi
             return;
         }
 
-        HeartbeatReceived?.Invoke(this, EventArgs.Empty);
+        var handler = HeartbeatReceived;
+        if (handler is null)
+        {
+            return;
+        }
+
+        foreach (var subscriber in handler.GetInvocationList())
+        {
+            try
+            {
+                ((EventHandler)subscriber)(this, EventArgs.Empty);
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                // Исключение подписчика не является отказом транспорта.
+                ObserveFailure(exception);
+            }
+        }
     }
 
     private void RaiseControlEvent<T>(EventHandler<T>? handler, T value)
@@ -362,7 +399,29 @@ public sealed class SipsorceryRealtimeTransportSession : IRealtimeTransportSessi
             return;
         }
 
-        handler?.Invoke(this, value);
+        InvokeSubscribers(handler, value);
+    }
+
+    private void InvokeSubscribers<T>(EventHandler<T>? handler, T value)
+    {
+        if (handler is null)
+        {
+            return;
+        }
+
+        foreach (var subscriber in handler.GetInvocationList())
+        {
+            try
+            {
+                ((EventHandler<T>)subscriber)(this, value);
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                // Исключение одного подписчика изолировано и не должно прерывать control pump
+                // или переводить транспорт в Failed.
+                ObserveFailure(exception);
+            }
+        }
     }
 
     private void EnsureConnected()
@@ -377,9 +436,10 @@ public sealed class SipsorceryRealtimeTransportSession : IRealtimeTransportSessi
         Func<CancellationToken, Task> send,
         CancellationToken cancellationToken)
     {
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetimeToken);
         try
         {
-            await send(cancellationToken).ConfigureAwait(false);
+            await send(linkedCts.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -387,7 +447,7 @@ public sealed class SipsorceryRealtimeTransportSession : IRealtimeTransportSessi
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
-            // Обрыв signaling-канала при отправке control-сообщения — потеря media flow:
+            // Обрыв/отмена signaling-канала (включая отказ сессии) при отправке control-сообщения:
             // переводим сессию в Failed и пробрасываем контрактное исключение закрытой сессии.
             FailSession(SignalingErrors.MediaFlowLost());
             throw new RealtimeTransportClosedException(
@@ -447,7 +507,10 @@ public sealed class SipsorceryRealtimeTransportSession : IRealtimeTransportSessi
         _receiveQueue.Writer.TryComplete();
         _sendQueue.Writer.TryComplete();
         _lifetimeCts.Cancel();
-        StateChanged?.Invoke(this, new RealtimeTransportStateChangedEventArgs(RealtimeTransportState.Failed, error));
+        // Прерываем signaling-сокет и отменяем зависшие control-отправки/чтения, иначе
+        // ожидающие _sendLock задачи и pump-ы остаются заблокированными после отказа.
+        _signalingConnection.Abort();
+        RaiseStateChanged(new RealtimeTransportStateChangedEventArgs(RealtimeTransportState.Failed, error));
     }
 
     private async Task CloseCoreAsync(CancellationToken cancellationToken)
@@ -461,24 +524,159 @@ public sealed class SipsorceryRealtimeTransportSession : IRealtimeTransportSessi
         }
 
         _lifetimeCts.Cancel();
-        await SendByeWithinGraceAsync(cancellationToken).ConfigureAwait(false);
-        await AwaitPumpAsync(_sendPumpTask).ConfigureAwait(false);
-        await AwaitPumpAsync(_controlPumpTask).ConfigureAwait(false);
-        await AwaitPumpAsync(_heartbeatPumpTask).ConfigureAwait(false);
+        try
+        {
+            await SendByeWithinGraceAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            ObserveFailure(exception);
+        }
 
-        _peerConnection.OnRtpPacketReceived -= OnRtpPacketReceived;
-        _peerConnection.onconnectionstatechange -= OnConnectionStateChanged;
-        await _signalingConnection.DisposeAsync().ConfigureAwait(false);
+        // Сначала даём pump-ам завершиться по общей отмене; если I/O залип, прерываем
+        // signaling сокет и дожидаемся фактического завершения pump до Dispose ресурсов.
+        var pumpsCompleted = await WaitForPumpsAsync().ConfigureAwait(false);
+        if (!pumpsCompleted)
+        {
+            _signalingConnection.Abort();
+            pumpsCompleted = await WaitForPumpsAsync().ConfigureAwait(false);
+        }
+
+        if (pumpsCompleted)
+        {
+            await GetOrStartCleanupAsync().ConfigureAwait(false);
+            if (notifyClosed)
+            {
+                RaiseStateChanged(new RealtimeTransportStateChangedEventArgs(RealtimeTransportState.Closed));
+            }
+
+            return;
+        }
+
+        // Pump не завершился даже после Abort: ресурсы, которые он использует, нельзя
+        // освобождать молча. Эскалируем таймаут и откладываем очистку до фактического
+        // завершения pump, не блокируя CloseAsync бесконечно.
+        ObserveFailure(new TimeoutException(
+            "Realtime transport pumps did not stop after Abort; cleanup deferred until pumps finish."));
+        _ = RunDeferredCleanupAsync(notifyClosed);
+    }
+
+    private Task GetOrStartCleanupAsync()
+    {
+        lock (_sync)
+        {
+            return _cleanupTask ??= CleanupResourcesAsync();
+        }
+    }
+
+    private async Task RunDeferredCleanupAsync(bool notifyClosed)
+    {
+        try
+        {
+            await Task.WhenAll(GetPumpTasks()).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            ObserveFailure(exception);
+        }
+        finally
+        {
+            await GetOrStartCleanupAsync().ConfigureAwait(false);
+            if (notifyClosed)
+            {
+                RaiseStateChanged(new RealtimeTransportStateChangedEventArgs(RealtimeTransportState.Closed));
+            }
+        }
+    }
+
+    private List<Task> GetPumpTasks()
+    {
+        var pumps = new List<Task>(4)
+        {
+            _sendPumpTask,
+            _controlPumpTask,
+            _heartbeatPumpTask
+        };
+        if (Volatile.Read(ref _pendingPingTask) is { } pendingPing)
+        {
+            pumps.Add(pendingPing);
+        }
+
+        return pumps;
+    }
+
+    private async Task<bool> WaitForPumpsAsync()
+    {
+        var pumps = GetPumpTasks();
+        try
+        {
+            await Task.WhenAll(pumps).WaitAsync(PumpShutdownTimeout).ConfigureAwait(false);
+            return true;
+        }
+        catch (TimeoutException)
+        {
+            return false;
+        }
+        catch (OperationCanceledException)
+        {
+            return true;
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            ObserveFailure(exception);
+            return pumps.All(static pump => pump.IsCompleted);
+        }
+    }
+
+    private async Task CleanupResourcesAsync()
+    {
+        try
+        {
+            _peerConnection.OnRtpPacketReceived -= OnRtpPacketReceived;
+            _peerConnection.onconnectionstatechange -= OnConnectionStateChanged;
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            ObserveFailure(exception);
+        }
+
+        try
+        {
+            await _signalingConnection.DisposeAsync().ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            ObserveFailure(exception);
+        }
 
         _receiveQueue.Writer.TryComplete();
         _sendQueue.Writer.TryComplete();
-        _peerConnection.Close("monitoring session closed");
-        _peerConnection.Dispose();
-        _lifetimeCts.Dispose();
 
-        if (notifyClosed)
+        try
         {
-            StateChanged?.Invoke(this, new RealtimeTransportStateChangedEventArgs(RealtimeTransportState.Closed));
+            _peerConnection.Close("monitoring session closed");
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            ObserveFailure(exception);
+        }
+
+        try
+        {
+            _peerConnection.Dispose();
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            ObserveFailure(exception);
+        }
+
+        try
+        {
+            _lifetimeCts.Dispose();
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            ObserveFailure(exception);
         }
     }
 
@@ -501,19 +699,45 @@ public sealed class SipsorceryRealtimeTransportSession : IRealtimeTransportSessi
         }
     }
 
-    private static async Task AwaitPumpAsync(Task pumpTask)
+    private void RaiseStateChanged(RealtimeTransportStateChangedEventArgs args)
     {
-        try
+        var handler = StateChanged;
+        if (handler is null)
         {
-            await pumpTask.WaitAsync(PumpShutdownTimeout).ConfigureAwait(false);
+            return;
         }
-        catch (TimeoutException)
+
+        foreach (var subscriber in handler.GetInvocationList())
         {
-            // Фоновый pump не завершился за отведённое время: сокеты освобождаются принудительно.
+            try
+            {
+                ((EventHandler<RealtimeTransportStateChangedEventArgs>)subscriber)(this, args);
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                ObserveFailure(exception);
+            }
         }
-        catch (OperationCanceledException)
+    }
+
+    private void ObserveFailure(Exception exception)
+    {
+        var observer = _failureObserver;
+        if (observer is not null)
         {
-            // Pump завершился по lifetime-отмене.
+            try
+            {
+                observer(exception);
+            }
+            catch (Exception observedException) when (observedException is not OutOfMemoryException)
+            {
+                // Наблюдатель диагностики не должен ломать транспорт/очистку.
+            }
+
+            return;
         }
+
+        // Безопасное наблюдение без PII/секретов: только тип исключения.
+        Trace.TraceWarning("RealtimeTransport failure: " + exception.GetType().Name);
     }
 }

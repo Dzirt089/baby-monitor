@@ -241,7 +241,10 @@ internal static class SipsorceryMediaHandshake
             return Result<string>.Failure(SignalingErrors.MediaPathAbsent());
         }
 
-        await peerConnection.setLocalDescription(description).ConfigureAwait(false);
+        await peerConnection
+            .setLocalDescription(description)
+            .WaitAsync(cancellationToken)
+            .ConfigureAwait(false);
         await WaitForIceGatheringAsync(peerConnection, cancellationToken).ConfigureAwait(false);
 
         var sessionDescription = peerConnection.localDescription?.sdp?.RawString();

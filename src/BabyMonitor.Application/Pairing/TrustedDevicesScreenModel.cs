@@ -61,9 +61,9 @@ public sealed class TrustedDevicesScreenModel
         }
 
         _isBusy = true;
-        RaiseChanged();
         try
         {
+            RaiseChanged();
             var result = await _store.GetAllAsync(cancellationToken);
             if (result.IsSuccess)
             {
@@ -102,9 +102,9 @@ public sealed class TrustedDevicesScreenModel
         }
 
         _isBusy = true;
-        RaiseChanged();
         try
         {
+            RaiseChanged();
             var result = await _store.RemoveAsync(fingerprintSha256, cancellationToken);
             if (result.IsSuccess)
             {

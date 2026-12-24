@@ -150,6 +150,17 @@ public sealed class ChildPairingScreenModel : IDisposable
             try
             {
                 var created = await ChildPairingSession.CreateAsync(_keyStore, _entropy, _timeProvider, cancellationToken);
+                if (Volatile.Read(ref _disposed) == 1)
+                {
+                    if (created.IsSuccess)
+                    {
+                        created.Value.Dispose();
+                    }
+
+                    ApplyDisposedFailure();
+                    return;
+                }
+
                 if (created.IsSuccess)
                 {
                     _session = created.Value;
@@ -170,6 +181,7 @@ public sealed class ChildPairingScreenModel : IDisposable
         }
         finally
         {
+            ReleaseSessionIfDisposed();
             _gate.Release();
             if (shouldNotify)
             {
@@ -220,6 +232,12 @@ public sealed class ChildPairingScreenModel : IDisposable
                 }
 
                 var handled = await _session.HandleResponseAsync(decoded.Value, cancellationToken);
+                if (Volatile.Read(ref _disposed) == 1)
+                {
+                    ApplyDisposedFailure();
+                    return;
+                }
+
                 if (handled.IsSuccess)
                 {
                     _verification = handled.Value;
@@ -246,6 +264,7 @@ public sealed class ChildPairingScreenModel : IDisposable
         }
         finally
         {
+            ReleaseSessionIfDisposed();
             _gate.Release();
             if (shouldNotify)
             {
@@ -287,6 +306,12 @@ public sealed class ChildPairingScreenModel : IDisposable
             try
             {
                 var confirmed = await _session.ConfirmAsync(_verification, userConfirmed, _trustedDeviceStore, cancellationToken);
+                if (Volatile.Read(ref _disposed) == 1)
+                {
+                    ApplyDisposedFailure();
+                    return;
+                }
+
                 if (confirmed.IsSuccess)
                 {
                     _pairedDevice = confirmed.Value;
@@ -310,6 +335,7 @@ public sealed class ChildPairingScreenModel : IDisposable
         }
         finally
         {
+            ReleaseSessionIfDisposed();
             _gate.Release();
             if (shouldNotify)
             {
@@ -348,6 +374,7 @@ public sealed class ChildPairingScreenModel : IDisposable
         }
         finally
         {
+            ReleaseSessionIfDisposed();
             _gate.Release();
             if (shouldNotify)
             {
@@ -383,6 +410,7 @@ public sealed class ChildPairingScreenModel : IDisposable
         }
         finally
         {
+            ReleaseSessionIfDisposed();
             _gate.Release();
             if (shouldNotify)
             {
@@ -396,10 +424,10 @@ public sealed class ChildPairingScreenModel : IDisposable
     /// асинхронные методы не бросают, а переводят модель в Failed с invalid_state.
     /// </summary>
     /// <remarks>
-    /// Dispose не блокирует UI-поток и не берёт семафор: он выставляет disposed-флаг первым, поэтому
-    /// конкурентные публичные операции завершаются invalid_state. Семафор не освобождается: без
-    /// WaitHandle он не держит неуправляемых ресурсов, а его освобождение сделало бы вызовы после
-    /// Dispose бросающими ObjectDisposedException.
+    /// Dispose не блокирует UI-поток: если семафор свободен, сессия освобождается сразу, иначе
+    /// disposed-флаг заставляет активную операцию освободить сессию в своём finally. Семафор не
+    /// освобождается: без WaitHandle он не держит неуправляемых ресурсов, а его освобождение
+    /// сделало бы вызовы после Dispose бросающими ObjectDisposedException.
     /// </remarks>
     public void Dispose()
     {
@@ -408,9 +436,25 @@ public sealed class ChildPairingScreenModel : IDisposable
             return;
         }
 
-        var session = Interlocked.Exchange(ref _session, null);
-        session?.Dispose();
-        _verification = null;
+        if (_gate.Wait(TimeSpan.Zero))
+        {
+            try
+            {
+                ReleaseSession();
+            }
+            finally
+            {
+                _gate.Release();
+            }
+        }
+    }
+
+    private void ReleaseSessionIfDisposed()
+    {
+        if (Volatile.Read(ref _disposed) == 1)
+        {
+            ReleaseSession();
+        }
     }
 
     private void ReleaseSession()

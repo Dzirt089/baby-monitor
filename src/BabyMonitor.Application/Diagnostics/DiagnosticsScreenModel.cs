@@ -75,9 +75,9 @@ public sealed class DiagnosticsScreenModel : IDisposable
         }
 
         _isBusy = true;
-        RaiseChanged();
         try
         {
+            RaiseChanged();
             var foregroundResult = await _host.GetSnapshotAsync(cancellationToken);
             ForegroundSessionSnapshot? foreground;
             if (foregroundResult.IsSuccess)

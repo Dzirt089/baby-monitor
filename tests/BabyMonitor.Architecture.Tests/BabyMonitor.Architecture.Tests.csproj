@@ -21,6 +21,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\..\src\BabyMonitor.App\Composition\AppLanNetworkEvaluator.cs" Link="AppLanNetworkEvaluator.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Using Include="Xunit" />
   </ItemGroup>
 </Project>

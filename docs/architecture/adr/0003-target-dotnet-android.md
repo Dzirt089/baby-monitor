@@ -3,7 +3,7 @@
 - **Статус**: Accepted
 - **Дата**: 2026-10-20
 - **Решение принимает**: ведущий архитектор
-- **Связанные документы**: [AGENTS.md](../../../AGENTS.md) раздел 4, [ADR-0006](0006-ui-framework.md), [global.json](../../../global.json)
+- **Связанные документы**: [MOBILE.md](../../../MOBILE.md) (§1, §4), [ADR-0006](0006-ui-framework.md), [global.json](../../../global.json)
 
 ## Контекст
 

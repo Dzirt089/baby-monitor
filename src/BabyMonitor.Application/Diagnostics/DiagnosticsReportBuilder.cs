@@ -28,6 +28,8 @@ public static class DiagnosticsReportBuilder
     /// <param name="foreground">Снимок foreground-сессии либо <see langword="null"/>, если сервис не запущен.</param>
     /// <param name="trustedDeviceCount">Число доверенных устройств; не отрицательное.</param>
     /// <param name="appVersion">Версия приложения; не пустая.</param>
+    /// <param name="environment">Безопасные сведения об окружении устройства; <see langword="null"/> — «н/д».</param>
+    /// <param name="generatedAt">Момент формирования отчёта; выводится в UTC, <see langword="null"/> — «н/д».</param>
     /// <returns>Текст отчёта, разделённый переводами строк.</returns>
     /// <exception cref="ArgumentException">Роль не Child и не Parent или версия пуста.</exception>
     /// <exception cref="ArgumentOutOfRangeException">Число доверенных устройств отрицательно.</exception>
@@ -35,7 +37,9 @@ public static class DiagnosticsReportBuilder
         DeviceRole role,
         ForegroundSessionSnapshot? foreground,
         int trustedDeviceCount,
-        string appVersion)
+        string appVersion,
+        DiagnosticsEnvironment? environment = null,
+        DateTimeOffset? generatedAt = null)
     {
         if (role is not (DeviceRole.Child or DeviceRole.Parent))
         {
@@ -49,6 +53,10 @@ public static class DiagnosticsReportBuilder
         var lines = new StringBuilder();
         lines.AppendLine(Header);
         lines.AppendLine("Версия: " + appVersion.Trim());
+        lines.AppendLine("Модель устройства: " + FormatEnvironmentValue(environment?.DeviceModel));
+        lines.AppendLine("Android: " + FormatAndroid(environment));
+        lines.AppendLine("Тип сборки: " + FormatEnvironmentValue(environment?.BuildType));
+        lines.AppendLine("Время отчёта: " + FormatReportTime(generatedAt));
         lines.AppendLine("Роль: " + FormatRole(role));
         lines.AppendLine("Foreground: " + (foreground is null ? Absent : foreground.State.ToString()));
         lines.AppendLine("Media: " + (media is null ? Absent : media.State.ToString()));
@@ -85,8 +93,17 @@ public static class DiagnosticsReportBuilder
             lines.AppendLine("ИИ плача Child включён: " + FormatActive(settings.CryAiEnabled));
         }
 
-        lines.AppendLine("Плач Child активен: " + FormatActive(media?.ChildCryActive ?? false));
-        lines.AppendLine("Плач Child подтверждён: " + FormatActive(media?.ChildCryConfirmed ?? false));
+        if (media?.ChildCryStateReceived == true)
+        {
+            lines.AppendLine("Плач Child активен: " + FormatActive(media.ChildCryActive));
+            lines.AppendLine("Плач Child подтверждён: " + FormatActive(media.ChildCryConfirmed));
+        }
+        else
+        {
+            // CryState от Child ещё не получен: «нет» здесь было бы ложным утверждением.
+            lines.AppendLine("Плач Child активен: " + Missing);
+            lines.AppendLine("Плач Child подтверждён: " + Missing);
+        }
     }
 
     /// <summary>
@@ -163,6 +180,34 @@ public static class DiagnosticsReportBuilder
             telemetry.ReconnectAttempts,
             uptimeText);
     }
+
+    private static string FormatEnvironmentValue(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? Missing : value.Trim();
+
+    private static string FormatAndroid(DiagnosticsEnvironment? environment)
+    {
+        var rawVersion = environment?.AndroidVersion;
+        var version = string.IsNullOrWhiteSpace(rawVersion) ? null : rawVersion.Trim();
+        var api = environment?.ApiLevel is { } apiLevel && apiLevel > 0
+            ? apiLevel.ToString(CultureInfo.InvariantCulture)
+            : null;
+        if (version is null && api is null)
+        {
+            return Missing;
+        }
+
+        if (api is null)
+        {
+            return version!;
+        }
+
+        return version is null ? "API " + api : version + " (API " + api + ")";
+    }
+
+    private static string FormatReportTime(DateTimeOffset? generatedAt) =>
+        generatedAt is { } value
+            ? value.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss 'UTC'", CultureInfo.InvariantCulture)
+            : Missing;
 
     private static string FormatActive(bool active) => active ? "да" : "нет";
 

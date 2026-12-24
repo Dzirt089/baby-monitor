@@ -10,7 +10,10 @@ public enum UpdateInstallOutcome
     Cancelled = 1,
 
     /// <summary>Установка завершилась ошибкой (или не удалось показать подтверждение).</summary>
-    Failed = 2
+    Failed = 2,
+
+    /// <summary>Система ждёт подтверждения установки (PendingUserAction); статус переживает перезапуск.</summary>
+    PendingUserAction = 3
 }
 
 /// <summary>Аргументы события итога установки APK.</summary>

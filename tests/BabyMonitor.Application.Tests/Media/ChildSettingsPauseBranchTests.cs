@@ -46,6 +46,9 @@ public sealed class ChildSettingsPauseBranchTests
         await FixHarnessHelpers.WaitUntilOrAssertAsync(
             () => Equals(coordinator.Snapshot!.ChildAppliedSettings, updated),
             "Child применяет Settings в ветке паузы/тишины без активного capture");
+        await FixHarnessHelpers.WaitUntilOrAssertAsync(
+            () => transport.GetSentSettingsAcks().Contains(updated),
+            "Child подтверждает Settings в ветке паузы/тишины без активного capture");
         Assert.Contains(updated, transport.GetSentSettingsAcks());
     }
 }

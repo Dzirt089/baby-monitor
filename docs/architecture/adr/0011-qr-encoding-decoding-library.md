@@ -5,7 +5,7 @@
 - **Решение принимает**: ведущий архитектор (автономная реализация roadmap 006 по поручению владельца); security review — в PR 006 phase 2
 - **Связанные документы**: [ADR-0006](0006-ui-framework.md), [ADR-0007](0007-local-security-signaling-pairing.md) (Proposed),
   [pairing threat model](../../security/pairing-threat-model.md), [spec 006](../../../.specify/specs/006-parent-child-ui/spec.md),
-  [AGENTS.md](../../../AGENTS.md) раздел 4
+  [MOBILE.md](../../../MOBILE.md) (§1, §4)
 
 ## Контекст
 

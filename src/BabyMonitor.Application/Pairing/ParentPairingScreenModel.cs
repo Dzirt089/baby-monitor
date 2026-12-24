@@ -122,6 +122,17 @@ public sealed class ParentPairingScreenModel : IDisposable
             try
             {
                 var accepted = await ParentPairingSession.AcceptAsync(invitationQrPayload, _keyStore, _timeProvider, cancellationToken);
+                if (Volatile.Read(ref _disposed) == 1)
+                {
+                    if (accepted.IsSuccess)
+                    {
+                        accepted.Value.Dispose();
+                    }
+
+                    ApplyDisposedFailure();
+                    return;
+                }
+
                 if (accepted.IsSuccess)
                 {
                     _session = accepted.Value;
@@ -144,6 +155,7 @@ public sealed class ParentPairingScreenModel : IDisposable
         }
         finally
         {
+            ReleaseSessionIfDisposed();
             _gate.Release();
             if (shouldNotify)
             {
@@ -185,6 +197,12 @@ public sealed class ParentPairingScreenModel : IDisposable
             try
             {
                 var confirmed = await _session.ConfirmAsync(_verification, userConfirmed, _trustedDeviceStore, cancellationToken);
+                if (Volatile.Read(ref _disposed) == 1)
+                {
+                    ApplyDisposedFailure();
+                    return;
+                }
+
                 if (confirmed.IsSuccess)
                 {
                     _pairedDevice = confirmed.Value;
@@ -208,6 +226,7 @@ public sealed class ParentPairingScreenModel : IDisposable
         }
         finally
         {
+            ReleaseSessionIfDisposed();
             _gate.Release();
             if (shouldNotify)
             {
@@ -243,6 +262,7 @@ public sealed class ParentPairingScreenModel : IDisposable
         }
         finally
         {
+            ReleaseSessionIfDisposed();
             _gate.Release();
             if (shouldNotify)
             {
@@ -256,10 +276,10 @@ public sealed class ParentPairingScreenModel : IDisposable
     /// асинхронные методы не бросают, а переводят модель в Failed с invalid_state.
     /// </summary>
     /// <remarks>
-    /// Dispose не блокирует UI-поток и не берёт семафор: он выставляет disposed-флаг первым, поэтому
-    /// конкурентные публичные операции завершаются invalid_state. Семафор не освобождается: без
-    /// WaitHandle он не держит неуправляемых ресурсов, а его освобождение сделало бы вызовы после
-    /// Dispose бросающими ObjectDisposedException.
+    /// Dispose не блокирует UI-поток: если семафор свободен, сессия освобождается сразу, иначе
+    /// disposed-флаг заставляет активную операцию освободить сессию в своём finally. Семафор не
+    /// освобождается: без WaitHandle он не держит неуправляемых ресурсов, а его освобождение
+    /// сделало бы вызовы после Dispose бросающими ObjectDisposedException.
     /// </remarks>
     public void Dispose()
     {
@@ -268,9 +288,25 @@ public sealed class ParentPairingScreenModel : IDisposable
             return;
         }
 
-        var session = Interlocked.Exchange(ref _session, null);
-        session?.Dispose();
-        _verification = null;
+        if (_gate.Wait(TimeSpan.Zero))
+        {
+            try
+            {
+                ReleaseSession();
+            }
+            finally
+            {
+                _gate.Release();
+            }
+        }
+    }
+
+    private void ReleaseSessionIfDisposed()
+    {
+        if (Volatile.Read(ref _disposed) == 1)
+        {
+            ReleaseSession();
+        }
     }
 
     private void ReleaseSession()

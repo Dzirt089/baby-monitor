@@ -44,7 +44,7 @@ public sealed class TlsSignalingServer
         TcpListener? listener = null;
         try
         {
-            listener = new TcpListener(IPAddress.Any, port);
+            listener = new TcpListener(_options.BindAddress ?? IPAddress.Any, port);
             listener.Start();
             var boundPort = ((IPEndPoint)listener.LocalEndpoint).Port;
             var session = new TlsSignalingServerSession(listener, boundPort, _identity, _options);

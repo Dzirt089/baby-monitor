@@ -3,6 +3,7 @@ using Android.App;
 using Android.OS;
 using Android.Views;
 using Android.Widget;
+using BabyMonitor.App.Composition;
 
 namespace BabyMonitor.App;
 
@@ -29,6 +30,8 @@ public sealed class TutorialActivity : Activity
         Resource.String.tutorial_step4_body,
     ];
 
+    private const string StepStateKey = "tutorial_step";
+
     private int _step;
     private TextView? _stepBadge;
     private TextView? _stepIndicator;
@@ -36,6 +39,7 @@ public sealed class TutorialActivity : Activity
     private TextView? _body;
     private Button? _back;
     private Button? _next;
+    private Button? _skip;
 
     /// <inheritdoc />
     protected override void OnCreate(Bundle? savedInstanceState)
@@ -53,6 +57,13 @@ public sealed class TutorialActivity : Activity
         _body = FindViewById<TextView>(Resource.Id.tutorial_body);
         _back = FindViewById<Button>(Resource.Id.tutorial_back);
         _next = FindViewById<Button>(Resource.Id.tutorial_next);
+        _skip = FindViewById<Button>(Resource.Id.tutorial_skip);
+
+        _step = savedInstanceState?.GetInt(StepStateKey, 0) ?? 0;
+        if (_step < 0 || _step >= StepTitles.Length)
+        {
+            _step = 0;
+        }
 
         if (_back is not null)
         {
@@ -64,14 +75,30 @@ public sealed class TutorialActivity : Activity
             _next.Click += (_, _) => Move(1);
         }
 
+        if (_skip is not null)
+        {
+            _skip.Click += (_, _) => Complete();
+        }
+
         RenderStep();
     }
+
+    /// <inheritdoc />
+    protected override void OnSaveInstanceState(Bundle outState)
+    {
+        base.OnSaveInstanceState(outState);
+        outState.PutInt(StepStateKey, _step);
+    }
+
+    /// <inheritdoc />
+    public override void OnBackPressed() => Complete();
 
     /// <inheritdoc />
     public override bool OnOptionsItemSelected(IMenuItem item)
     {
         if (item.ItemId == Android.Resource.Id.Home)
         {
+            TutorialSettingsStore.MarkSeen(this);
             Finish();
             return true;
         }
@@ -84,12 +111,18 @@ public sealed class TutorialActivity : Activity
         var next = _step + delta;
         if (next < 0 || next >= StepTitles.Length)
         {
-            Finish();
+            Complete();
             return;
         }
 
         _step = next;
         RenderStep();
+    }
+
+    private void Complete()
+    {
+        TutorialSettingsStore.MarkSeen(this);
+        Finish();
     }
 
     private void RenderStep()

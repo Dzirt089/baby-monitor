@@ -85,52 +85,97 @@ public sealed class TlsSignalingServerSession : IAsyncDisposable
                 cancellationToken,
                 _lifetimeCts.Token);
             var linkedToken = lifetimeLinkedCts.Token;
-
-            TcpClient? tcpClient = null;
+            using var acceptCts = CancellationTokenSource.CreateLinkedTokenSource(linkedToken);
+            var pending = new List<PendingHandshake>();
+            Task<TcpClient>? acceptTask = null;
             try
             {
-                // Ожидание TCP-подключения не ограничено HandshakeTimeout: Child ждёт Parent в
-                // Advertising-состоянии, пока вызывающий не отменит ожидание или listener не остановят.
-                tcpClient = await _listener.AcceptTcpClientAsync(linkedToken).ConfigureAwait(false);
-                tcpClient.NoDelay = true;
-
-                // HandshakeTimeout применяется только к TLS + hello/identity assertion уже
-                // подключившегося peer-а (TCP accepted).
-                using var handshakeCts = CancellationTokenSource.CreateLinkedTokenSource(linkedToken);
-                handshakeCts.CancelAfter(_options.HandshakeTimeout);
-
-                Result<TlsSignalingConnection> handshakeResult;
-                try
+                Result<TlsSignalingConnection>? lastFailure = null;
+                while (true)
                 {
-                    handshakeResult = await SignalingHandshake
-                        .AcceptAsync(tcpClient, _identity, _options, handshakeCts.Token)
-                        .ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested
-                                                          && Volatile.Read(ref _disposed) == 0)
-                {
-                    // Истёк HandshakeTimeout (TLS+hello не завершились) — typed signaling_timeout.
-                    handshakeResult = Result<TlsSignalingConnection>.Failure(SignalingErrors.SignalingTimeout());
-                }
+                    linkedToken.ThrowIfCancellationRequested();
 
-                if (!handshakeResult.IsSuccess)
-                {
-                    // Rate-limit LAN flood/rogue handshake: пауза перед возвратом ошибки и следующим
-                    // Accept. Caller cancellation пробрасывается как OCE, Dispose паузу прерывает
-                    // (типизированный отказ уже известен и возвращается сразу).
-                    await WaitFailedHandshakeCooldownAsync(linkedToken, cancellationToken).ConfigureAwait(false);
-                    return handshakeResult;
-                }
+                    // TCP accept не ждёт завершения handshake: залипший rogue-пир не блокирует
+                    // приём следующего подключения (легитимного Parent).
+                    if (acceptTask is null && pending.Count < _options.MaxPendingHandshakes)
+                    {
+                        acceptTask = _listener.AcceptTcpClientAsync(acceptCts.Token).AsTask();
+                    }
 
-                // Владение сокетом перешло signaling-соединению. Listener «расходуется» либо
-                // сразу (signaling-контракт), либо вызывающим после полной media-сессии.
-                tcpClient = null;
-                if (markAccepted)
-                {
-                    MarkAccepted();
-                }
+                    var waitTasks = new List<Task>(pending.Count + 1);
+                    foreach (var item in pending)
+                    {
+                        waitTasks.Add(item.Task);
+                    }
 
-                return handshakeResult;
+                    if (acceptTask is not null)
+                    {
+                        waitTasks.Add(acceptTask);
+                    }
+
+                    if (waitTasks.Count == 0)
+                    {
+                        await Task.Delay(Timeout.Infinite, linkedToken).ConfigureAwait(false);
+                        continue;
+                    }
+
+                    var completed = await Task.WhenAny(waitTasks).ConfigureAwait(false);
+                    if (acceptTask is not null && ReferenceEquals(completed, acceptTask))
+                    {
+                        var acceptedClient = await acceptTask.ConfigureAwait(false);
+                        acceptTask = null;
+                        acceptedClient.NoDelay = true;
+                        var source = ReadRemoteAddress(acceptedClient);
+                        if (source is null
+                            || pending.Count(item => item.Source.Equals(source)) >= _options.MaxPendingPerSource)
+                        {
+                            acceptedClient.Dispose();
+                            continue;
+                        }
+
+                        var handshakeCts = CancellationTokenSource.CreateLinkedTokenSource(linkedToken);
+                        handshakeCts.CancelAfter(_options.HandshakeTimeout);
+                        var handshakeTask = RunHandshakeAsync(acceptedClient, handshakeCts, cancellationToken);
+                        pending.Add(new PendingHandshake(source, acceptedClient, handshakeTask, handshakeCts));
+                        continue;
+                    }
+
+                    var completedItems = pending.Where(item => item.Task.IsCompleted).ToArray();
+                    foreach (var item in completedItems)
+                    {
+                        pending.Remove(item);
+                        var handshakeResult = await item.Task.ConfigureAwait(false);
+                        if (handshakeResult.IsSuccess)
+                        {
+                            // Владение сокетом перешло signaling-соединению: закрываем только
+                            // остальные незавершённые handshake-и.
+                            foreach (var other in pending)
+                            {
+                                other.CancelAndClose();
+                            }
+
+                            pending.Clear();
+                            if (markAccepted)
+                            {
+                                MarkAccepted();
+                            }
+
+                            return handshakeResult;
+                        }
+
+                        item.CancelAndClose();
+                        lastFailure = handshakeResult;
+                    }
+
+                    if (pending.Count == 0 && lastFailure is not null)
+                    {
+                        // Rate-limit LAN flood/rogue handshake: пауза перед возвратом ошибки и следующим
+                        // Accept. Caller cancellation пробрасывается как OCE, Dispose паузу прерывает
+                        // (типизированный отказ уже известен и возвращается сразу).
+                        await WaitFailedHandshakeCooldownAsync(linkedToken, cancellationToken).ConfigureAwait(false);
+                        return lastFailure;
+                    }
+                }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -162,12 +207,189 @@ public sealed class TlsSignalingServerSession : IAsyncDisposable
             }
             finally
             {
-                tcpClient?.Dispose();
+                acceptCts.Cancel();
+                DisposeAcceptTask(acceptTask);
+                foreach (var item in pending)
+                {
+                    item.CancelAndClose();
+                }
+
+                pending.Clear();
             }
         }
         finally
         {
             _acceptLock.Release();
+        }
+    }
+
+    private async Task<Result<TlsSignalingConnection>> RunHandshakeAsync(
+        TcpClient tcpClient,
+        CancellationTokenSource handshakeCts,
+        CancellationToken callerToken)
+    {
+        try
+        {
+            try
+            {
+                return await SignalingHandshake
+                    .AcceptAsync(tcpClient, _identity, _options, handshakeCts.Token)
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!callerToken.IsCancellationRequested
+                                                      && Volatile.Read(ref _disposed) == 0)
+            {
+                // Истёк HandshakeTimeout (TLS+hello не завершились) — typed signaling_timeout.
+                return Result<TlsSignalingConnection>.Failure(SignalingErrors.SignalingTimeout());
+            }
+            catch (OperationCanceledException)
+            {
+                return Result<TlsSignalingConnection>.Failure(SignalingErrors.InvalidState());
+            }
+        }
+        catch (ObjectDisposedException)
+        {
+            return Result<TlsSignalingConnection>.Failure(SignalingErrors.InvalidState());
+        }
+        catch (SocketException)
+        {
+            return Result<TlsSignalingConnection>.Failure(SignalingErrors.PeerUnavailable());
+        }
+        catch (IOException)
+        {
+            return Result<TlsSignalingConnection>.Failure(SignalingErrors.TlsFailure());
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            return Result<TlsSignalingConnection>.Failure(SignalingErrors.TlsFailure());
+        }
+        finally
+        {
+            handshakeCts.Dispose();
+        }
+    }
+
+    private static IPAddress? ReadRemoteAddress(TcpClient tcpClient)
+    {
+        try
+        {
+            return tcpClient.Client.RemoteEndPoint is IPEndPoint endpoint ? endpoint.Address : null;
+        }
+        catch (Exception exception) when (exception is SocketException or ObjectDisposedException)
+        {
+            return null;
+        }
+    }
+
+    private static void DisposeAcceptTask(Task<TcpClient>? acceptTask)
+    {
+        if (acceptTask is not null)
+        {
+            _ = ObserveAndDisposeAcceptedClientAsync(acceptTask);
+        }
+    }
+
+    /// <summary>
+    /// Наблюдает отменённый accept: если сокет успел приняться после отмены, закрывает его;
+    /// ошибки/отмена наблюдаются, чтобы не оставлять unobserved task exception.
+    /// </summary>
+    internal static async Task ObserveAndDisposeAcceptedClientAsync(Task<TcpClient> acceptTask)
+    {
+        ArgumentNullException.ThrowIfNull(acceptTask);
+        try
+        {
+            var acceptedClient = await acceptTask.ConfigureAwait(false);
+            acceptedClient.Dispose();
+        }
+        catch (OperationCanceledException)
+        {
+            // Accept отменён при успешном accept другого peer/Dispose.
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            // Ошибка accept уже отражена в контракте/наблюдаема; ресурсов кроме сокета нет.
+        }
+    }
+
+    /// <summary>
+    /// Наблюдает отменённый handshake: при гонке с успешным accept handshake мог успеть
+    /// вернуть <see cref="TlsSignalingConnection"/> — его нужно освободить целиком
+    /// (stream/сертификат/TcpClient), а не только закрыть исходный TcpClient.
+    /// </summary>
+    internal static async Task ObserveCanceledHandshakeAsync(Task<Result<TlsSignalingConnection>> handshakeTask)
+    {
+        ArgumentNullException.ThrowIfNull(handshakeTask);
+        try
+        {
+            var result = await handshakeTask.ConfigureAwait(false);
+            if (!result.IsSuccess)
+            {
+                return;
+            }
+
+            try
+            {
+                await result.Value.DisposeAsync().ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                // Соединение уже не будет возвращено вызывающему: освобождение best-effort.
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Handshake отменён при успешном accept другого peer/Dispose.
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            // Исключение отменённого handshake наблюдаемо; SignalingHandshake сам освобождает ресурсы.
+        }
+    }
+
+    private sealed class PendingHandshake
+    {
+        private readonly TcpClient _tcpClient;
+        private readonly CancellationTokenSource _handshakeCts;
+
+        public PendingHandshake(
+            IPAddress source,
+            TcpClient tcpClient,
+            Task<Result<TlsSignalingConnection>> task,
+            CancellationTokenSource handshakeCts)
+        {
+            Source = source;
+            _tcpClient = tcpClient;
+            Task = task;
+            _handshakeCts = handshakeCts;
+        }
+
+        public IPAddress Source { get; }
+
+        public Task<Result<TlsSignalingConnection>> Task { get; }
+
+        public void CancelAndClose()
+        {
+            try
+            {
+                _handshakeCts.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+                // Handshake уже завершился и освободил CTS.
+            }
+
+            try
+            {
+                _tcpClient.Dispose();
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                // Закрытие сокета rogue-подключения best-effort.
+            }
+
+            // Если гонка с отменой пропустила поздний успешный handshake, освобождаем
+            // полученное TlsSignalingConnection целиком (stream/сертификат/TcpClient).
+            _ = ObserveCanceledHandshakeAsync(Task);
         }
     }
 

@@ -444,7 +444,7 @@ public sealed class ForegroundNotificationAuditTests
     {
         var helper = AuditSourceText.Read(
             "src/BabyMonitor.Platform.Android/Notifications/AndroidNotificationPolicyAccess.cs");
-        var method = AuditSourceText.TryExtractMethod(helper, "public void OpenSettings()");
+        var method = AuditSourceText.TryExtractMethod(helper, "public bool OpenSettings()");
         Assert.True(method is not null, "AndroidNotificationPolicyAccess: не найден метод OpenSettings().");
 
         var violations = new List<string>();

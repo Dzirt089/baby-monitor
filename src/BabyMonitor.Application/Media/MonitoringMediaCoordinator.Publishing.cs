@@ -222,10 +222,10 @@ public sealed partial class MonitoringMediaCoordinator
             {
                 session.BeginConnecting();
             }
-            else if (session.State is MonitoringState.Reconnecting)
-            {
-                session.BeginConnecting();
-            }
+
+            // Reconnect-попытка остаётся в доменном Reconnecting до PublishConnected: иначе
+            // SetupFailure до Connected оставлял бы доменную сессию в Connecting при
+            // опубликованном Reconnecting (M03).
         });
     }
 
@@ -242,10 +242,6 @@ public sealed partial class MonitoringMediaCoordinator
             {
                 session.BeginConnecting();
             }
-            else if (session.State is MonitoringState.Reconnecting)
-            {
-                session.BeginConnecting();
-            }
         });
     }
 
@@ -259,6 +255,11 @@ public sealed partial class MonitoringMediaCoordinator
         _connectedThisRun = true;
         PublishTransition(MediaSessionState.Connected, null, session =>
         {
+            if (session.State is MonitoringState.Reconnecting)
+            {
+                session.BeginConnecting();
+            }
+
             if (session.State is MonitoringState.Connecting)
             {
                 session.MarkConnected();
@@ -347,10 +348,12 @@ public sealed partial class MonitoringMediaCoordinator
                 _peerConfirmedSettings = null;
                 _childCryActive = false;
                 _childCryConfirmed = false;
+                _childCryStateReceived = false;
                 _lastChildCryStateAt = null;
                 _childCryStatus = null;
                 _childAppliedSettings = null;
                 _childTransmitGateOpen = false;
+                ResetChildTransmitPauseLocked();
                 _controlStateVersion++;
                 _lastAudioLevelPublishAtUnixMilliseconds = -1;
 
@@ -377,14 +380,24 @@ public sealed partial class MonitoringMediaCoordinator
 
     private async Task PublishFailedAsync(Error error, Action<MonitoringSession> domainTransition)
     {
-        await _terminalPublicationGate.WaitAsync();
+        var gateAcquired = await TryWaitTerminalPublicationGateAsync(CancellationToken.None);
+        MediaSessionSnapshot? snapshot;
+        SnapshotDispatcher? handler;
         try
         {
-            PublishTransition(MediaSessionState.Failed, error, domainTransition);
+            (snapshot, handler) = PrepareTransition(MediaSessionState.Failed, error, domainTransition);
         }
         finally
         {
-            _terminalPublicationGate.Release();
+            if (gateAcquired)
+            {
+                _terminalPublicationGate.Release();
+            }
+        }
+
+        if (snapshot is not null && IsTransitionPublishable(snapshot))
+        {
+            await DeliverStopPhaseSnapshotAsync(snapshot, handler);
         }
     }
 
@@ -490,10 +503,12 @@ public sealed partial class MonitoringMediaCoordinator
                 _peerConfirmedSettings = null;
                 _childCryActive = false;
                 _childCryConfirmed = false;
+                _childCryStateReceived = false;
                 _lastChildCryStateAt = null;
                 _childCryStatus = null;
                 _childAppliedSettings = null;
                 _childTransmitGateOpen = false;
+                ResetChildTransmitPauseLocked();
                 _controlStateVersion++;
                 _lastAudioLevelPublishAtUnixMilliseconds = -1;
             }
@@ -525,6 +540,233 @@ public sealed partial class MonitoringMediaCoordinator
         }
 
         handler?.Invoke(this, snapshot);
+    }
+
+    private (MediaSessionSnapshot? Snapshot, SnapshotDispatcher? Handler) PrepareTransition(
+        MediaSessionState state,
+        Error? error,
+        Action<MonitoringSession>? domainTransition)
+    {
+        MediaSessionSnapshot? snapshot = null;
+        SnapshotDispatcher? handler = null;
+        lock (_sync)
+        {
+            if (_disposed)
+            {
+                return (null, null);
+            }
+
+            if (_stopRequested && !IsStopPhaseState(state))
+            {
+                // Позднее обновление после начала ручной остановки игнорируется: сеанс уже Stopping.
+                return (null, null);
+            }
+
+            if (_snapshot is { IsTerminal: true } && !IsStopPhaseState(state))
+            {
+                // После terminal non-terminal переход не должен воскрешать сеанс и слать события.
+                return (null, null);
+            }
+
+            if (_session is null)
+            {
+                return (null, null);
+            }
+
+            if (state is MediaSessionState.Failed)
+            {
+                // Failed-снимок и Snapshot должны совпадать: live-поля сбрасываем под тем же
+                // lock, что и терминальный переход, чтобы поздний кадр их не вернул.
+                _audioLevelPercent = 0;
+                _cryAiDiagnostics = null;
+                _attentionActive = false;
+                _peerConfirmedSettings = null;
+                _childCryActive = false;
+                _childCryConfirmed = false;
+                _childCryStateReceived = false;
+                _lastChildCryStateAt = null;
+                _childCryStatus = null;
+                _childAppliedSettings = null;
+                _childTransmitGateOpen = false;
+                ResetChildTransmitPauseLocked();
+                _controlStateVersion++;
+                _lastAudioLevelPublishAtUnixMilliseconds = -1;
+            }
+
+            domainTransition?.Invoke(_session);
+            snapshot = SetSnapshotLocked(state, error);
+            handler = CaptureSnapshotDispatcher();
+        }
+
+        return (snapshot, handler);
+    }
+
+    private bool IsTransitionPublishable(MediaSessionSnapshot snapshot)
+    {
+        // Между выходом из lock и вызовом подписчика другой поток мог опубликовать
+        // Stopping/terminal или заменить снимок: устаревшее non-terminal событие не должно
+        // прийти после них. Легитимные Stopping/Stopped/Failed доставляются как stop-phase.
+        lock (_sync)
+        {
+            var isStopPhase = IsStopPhaseState(snapshot.State);
+            if (_disposed
+                || _snapshot is not { } current
+                || !ReferenceEquals(current, snapshot)
+                || (_stopRequested && !isStopPhase)
+                || (current.IsTerminal && !isStopPhase))
+            {
+                return false;
+            }
+
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Ожидает семафор с таймаутом по <see cref="TimeProvider"/> и отменой вызывающего.
+    /// Возвращает true, если семафор захвачен (включая гонку «Release против таймаута» —
+    /// тогда владение остаётся за вызывающим); false только при таймауте без захвата.
+    /// </summary>
+    private async Task<bool> WaitGateTaskWithTimeoutAsync(
+        SemaphoreSlim gate,
+        Task waitTask,
+        CancellationTokenSource waitCts,
+        TimeSpan timeout,
+        CancellationToken cancellationToken)
+    {
+        var timeoutTask = Task.Delay(timeout, _timeProvider, waitCts.Token);
+        var completed = await Task.WhenAny(waitTask, timeoutTask).ConfigureAwait(false);
+        if (ReferenceEquals(completed, waitTask))
+        {
+            waitCts.Cancel();
+            await waitTask.ConfigureAwait(false);
+            return true;
+        }
+
+        waitCts.Cancel();
+        try
+        {
+            await waitTask.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return false;
+        }
+
+        // Release успел раньше отмены: семафор захвачен, нельзя терять владение.
+        if (cancellationToken.IsCancellationRequested)
+        {
+            gate.Release();
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+
+        return true;
+    }
+
+    private async Task<bool> TryWaitTerminalPublicationGateAsync(CancellationToken cancellationToken)
+    {
+        using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var waitTask = _terminalPublicationGate.WaitAsync(waitCts.Token);
+        return await WaitGateTaskWithTimeoutAsync(
+            _terminalPublicationGate,
+            waitTask,
+            waitCts,
+            StartupPublicationTimeout,
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Ставит stop/terminal-снимок в последовательную очередь доставки (Stopping → Stopped/Failed)
+    /// и возвращает task этой доставки. Следующий снимок ждёт завершения предыдущего, поэтому
+    /// подписчики не вызываются параллельно и порядок не инвертируется; ошибки наблюдаются через
+    /// <see cref="NotifyCleanupFailure"/>.
+    /// </summary>
+    private Task EnqueueStopPhaseDelivery(MediaSessionSnapshot snapshot, SnapshotDispatcher handler)
+    {
+        lock (_stopPhaseDeliverySync)
+        {
+            var previous = _stopPhaseDeliveryTail.IsCompleted
+                ? Task.CompletedTask
+                : _stopPhaseDeliveryTail;
+            var delivery = Task.Run(async () =>
+            {
+                try
+                {
+                    await previous.ConfigureAwait(false);
+                }
+                catch (Exception exception)
+                {
+                    NotifyCleanupFailure(exception);
+                }
+
+                if (snapshot.State is MediaSessionState.Stopped or MediaSessionState.Failed)
+                {
+                    lock (_sync)
+                    {
+                        _stopPhaseTerminalDeliveryStarted = true;
+                    }
+                }
+
+                try
+                {
+                    handler.Invoke(this, snapshot);
+                }
+                catch (Exception exception)
+                {
+                    NotifyCleanupFailure(exception);
+                }
+            });
+            _stopPhaseDeliveryTail = delivery;
+            return delivery;
+        }
+    }
+
+    /// <summary>
+    /// Доставляет stop/terminal-снимок через последовательную очередь, не удерживая
+    /// <see cref="_terminalPublicationGate"/>. Ожидание ограничено
+    /// <see cref="StopPhaseDeliveryTimeout"/>: заблокированный подписчик не вешает Stop/Dispose,
+    /// а доставка продолжается в очереди после его возврата.
+    /// </summary>
+    private async Task DeliverStopPhaseSnapshotAsync(MediaSessionSnapshot snapshot, SnapshotDispatcher? handler)
+    {
+        if (handler is null)
+        {
+            return;
+        }
+
+        var deliveryTask = EnqueueStopPhaseDelivery(snapshot, handler);
+        await WaitForStopPhaseDeliveryAsync(deliveryTask).ConfigureAwait(false);
+    }
+
+    private async Task WaitForStopPhaseDeliveryAsync(Task deliveryTask)
+    {
+        if (deliveryTask.IsCompleted)
+        {
+            await ObserveStopPhaseDeliveryAsync(deliveryTask).ConfigureAwait(false);
+            return;
+        }
+
+        using var timeoutCts = new CancellationTokenSource();
+        var timeoutTask = Task.Delay(StopPhaseDeliveryTimeout, _timeProvider, timeoutCts.Token);
+        var completed = await Task.WhenAny(deliveryTask, timeoutTask).ConfigureAwait(false);
+        timeoutCts.Cancel();
+        if (ReferenceEquals(completed, deliveryTask))
+        {
+            await ObserveStopPhaseDeliveryAsync(deliveryTask).ConfigureAwait(false);
+        }
+    }
+
+    private async Task ObserveStopPhaseDeliveryAsync(Task deliveryTask)
+    {
+        try
+        {
+            await deliveryTask.ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            NotifyCleanupFailure(exception);
+        }
     }
 
     private MediaSessionSnapshot? SetSnapshotLocked(MediaSessionState state, Error? error)
@@ -566,7 +808,8 @@ public sealed partial class MonitoringMediaCoordinator
             _childCryConfirmed,
             _childCryStatus,
             _childAppliedSettings,
-            _childTransmitGateOpen);
+            _childTransmitGateOpen,
+            _childCryStateReceived);
     }
 
     /// <summary>
@@ -784,6 +1027,16 @@ public sealed partial class MonitoringMediaCoordinator
 
     private bool IsChildCryGatePausedLocked()
     {
+        if (_role is DeviceRole.Child)
+        {
+            // M01: для Child ожидаемая пауза определяется локальным состоянием гейта передачи.
+            // Свежесть привязана к последнему обработанному кадру: если capture перестал давать
+            // кадры, пауза перестаёт быть ожидаемой и watchdog срабатывает по общим правилам.
+            return _childTransmitPaused
+                && _lastChildTransmitPausedAt is { } lastPausedAt
+                && _timeProvider.GetUtcNow() - lastPausedAt <= ChildCryStateFreshTimeout;
+        }
+
         if (_role is not DeviceRole.Parent
             || !_childCryActive
             || _childCryConfirmed
@@ -793,6 +1046,13 @@ public sealed partial class MonitoringMediaCoordinator
         }
 
         return _timeProvider.GetUtcNow() - lastCryStateAt <= ChildCryStateFreshTimeout;
+    }
+
+    /// <summary>Сбрасывает локальное состояние ожидаемой паузы передачи Child.</summary>
+    private void ResetChildTransmitPauseLocked()
+    {
+        _childTransmitPaused = false;
+        _lastChildTransmitPausedAt = null;
     }
 
     private void UpdateTransportState(RealtimeTransportState state)
@@ -827,6 +1087,27 @@ public sealed partial class MonitoringMediaCoordinator
             or MonitoringState.Connecting or MonitoringState.Connected or MonitoringState.MediaFlowing
             or MonitoringState.Degraded or MonitoringState.Reconnecting;
 
+    /// <summary>
+    /// M17: доменная сессия ещё в Idle (Stop/Dispose в окне Starting) — переводим в ролевое
+    /// не-терминальное состояние, чтобы StopAsync/Finalize могли довести её до Stopping/Stopped.
+    /// </summary>
+    private void EnsureSessionRoleStateForStopLocked(MonitoringSession session)
+    {
+        if (session.State is not MonitoringState.Idle)
+        {
+            return;
+        }
+
+        if (_role is DeviceRole.Child)
+        {
+            session.BeginAdvertising();
+        }
+        else
+        {
+            session.BeginDiscovery();
+        }
+    }
+
     private static Error CreateNetworkChangedError() => new(
         RealtimeTransportErrorCodes.NetworkUnavailable,
         "Сеть изменилась; media-соединение пересоздаётся.");
@@ -840,118 +1121,12 @@ public sealed partial class MonitoringMediaCoordinator
         "Повторное подключение не завершилось за отведённое время.");
 
     /// <summary>
-    /// Коды, при которых terminal Failed Parent означает потерю peer-а (тревога уместна).
-    /// Включает transport/signaling-потери, потери на retry-фазе discovery (Wi-Fi off, resolve,
-    /// service_not_found) и закрытие сессии. Отказ доверия (unauthorized_peer/unsupported_version),
-    /// локальные audio-сбои и adapter_failure не являются потерей связи и не включают loss-тревогу.
-    /// </summary>
-    private static bool IsLossError(Error error) =>
-        error.Code is RealtimeTransportErrorCodes.PeerUnavailable
-            or RealtimeTransportErrorCodes.SignalingTimeout
-            or RealtimeTransportErrorCodes.HeartbeatMissed
-            or RealtimeTransportErrorCodes.MediaFlowLost
-            or RealtimeTransportErrorCodes.MediaPathAbsent
-            or RealtimeTransportErrorCodes.NetworkUnavailable
-            or RealtimeTransportErrorCodes.TlsFailure
-            or RealtimeTransportErrorCodes.SessionClosed
-            or DiscoveryErrorCodes.WifiUnavailable
-            or DiscoveryErrorCodes.ResolveFailed
-            or DiscoveryErrorCodes.ServiceNotFound;
-
-    /// <summary>
-    /// Peer-level отказ Accept, после которого listener-сессия остаётся пригодной для повтора:
-    /// недоверенный peer, TLS/malformed handshake, таймаут ожидания (T007a).
-    /// </summary>
-    private static bool IsTransientPeerRejection(Error error) =>
-        error.Code is RealtimeTransportErrorCodes.UnauthorizedPeer
-            or RealtimeTransportErrorCodes.TlsFailure
-            or RealtimeTransportErrorCodes.SignalingTimeout;
-
-    /// <summary>
-    /// Peer-level отказ connect для discovered candidate: rogue/silent mDNS peer не должен
-    /// терминально срывать старт; пробуем следующий candidate (T007a).
-    /// </summary>
-    private static bool IsTransientConnectRejection(Error error) =>
-        error.Code is RealtimeTransportErrorCodes.PeerUnavailable
-            or RealtimeTransportErrorCodes.TlsFailure
-            or RealtimeTransportErrorCodes.UnauthorizedPeer
-            or RealtimeTransportErrorCodes.SignalingTimeout
-            or RealtimeTransportErrorCodes.MediaPathAbsent
-            or RealtimeTransportErrorCodes.MediaFlowLost;
-
-    /// <summary>
-    /// Ошибки setup, означающие потерю локальной сети (а не отказ peer-а/policy): такие попытки
-    /// не расходуют MaxAttempts, а ждут восстановления connectivity (T053).
-    /// </summary>
-    private static bool IsNetworkLossError(Error error) =>
-        error.Code is RealtimeTransportErrorCodes.NetworkUnavailable
-            or DiscoveryErrorCodes.WifiUnavailable;
-
-    private static Error CreateNetworkWaitTimeoutError() => new(
-        RealtimeTransportErrorCodes.NetworkUnavailable,
-        "Сеть недоступна дольше допустимого: не удалось дождаться восстановления подключения.");
-
-    private async Task<bool> IsLanNetworkAvailableAsync(CancellationToken cancellationToken)
-    {
-        var snapshot = await _connectivity.GetSnapshotAsync(cancellationToken);
-        return snapshot.IsSuccess && snapshot.Value.HasLanNetwork;
-    }
-
-    private async Task<bool> WaitForLanNetworkAsync(
-        CancellationToken runToken,
-        bool publishReconnecting,
-        bool waitUntilNetwork = false)
-    {
-        if (publishReconnecting)
-        {
-            // UI должен видеть «переподключаемся», а не зависший MediaFlowing; для первичного
-            // запуска молчим, чтобы не публиковать промежуточные состояния до Advertising.
-            PublishDegraded(DisconnectReason.NetworkChanged);
-            PublishReconnecting();
-        }
-
-        // waitUntilNetwork (D1, F12): установленная сессия ждёт сеть бесконечно (поллинг
-        // NetworkWaitPollPeriod), не уходя в terminal Failed по NetworkWaitTimeout.
-        var deadline = _timeProvider.GetUtcNow() + NetworkWaitTimeout;
-        while (waitUntilNetwork || _timeProvider.GetUtcNow() < deadline)
-        {
-            await Task.Delay(NetworkWaitPollPeriod, _timeProvider, runToken);
-            if (await IsLanNetworkAvailableAsync(runToken))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    private async Task FailUnrecoveredNetwork(int retryIndex)
-    {
-        var error = CreateNetworkWaitTimeoutError();
-        if (retryIndex == 0)
-        {
-            await FailStartup(error);
-            return;
-        }
-
-        PublishDegraded(DisconnectReason.NetworkChanged);
-        PublishReconnecting();
-        await FailReconnect(error);
-    }
-
-    /// <summary>
     /// Локальные audio-отказы, которые можно пережить без разрыва сессии: устройство занято
     /// звонком/другим приложением и освободится позже. Сетевые и контрактные ошибки сюда не входят.
     /// </summary>
     private static bool IsRecoverableAudioFailure(Error error) =>
         error.Code is AudioErrorCodes.CaptureUnavailable
             or AudioErrorCodes.PlaybackUnavailable
-            or AudioErrorCodes.AdapterFailed;
-
-    private static bool IsDeviceAudioFailure(Error error) =>
-        error.Code is AudioErrorCodes.CaptureUnavailable
-            or AudioErrorCodes.PlaybackUnavailable
-            or AudioErrorCodes.BufferUnavailable
             or AudioErrorCodes.AdapterFailed;
 
     private static Error MapAdapterFailure(Exception exception) => exception switch
@@ -1006,180 +1181,4 @@ public sealed partial class MonitoringMediaCoordinator
             "Воспроизведение завершилось ошибкой.")
     };
 
-    private static DisconnectReason ReasonFromError(Error error) => error.Code switch
-    {
-        RealtimeTransportErrorCodes.NetworkUnavailable => DisconnectReason.NetworkChanged,
-        RealtimeTransportErrorCodes.MediaFlowLost => DisconnectReason.MediaFlowLost,
-        RealtimeTransportErrorCodes.HeartbeatMissed => DisconnectReason.HeartbeatTimeout,
-        RealtimeTransportErrorCodes.MediaPathAbsent => DisconnectReason.MediaFlowLost,
-        RealtimeTransportErrorCodes.SessionClosed => DisconnectReason.PeerClosed,
-        RealtimeTransportErrorCodes.PeerUnavailable => DisconnectReason.ConnectFailed,
-        RealtimeTransportErrorCodes.SignalingTimeout => DisconnectReason.ConnectFailed,
-        RealtimeTransportErrorCodes.TlsFailure => DisconnectReason.ConnectFailed,
-        RealtimeTransportErrorCodes.UnauthorizedPeer => DisconnectReason.ConnectFailed,
-        RealtimeTransportErrorCodes.UnsupportedVersion => DisconnectReason.ConnectFailed,
-        RealtimeTransportErrorCodes.InvalidState => DisconnectReason.TransportError,
-        AudioErrorCodes.CapturePermissionDenied => DisconnectReason.MediaFlowLost,
-        AudioErrorCodes.CaptureUnavailable => DisconnectReason.MediaFlowLost,
-        AudioErrorCodes.PlaybackUnavailable => DisconnectReason.MediaFlowLost,
-        AudioErrorCodes.AdapterFailed => DisconnectReason.MediaFlowLost,
-        AudioErrorCodes.BufferUnavailable => DisconnectReason.MediaFlowLost,
-        AudioErrorCodes.InvalidState => DisconnectReason.MediaFlowLost,
-        DiscoveryErrorCodes.WifiUnavailable => DisconnectReason.NetworkChanged,
-        DiscoveryErrorCodes.ServiceNotFound => DisconnectReason.ConnectFailed,
-        DiscoveryErrorCodes.ResolveFailed => DisconnectReason.ConnectFailed,
-        DiscoveryErrorCodes.PermissionDenied => DisconnectReason.ConnectFailed,
-        DiscoveryErrorCodes.NsdUnavailable => DisconnectReason.ConnectFailed,
-        DiscoveryErrorCodes.InvalidTxt => DisconnectReason.ConnectFailed,
-        _ => DisconnectReason.TransportError
-    };
-
-    private async Task ReleaseCaptureAsync(IAudioCaptureSession? session)
-    {
-        if (session is null)
-        {
-            return;
-        }
-
-        await TryStopAsync(session.StopAsync);
-        await ReleaseAsync(session);
-    }
-
-    private async Task ReleasePlaybackAsync(IAudioPlaybackSession? session)
-    {
-        if (session is null)
-        {
-            return;
-        }
-
-        await TryStopAsync(session.StopAsync);
-        await ReleaseAsync(session);
-    }
-
-    private async Task ReleaseDiscoveryAsync(IPeerDiscoverySession? session)
-    {
-        if (session is null)
-        {
-            return;
-        }
-
-        await TryStopAsync(session.StopAsync);
-        await ReleaseAsync(session);
-    }
-
-    private async Task ReleaseAdvertiserAsync(IPeerAdvertiserSession? session)
-    {
-        if (session is null)
-        {
-            return;
-        }
-
-        await TryStopAsync(session.StopAsync);
-        await ReleaseAsync(session);
-    }
-
-    private async Task ReleaseTransportAsync(IRealtimeTransportSession? session)
-    {
-        if (session is null)
-        {
-            return;
-        }
-
-        try
-        {
-            await session.CloseAsync(CancellationToken.None);
-        }
-        catch (Exception exception)
-        {
-            // Закрытие best-effort: ниже DisposeAsync обязан освободить ресурсы сессии.
-            NotifyCleanupFailure(exception);
-        }
-
-        await ReleaseAsync(session);
-    }
-
-    private async Task ReleaseListenerAsync(IRealtimeTransportListenerSession? session) =>
-        await ReleaseAsync(session);
-
-    private async Task TryStopAsync(Func<CancellationToken, Task> stop)
-    {
-        try
-        {
-            await stop(CancellationToken.None);
-        }
-        catch (Exception exception)
-        {
-            // Stop — best-effort: DisposeAsync ниже обязан освободить ресурсы сеанса. Application
-            // не логирует (нет ILogger); наблюдатель очистки получает исключение для безопасного
-            // лога типа на стороне composition root.
-            NotifyCleanupFailure(exception);
-        }
-    }
-
-    private async Task ReleaseAsync(IAsyncDisposable? resource)
-    {
-        if (resource is null)
-        {
-            return;
-        }
-
-        try
-        {
-            await resource.DisposeAsync();
-        }
-        catch (Exception exception)
-        {
-            // Освобождение best-effort: сбой одного Dispose не должен блокировать освобождение
-            // остальных ресурсов сеанса. Contract DisposeAsync адаптеров не предполагает исключений;
-            // наблюдатель очистки получает исключение для безопасного лога типа.
-            NotifyCleanupFailure(exception);
-        }
-    }
-
-    private void NotifyCleanupFailure(Exception exception)
-    {
-        var observer = _cleanupFailureObserver;
-        if (observer is null)
-        {
-            return;
-        }
-
-        try
-        {
-            observer(exception);
-        }
-        catch (Exception)
-        {
-            // Наблюдатель диагностики не должен ломать очистку ресурсов сеанса.
-        }
-    }
-
-    private enum AttemptKind
-    {
-        Canceled,
-        Stale,
-        SetupFailure,
-        TerminalFailure,
-        SessionLost
-    }
-
-    private readonly record struct AttemptOutcome(
-        AttemptKind Kind,
-        Error? Error,
-        DisconnectReason Reason,
-        bool MediaFlowing)
-    {
-        public static AttemptOutcome Canceled => new(AttemptKind.Canceled, null, DisconnectReason.ManualStop, false);
-
-        public static AttemptOutcome Stale => new(AttemptKind.Stale, null, DisconnectReason.NetworkChanged, false);
-
-        public static AttemptOutcome SetupFailure(Error error) =>
-            new(AttemptKind.SetupFailure, error, DisconnectReason.ConnectFailed, false);
-
-        public static AttemptOutcome TerminalFailure(Error error) =>
-            new(AttemptKind.TerminalFailure, error, DisconnectReason.MediaFlowLost, false);
-
-        public static AttemptOutcome SessionLost(Error error, DisconnectReason reason, bool mediaFlowing) =>
-            new(AttemptKind.SessionLost, error, reason, mediaFlowing);
-    }
 }

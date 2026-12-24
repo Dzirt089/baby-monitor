@@ -413,3 +413,57 @@ F09/F42/D13/D14 — Task 24).
 ## План (текущая задача)
 
 `docs/superpowers/plans/2026-12-23-about-screen-and-release.md`
+
+## Аудит по золотому стандарту коммерческой продуктовой инженерии (2026-12-24)
+
+`Одобрение плана: 2026-12-24, владелец: «проведи аудит по золотому стандарту продуктовой инженерии для коммерческого продукта и По лучшим практикам. Работай с пуллом агентов, с обязательной проверкой после TDD и после исправления всех - провести ДРУГИМ независимым агентом аудит проекта» — спека docs/superpowers/specs/2026-12-24-gold-standard-commercial-audit-design.md и план docs/superpowers/plans/2026-12-24-gold-standard-commercial-audit.md одобрены.`
+
+**Цель:** аудит текущего `main` (0d73106, v0.7.8) по золотому стандарту продуктовой
+инженерии для коммерческого продукта и лучшим практикам; исправление доказанных находок
+по TDD пулом субагентов; независимая проверка после каждого TDD-цикла; финальный аудит
+проекта другим независимым агентом.
+
+**Что нельзя:**
+- не менять: pairing-криптографию и формат QR без доказанной уязвимости, роли Child/Parent,
+  ApplicationId/versionCode/подпись, signing secrets, `global.json`, privacy-инварианты
+  (аудио не пишется/не логируется/не уходит в интернет), направление зависимостей слоёв;
+- не добавлять NuGet-пакеты; не переносить Android-типы в Domain/Application;
+- не ослаблять и не переписывать существующие тесты под код; не объявлять device-сценарии
+  проверенными без реального прогона; Store/owner-gated решения не закрывать фиктивно.
+
+**Прогресс:**
+- 2026-12-24 — базовая линия `main` 0d73106: build Release 0 warnings/0 errors, тесты
+  1409/1409 (Domain 48, Application 778, Infrastructure 322, Architecture 261); созданы
+  спека и план; проведён аудит пулом из 6 независимых read-only агентов (домены A–F),
+  отчёт `docs/operations/audit-2026-12-24-gold-standard-commercial.md` (M01–M20, I01–I11,
+  P01–P06, P10–P15, U01–U20, E01–E13).
+- 2026-12-24 — исправления выполнены пулом из 6 TDD-исполнителей в изолированных worktree
+  (`audit/media`, `audit/infra`, `audit/platform`, `audit/pairing`, `audit/ui`, `audit/docs`)
+  с независимой проверкой после каждого цикла (верификаторы; блокеры M1/M2/UI/docs
+  возвращены исполнителям и закрыты). Патчи слиты в рабочую копию main без коммитов.
+  После слияния выявлена и закрыта TDD гонка M16 (`ChildRuntimeSettings.WaitForChangeAsync`
+  по версии) и флейки тестов (5× Application и 3× полный slnx подряд зелёные).
+  Интеграционные хвосты закрыты в main: U06 (реальный `ChildCryStateReceived` в снимке,
+  отчёте и UI), U17 (`null` capabilities → `ReadFailed`), I08 (`AllowAutoRedirect=false` в
+  `UpdateComposition`), I09 (очистка кэша APK при старте), P14 (окружение/время в отчёте),
+  U20 (feedback при недоступных системных экранах).
+- 2026-12-24 — финальные проверки: build Release 0 warnings/0 errors; тесты **1606/1606**
+  (Domain 48, Application 891, Infrastructure 350, Architecture 317); `git diff --check`
+  чисто; уязвимых пакетов нет; `dotnet format` локально недоступен (нет SDK 10.0.400).
+- 2026-12-24 — независимый финальный аудит проекта новым агентом: вердикт **PASS с
+  замечаниями**; единственный high (U12: мониторинг мог стартовать во время загрузки APK,
+  установка запускалась без повторной проверки) закрыт TDD: `AppUpdateCoordinator`
+  перепроверяет активный мониторинг непосредственно перед `InstallAsync` через guard из
+  `UpdateActivity`/`UpdateViewModel` (fail-closed, `updates.install_blocked`); также закрыты
+  гонка refresh в `UpdateActivity` и изоляция подписчиков `SnapshotChanged` в сервисе.
+  Итоговые проверки: build 0/0, **1606/1606** тестов (Domain 48, Application 891,
+  Infrastructure 350, Architecture 317), `git diff --check` чисто, уязвимых пакетов нет.
+  Открытыми честно оставлены device-only/owner-gated/Store-пункты (см. отчёт аудита).
+
+## Спека (аудит 2026-12-24)
+
+`docs/superpowers/specs/2026-12-24-gold-standard-commercial-audit-design.md`
+
+## План (аудит 2026-12-24)
+
+`docs/superpowers/plans/2026-12-24-gold-standard-commercial-audit.md`

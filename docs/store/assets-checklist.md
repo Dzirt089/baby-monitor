@@ -20,11 +20,11 @@
   `appicon_foreground.png`, `appicon_background.png`, `appicon_monochrome.png`.
 - Adaptive icon: `mipmap-anydpi-v26/appicon.xml` (background+foreground) и
   `mipmap-anydpi-v33/appicon.xml` (добавляет monochrome).
-- Иконка приложения в manifest: `android:icon="@mipmap/appicon"`.
+- Иконка приложения в manifest: `android:icon="@mipmap/appicon"` и
+  `android:roundIcon="@mipmap/appicon"` (заданы в `src/BabyMonitor.App/AndroidManifest.xml`).
 
 ## Чего нет (нужно подготовить)
 
 - Store-ассеты: иконка 512×512, feature graphic 1024×500, скриншоты телефона.
-- `roundIcon` в manifest (не задан).
 - Контактный email/сайт поддержки (owner-gated; контакт сейчас — GitHub Issues).
 - Реальные скриншоты интерфейса (снимаются на устройстве/эмуляторе на другой машине).

@@ -4,6 +4,7 @@ using Android.Util;
 using BabyMonitor.Application.Abstractions.Connectivity;
 using BabyMonitor.Application.Abstractions.Localization;
 using BabyMonitor.Application.Abstractions.Realtime;
+using BabyMonitor.Application.Platform;
 using BabyMonitor.Application.Results;
 using BabyMonitor.Platform.Android.Resources;
 
@@ -26,14 +27,23 @@ namespace BabyMonitor.Platform.Android.Connectivity;
 /// <see cref="RealtimeTransportErrorCodes.NetworkUnavailable"/> (а не исключение): монитор
 /// вызывается из фонового reconnect-loop, где ожидаемые отказы выражаются <see cref="Result{T}"/>.
 /// </para>
+/// <para>
+/// P05: ошибка регистрации callback отличается от отсутствия LAN — она возвращается как failure
+/// с явным сообщением и повторяется с exponential backoff в <see cref="GetSnapshotAsync"/>,
+/// не оставляя монитор навсегда в состоянии «сети нет».
+/// </para>
 /// </remarks>
 public sealed class AndroidConnectivityMonitor : IConnectivityMonitor
 {
     private const string LogTag = "BabyMonitor.Network";
+    private static readonly TimeSpan InitialRegistrationRetryDelay = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan MaxRegistrationRetryDelay = TimeSpan.FromSeconds(30);
 
     private readonly Context _context;
     private readonly ConnectivityManager? _connectivityManager;
+    private readonly CallbackRegistrationRetry _registrationRetry;
     private readonly object _gate = new();
+    private readonly object _registrationLock = new();
     private readonly HashSet<long> _lanNetworkHandles = [];
     private readonly LanTransportNetworkCallback _wifiCallback;
     private readonly LanTransportNetworkCallback _ethernetCallback;
@@ -45,15 +55,20 @@ public sealed class AndroidConnectivityMonitor : IConnectivityMonitor
 
     /// <summary>Создаёт монитор и подписывается на изменения Wi-Fi/Ethernet-сетей.</summary>
     /// <param name="context">Android context приложения (Activity не удерживается).</param>
+    /// <param name="timeProvider">Источник времени для backoff регистрации; по умолчанию системный.</param>
     /// <exception cref="ArgumentNullException"><paramref name="context"/> равен <see langword="null"/>.</exception>
-    public AndroidConnectivityMonitor(Context context)
+    public AndroidConnectivityMonitor(Context context, TimeProvider? timeProvider = null)
     {
         ArgumentNullException.ThrowIfNull(context);
         _context = context.ApplicationContext ?? context;
         _connectivityManager = _context.GetSystemService(Context.ConnectivityService) as ConnectivityManager;
+        _registrationRetry = new CallbackRegistrationRetry(
+            timeProvider,
+            InitialRegistrationRetryDelay,
+            MaxRegistrationRetryDelay);
         _wifiCallback = new LanTransportNetworkCallback(this, TransportType.Wifi);
         _ethernetCallback = new LanTransportNetworkCallback(this, TransportType.Ethernet);
-        RegisterCallbacks();
+        TryRegisterCallbacks();
     }
 
     /// <inheritdoc />
@@ -70,6 +85,10 @@ public sealed class AndroidConnectivityMonitor : IConnectivityMonitor
                 RealtimeTransportErrorCodes.NetworkUnavailable,
                 AndroidStringResources.GetRequired(_context, PlatformStringKeys.ConnectivityMonitorStopped))));
         }
+
+        // P05: повторяем регистрацию после backoff; успешная регистрация снимает ошибку, а
+        // отсутствие LAN остаётся успешным снимком HasLanNetwork=false и не смешивается с failure.
+        TryRegisterCallbacks();
 
         var registrationError = Volatile.Read(ref _registrationError);
         if (registrationError is not null)
@@ -94,7 +113,10 @@ public sealed class AndroidConnectivityMonitor : IConnectivityMonitor
             return ValueTask.CompletedTask;
         }
 
-        ReleaseCallbacks();
+        lock (_registrationLock)
+        {
+            ReleaseCallbacks();
+        }
 
         lock (_gate)
         {
@@ -104,64 +126,83 @@ public sealed class AndroidConnectivityMonitor : IConnectivityMonitor
         return ValueTask.CompletedTask;
     }
 
-    private void RegisterCallbacks()
+    private bool TryRegisterCallbacks()
     {
-        if (_connectivityManager is null)
+        lock (_registrationLock)
         {
-            _registrationError = new Error(
-                RealtimeTransportErrorCodes.NetworkUnavailable,
-                AndroidStringResources.GetRequired(_context, PlatformStringKeys.ConnectivityServiceUnavailable));
-            return;
-        }
-
-        try
-        {
-            // Два запроса по транспорту, а не один: AddTransportType объединяет типы через AND,
-            // поэтому Wi-Fi и Ethernet подписываются отдельными callback-ами.
-            var wifiRequest = CreateNetworkRequest(TransportType.Wifi);
-            var ethernetRequest = CreateNetworkRequest(TransportType.Ethernet);
-            if (wifiRequest is null || ethernetRequest is null)
+            if (Volatile.Read(ref _disposed) == 1)
             {
-                _registrationError = new Error(
+                return false;
+            }
+
+            if (_registrationRetry.IsRegistered)
+            {
+                return true;
+            }
+
+            if (!_registrationRetry.CanAttempt())
+            {
+                return false;
+            }
+
+            if (_connectivityManager is null)
+            {
+                Volatile.Write(ref _registrationError, new Error(
                     RealtimeTransportErrorCodes.NetworkUnavailable,
-                    AndroidStringResources.GetRequired(_context, PlatformStringKeys.ConnectivityRequestFailed));
-                return;
+                    AndroidStringResources.GetRequired(_context, PlatformStringKeys.ConnectivityServiceUnavailable)));
+                _registrationRetry.RecordFailure();
+                return false;
             }
 
-            _connectivityManager.RegisterNetworkCallback(wifiRequest, _wifiCallback);
-            lock (_gate)
+            try
             {
-                _wifiRegistered = true;
-            }
+                // Два запроса по транспорту, а не один: AddTransportType объединяет типы через AND,
+                // поэтому Wi-Fi и Ethernet подписываются отдельными callback-ами.
+                var wifiRequest = CreateNetworkRequest(TransportType.Wifi);
+                var ethernetRequest = CreateNetworkRequest(TransportType.Ethernet);
+                if (wifiRequest is null || ethernetRequest is null)
+                {
+                    Volatile.Write(ref _registrationError, new Error(
+                        RealtimeTransportErrorCodes.NetworkUnavailable,
+                        AndroidStringResources.GetRequired(_context, PlatformStringKeys.ConnectivityRequestFailed)));
+                    _registrationRetry.RecordFailure();
+                    return false;
+                }
 
-            _connectivityManager.RegisterNetworkCallback(ethernetRequest, _ethernetCallback);
-            lock (_gate)
-            {
-                _ethernetRegistered = true;
+                _connectivityManager.RegisterNetworkCallback(wifiRequest, _wifiCallback);
+                lock (_gate)
+                {
+                    _wifiRegistered = true;
+                }
+
+                _connectivityManager.RegisterNetworkCallback(ethernetRequest, _ethernetCallback);
+                lock (_gate)
+                {
+                    _ethernetRegistered = true;
+                }
+
+                Volatile.Write(ref _registrationError, null);
+                _registrationRetry.RecordSuccess();
+                return true;
             }
-        }
-        catch (Exception exception)
-        {
-            Log.Warn(LogTag, "Network callback registration failed: " + exception.GetType().Name);
-            // Откатываем возможную частичную регистрацию (например, Wi-Fi callback уже был
-            // зарегистрирован, а Ethernet — нет): не оставляем монитор в полусобранном виде.
-            ReleaseCallbacks();
-            _registrationError = new Error(
-                RealtimeTransportErrorCodes.NetworkUnavailable,
-                AndroidStringResources.GetRequired(_context, PlatformStringKeys.ConnectivitySubscribeFailed));
+            catch (Exception exception)
+            {
+                Log.Warn(LogTag, "Network callback registration failed: " + exception.GetType().Name);
+                // Откатываем возможную частичную регистрацию (например, Wi-Fi callback уже был
+                // зарегистрирован, а Ethernet — нет), но не уничтожаем callback-объекты: повторная
+                // регистрация должна остаться возможной после backoff.
+                UnregisterRegisteredCallbacks();
+                Volatile.Write(ref _registrationError, new Error(
+                    RealtimeTransportErrorCodes.NetworkUnavailable,
+                    AndroidStringResources.GetRequired(_context, PlatformStringKeys.ConnectivitySubscribeFailed)));
+                _registrationRetry.RecordFailure();
+                return false;
+            }
         }
     }
 
-    private void ReleaseCallbacks()
+    private void UnregisterRegisteredCallbacks()
     {
-        if (Interlocked.Exchange(ref _callbacksReleased, 1) == 1)
-        {
-            return;
-        }
-
-        // Флаги регистрации читаем и сбрасываем под _gate согласованно с RegisterCallbacks,
-        // а вызовы Android API (UnregisterNetworkCallback/Dispose) делаем вне lock: они могут
-        // синхронно дёрнуть callback-поток, который тоже берёт _gate.
         bool wifiRegistered;
         bool ethernetRegistered;
         lock (_gate)
@@ -181,7 +222,19 @@ public sealed class AndroidConnectivityMonitor : IConnectivityMonitor
         {
             UnregisterCallback(_ethernetCallback);
         }
+    }
 
+    private void ReleaseCallbacks()
+    {
+        if (Interlocked.Exchange(ref _callbacksReleased, 1) == 1)
+        {
+            return;
+        }
+
+        // Флаги регистрации читаем и сбрасываем под _gate согласованно с TryRegisterCallbacks,
+        // а вызовы Android API (UnregisterNetworkCallback/Dispose) делаем вне lock: они могут
+        // синхронно дёрнуть callback-поток, который тоже берёт _gate.
+        UnregisterRegisteredCallbacks();
         DisposeCallback(_wifiCallback);
         DisposeCallback(_ethernetCallback);
     }

@@ -1,4 +1,3 @@
-using System.Net.Security;
 using System.Net.Sockets;
 using System.Text;
 using BabyMonitor.Application.Media;
@@ -19,27 +18,29 @@ namespace BabyMonitor.Infrastructure.Signaling;
 public sealed class TlsSignalingConnection : IAsyncDisposable
 {
     private static readonly UTF8Encoding Utf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+    private static readonly TimeSpan DisposeFlushTimeout = TimeSpan.FromSeconds(1);
 
     private readonly TcpClient _tcpClient;
-    private readonly SslStream _sslStream;
+    private readonly Stream _stream;
     private readonly EphemeralTlsCertificate _localCertificate;
     private readonly SemaphoreSlim _sendLock = new(1, 1);
     private readonly SemaphoreSlim _receiveLock = new(1, 1);
     private int _closed;
+    private int _resourcesReleased;
 
     internal TlsSignalingConnection(
         TcpClient tcpClient,
-        SslStream sslStream,
+        Stream stream,
         EphemeralTlsCertificate localCertificate,
         DeviceIdentityPublicKey remoteIdentity)
     {
         ArgumentNullException.ThrowIfNull(tcpClient);
-        ArgumentNullException.ThrowIfNull(sslStream);
+        ArgumentNullException.ThrowIfNull(stream);
         ArgumentNullException.ThrowIfNull(localCertificate);
         ArgumentNullException.ThrowIfNull(remoteIdentity);
 
         _tcpClient = tcpClient;
-        _sslStream = sslStream;
+        _stream = stream;
         _localCertificate = localCertificate;
         RemoteIdentity = remoteIdentity;
     }
@@ -180,8 +181,18 @@ public sealed class TlsSignalingConnection : IAsyncDisposable
         try
         {
             ThrowIfClosed();
-            var frame = await SignalingFrameCodec.ReadAsync(_sslStream, cancellationToken).ConfigureAwait(false);
-            return Decode(frame);
+            try
+            {
+                var frame = await SignalingFrameCodec.ReadAsync(_stream, cancellationToken).ConfigureAwait(false);
+                return Decode(frame);
+            }
+            catch (SignalingProtocolException)
+            {
+                // Нарушение протокола оставляет payload непрочитанным в потоке: дальнейшие кадры
+                // не имеют границ, поэтому соединение помечается сломанным и закрывается.
+                Abort();
+                throw;
+            }
         }
         finally
         {
@@ -189,26 +200,77 @@ public sealed class TlsSignalingConnection : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Немедленно прерывает соединение без graceful flush: закрывает поток/сокет, чтобы
+    /// отменить зависшие операции чтения/записи (используется при отказе сессии).
+    /// </summary>
+    internal void Abort()
+    {
+        Interlocked.Exchange(ref _closed, 1);
+        ReleaseResources();
+    }
+
     /// <inheritdoc />
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _closed, 1) == 1)
+        {
+            ReleaseResources();
+            return;
+        }
+
+        try
+        {
+            // Peer мог закрыть соединение раньше, а залипший flush не должен блокировать
+            // освобождение сокета/сертификата: flush ограничен по времени и в finally.
+            await _stream
+                .FlushAsync(CancellationToken.None)
+                .WaitAsync(DisposeFlushTimeout)
+                .ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is IOException or ObjectDisposedException or TimeoutException or OperationCanceledException)
+        {
+            // Локальное освобождение ресурсов важнее graceful flush.
+        }
+        finally
+        {
+            ReleaseResources();
+        }
+    }
+
+    private void ReleaseResources()
+    {
+        if (Interlocked.Exchange(ref _resourcesReleased, 1) == 1)
         {
             return;
         }
 
         try
         {
-            await _sslStream.FlushAsync(CancellationToken.None).ConfigureAwait(false);
+            _stream.Dispose();
         }
-        catch (Exception exception) when (exception is IOException or ObjectDisposedException)
+        catch (Exception exception) when (exception is not OutOfMemoryException)
         {
-            // Peer мог закрыть соединение раньше: локальное освобождение ресурсов важнее flush.
+            // Best-effort освобождение остальных ресурсов важнее ошибки одного Dispose.
         }
 
-        _sslStream.Dispose();
-        _tcpClient.Dispose();
-        _localCertificate.Dispose();
+        try
+        {
+            _tcpClient.Dispose();
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            // Best-effort освобождение остальных ресурсов важнее ошибки одного Dispose.
+        }
+
+        try
+        {
+            _localCertificate.Dispose();
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            // Best-effort освобождение остальных ресурсов важнее ошибки одного Dispose.
+        }
     }
 
     private async Task SendFrameAsync(
@@ -221,7 +283,7 @@ public sealed class TlsSignalingConnection : IAsyncDisposable
         try
         {
             ThrowIfClosed();
-            await SignalingFrameCodec.WriteAsync(_sslStream, frameType, payload, cancellationToken).ConfigureAwait(false);
+            await SignalingFrameCodec.WriteAsync(_stream, frameType, payload, cancellationToken).ConfigureAwait(false);
         }
         finally
         {

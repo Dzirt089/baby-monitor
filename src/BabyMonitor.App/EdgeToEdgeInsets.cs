@@ -6,8 +6,8 @@ namespace BabyMonitor.App;
 
 /// <summary>
 /// Edge-to-edge для targetSdk 36 (Android 15+): применяет отступы systemBars, displayCutout и IME
-/// к корневому view экрана с сохранением его базового padding. На API &lt; 30 используется fallback
-/// через <c>SystemWindowInset*</c>, на 30+ — через <c>WindowInsets.Type</c>.
+/// к корневому view экрана с сохранением его базового padding. На API &lt; 30 метод не вмешивается
+/// в системные отступы (оставляет поведение платформы), на 30+ — через <c>WindowInsets.Type</c>.
 /// </summary>
 internal static class EdgeToEdgeInsets
 {
@@ -87,42 +87,26 @@ internal static class EdgeToEdgeInsets
                 return insets!;
             }
 
-            int left;
-            int top;
-            int right;
-            int bottom;
-            if (OperatingSystem.IsAndroidVersionAtLeast(30))
+            if (!OperatingSystem.IsAndroidVersionAtLeast(30))
             {
-                var bars = insets.GetInsets(
-                    WindowInsets.Type.SystemBars()
-                    | WindowInsets.Type.DisplayCutout()
-                    | WindowInsets.Type.Ime());
-                left = bars.Left;
-                top = bars.Top;
-                right = bars.Right;
-                bottom = bars.Bottom;
-            }
-            else
-            {
-                left = insets.SystemWindowInsetLeft;
-                top = insets.SystemWindowInsetTop;
-                right = insets.SystemWindowInsetRight;
-                bottom = insets.SystemWindowInsetBottom;
+                // Listener устанавливается только на API 30+ (см. Apply); guard нужен
+                // анализатору платформенных API и не содержит fallback-ветки.
+                return insets;
             }
 
+            var bars = insets.GetInsets(
+                WindowInsets.Type.SystemBars()
+                | WindowInsets.Type.DisplayCutout()
+                | WindowInsets.Type.Ime());
             view.SetPadding(
-                _baseLeft + left,
-                _baseTop + top,
-                _baseRight + right,
-                _baseBottom + bottom);
-            if (OperatingSystem.IsAndroidVersionAtLeast(30))
-            {
-                // Иначе те же insets доходят до платформенного ActionBarOverlayLayout и он
-                // повторно сдвигает ActionBar вниз, перекрывая верх контента.
-                return WindowInsets.Consumed;
-            }
+                _baseLeft + bars.Left,
+                _baseTop + bars.Top,
+                _baseRight + bars.Right,
+                _baseBottom + bars.Bottom);
 
-            return insets;
+            // Иначе те же insets доходят до платформенного ActionBarOverlayLayout и он
+            // повторно сдвигает ActionBar вниз, перекрывая верх контента.
+            return WindowInsets.Consumed;
         }
     }
 }

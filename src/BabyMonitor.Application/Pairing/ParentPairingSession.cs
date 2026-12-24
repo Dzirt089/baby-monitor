@@ -81,7 +81,7 @@ public sealed class ParentPairingSession : IDisposable
         {
             return Result<ParentPairingSession>.Failure(new Error(
                 PairingErrorCodes.UnsupportedVersion,
-                "Версия протокола сопряжения не поддерживается."));
+                "Версия протокола сопряжения не поддерживается. Обновите приложение на обоих устройствах."));
         }
 
         if (timeProvider.GetUtcNow() > invitation.ExpiresAt)
@@ -92,68 +92,88 @@ public sealed class ParentPairingSession : IDisposable
         }
 
         var invitationTranscript = PairingCrypto.BuildInvitationTranscript(invitation);
-        if (!PairingCrypto.TryVerifySignature(
-                invitation.ChildIdentity.SubjectPublicKeyInfo.ToArray(),
-                invitationTranscript,
-                invitation.ChildSignature))
-        {
-            CryptographicOperations.ZeroMemory(invitationTranscript);
-            return Result<ParentPairingSession>.Failure(new Error(
-                PairingErrorCodes.InvalidSignature,
-                "Подпись детского устройства не прошла проверку."));
-        }
-
-        var identity = await keyStore.GetOrCreateIdentityAsync(cancellationToken);
-        if (!identity.IsSuccess)
-        {
-            return Result<ParentPairingSession>.Failure(identity.Error!);
-        }
-
-        var ephemeral = PairingCrypto.CreateEphemeralKey();
-        var ephemeralPublicKey = ephemeral.ExportSubjectPublicKeyInfo();
-        var invitationTranscriptHash = SHA256.HashData(invitationTranscript);
-        var responseTranscript = PairingCrypto.BuildResponseTranscript(
-            invitationTranscriptHash,
-            identity.Value.FingerprintSha256,
-            ephemeralPublicKey);
-
-        var signature = await keyStore.SignAsync(responseTranscript, cancellationToken);
-        if (!signature.IsSuccess)
-        {
-            ephemeral.Dispose();
-            return Result<ParentPairingSession>.Failure(signature.Error!);
-        }
-
-        var response = new PairingResponse(identity.Value, ephemeralPublicKey, signature.Value);
-        byte[] sharedSecret;
+        ECDiffieHellman? ephemeral = null;
+        byte[]? responseTranscript = null;
+        var ownershipTransferred = false;
         try
         {
-            sharedSecret = PairingCrypto.DeriveSharedSecret(ephemeral, invitation.ChildEphemeralPublicKey);
+            if (!PairingCrypto.TryVerifySignature(
+                    invitation.ChildIdentity.SubjectPublicKeyInfo.ToArray(),
+                    invitationTranscript,
+                    invitation.ChildSignature))
+            {
+                return Result<ParentPairingSession>.Failure(new Error(
+                    PairingErrorCodes.InvalidSignature,
+                    "Подпись детского устройства не прошла проверку."));
+            }
+
+            var identity = await keyStore.GetOrCreateIdentityAsync(cancellationToken);
+            if (!identity.IsSuccess)
+            {
+                return Result<ParentPairingSession>.Failure(identity.Error!);
+            }
+
+            var ephemeralKey = PairingCrypto.CreateEphemeralKey();
+            ephemeral = ephemeralKey;
+            var ephemeralPublicKey = ephemeralKey.ExportSubjectPublicKeyInfo();
+            var invitationTranscriptHash = SHA256.HashData(invitationTranscript);
+            var responseTranscriptLocal = PairingCrypto.BuildResponseTranscript(
+                invitationTranscriptHash,
+                identity.Value.FingerprintSha256,
+                ephemeralPublicKey);
+            responseTranscript = responseTranscriptLocal;
+
+            var signature = await keyStore.SignAsync(responseTranscriptLocal, cancellationToken);
+            if (!signature.IsSuccess)
+            {
+                return Result<ParentPairingSession>.Failure(signature.Error!);
+            }
+
+            var response = new PairingResponse(identity.Value, ephemeralPublicKey, signature.Value);
+            byte[] sharedSecret;
+            try
+            {
+                sharedSecret = PairingCrypto.DeriveSharedSecret(ephemeralKey, invitation.ChildEphemeralPublicKey);
+            }
+            catch (Exception exception) when (exception is CryptographicException or ArgumentException)
+            {
+                return Result<ParentPairingSession>.Failure(new Error(
+                    PairingErrorCodes.InvalidSignature,
+                    "Не удалось вывести общий секрет с детским устройством."));
+            }
+
+            try
+            {
+                var combinedTranscriptHash = PairingCrypto.CombineTranscripts(invitationTranscript, responseTranscriptLocal);
+                var code = PairingCrypto.DeriveVerificationCode(sharedSecret, combinedTranscriptHash);
+                var session = new ParentPairingSession(
+                    keyStore,
+                    timeProvider,
+                    ephemeralKey,
+                    invitation,
+                    response,
+                    new PairingVerification(code, combinedTranscriptHash));
+                ownershipTransferred = true;
+                return Result<ParentPairingSession>.Success(session);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(sharedSecret);
+            }
         }
-        catch (Exception exception) when (exception is CryptographicException or ArgumentException)
+        finally
         {
-            ephemeral.Dispose();
+            if (!ownershipTransferred)
+            {
+                ephemeral?.Dispose();
+            }
+
             CryptographicOperations.ZeroMemory(invitationTranscript);
-            CryptographicOperations.ZeroMemory(responseTranscript);
-            return Result<ParentPairingSession>.Failure(new Error(
-                PairingErrorCodes.InvalidSignature,
-                "Не удалось вывести общий секрет с детским устройством."));
+            if (responseTranscript is not null)
+            {
+                CryptographicOperations.ZeroMemory(responseTranscript);
+            }
         }
-
-        var combinedTranscriptHash = PairingCrypto.CombineTranscripts(invitationTranscript, responseTranscript);
-        var code = PairingCrypto.DeriveVerificationCode(sharedSecret, combinedTranscriptHash);
-        CryptographicOperations.ZeroMemory(sharedSecret);
-        CryptographicOperations.ZeroMemory(invitationTranscript);
-        CryptographicOperations.ZeroMemory(responseTranscript);
-
-        var session = new ParentPairingSession(
-            keyStore,
-            timeProvider,
-            ephemeral,
-            invitation,
-            response,
-            new PairingVerification(code, combinedTranscriptHash));
-        return Result<ParentPairingSession>.Success(session);
     }
 
     /// <summary>Подтверждает код пользователем и сохраняет доверенное устройство.</summary>
@@ -220,8 +240,9 @@ public sealed class ParentPairingSession : IDisposable
     }
 
     /// <summary>
-    /// Освобождает эфемерный ключ сессии. Dispose не должен вызываться конкурентно с активными
-    /// ConfirmAsync: сначала завершите операции.
+    /// Освобождает эфемерный ключ сессии. Семафор не освобождается: без WaitHandle он не держит
+    /// неуправляемых ресурсов, а его Dispose превращал бы вызовы после Dispose и конкурентные
+    /// операции в ObjectDisposedException.
     /// </summary>
     public void Dispose()
     {
@@ -231,7 +252,6 @@ public sealed class ParentPairingSession : IDisposable
         }
 
         _ephemeral.Dispose();
-        _gate.Dispose();
     }
 
     private static bool CodesEqual(string left, string right)

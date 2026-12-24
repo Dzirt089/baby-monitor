@@ -47,6 +47,9 @@ public sealed class AboutActivity : PermissionActivity
                 CultureInfo.InvariantCulture,
                 GetString(Resource.String.about_link_text),
                 AppUpdateLinks.LatestReleasePageUrl);
+            releaseLink.Clickable = true;
+            releaseLink.Focusable = true;
+            releaseLink.Click += (_, _) => OpenReleaseLink();
         }
 
         var updates = FindViewById<Button>(Resource.Id.about_updates_button);
@@ -79,6 +82,22 @@ public sealed class AboutActivity : PermissionActivity
         StartActivity(new Intent(this, typeof(UpdateActivity)));
     }
 
+    private void OpenReleaseLink()
+    {
+        var intent = new Intent(Intent.ActionView, Android.Net.Uri.Parse(AppUpdateLinks.LatestReleasePageUrl));
+        try
+        {
+            StartActivity(intent);
+        }
+        catch (Exception exception) when (exception is ActivityNotFoundException or Java.Lang.SecurityException)
+        {
+            // Браузер/обработчик ссылки недоступен на прошивке: копируем ссылку, чтобы ей можно
+            // было поделиться вручную, и не роняем экран.
+            Log.Warn(LogTag, "Release link unavailable: " + exception.GetType().Name);
+            CopyReleaseLinkToClipboard();
+        }
+    }
+
     private void ShareReleaseLink()
     {
         var url = AppUpdateLinks.LatestReleasePageUrl;
@@ -94,16 +113,8 @@ public sealed class AboutActivity : PermissionActivity
             Intent.ExtraSubject,
             GetString(Resource.String.about_share_subject));
 
-        // Системный chooser резолвится всегда и сам показывает «нет приложений», поэтому
-        // сначала проверяем, есть ли вообще обработчик ACTION_SEND: без него сразу уходим в
-        // буфер обмена, а не оставляем пустое окно chooser.
-        var packageManager = PackageManager;
-        if (packageManager is null || shareIntent.ResolveActivity(packageManager) is null)
-        {
-            CopyReleaseLinkToClipboard();
-            return;
-        }
-
+        // На API 30+ предпроверка обработчика ACTION_SEND без <queries> даёт ложный null и
+        // ломает ShareSheet; запускаем chooser сразу, а отсутствие обработчика ловим исключением.
         try
         {
             StartActivity(Intent.CreateChooser(shareIntent, GetString(Resource.String.about_share_chooser)));

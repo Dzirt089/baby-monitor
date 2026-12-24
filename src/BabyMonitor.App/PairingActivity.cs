@@ -730,15 +730,19 @@ public sealed class PairingActivity : PermissionActivity
             }
         }
 
-        _note!.Text = GetString(MapHintString(state));
+        var hasTrustedPeer = trusted.HasTrustedPeer && !_repairRequested;
+        var showTrusted = trusted.HasTrustedPeer
+            && (state is PairingFlowState.Completed
+                || (hasTrustedPeer && state is PairingFlowState.Idle or PairingFlowState.Failed));
+        var hintResource = showTrusted && state is (PairingFlowState.Idle or PairingFlowState.Failed)
+            ? Resource.String.pairing_hint_trusted
+            : MapHintString(state);
+        _note!.Text = GetString(hintResource);
         _note.Visibility = state is PairingFlowState.Completed ? ViewStates.Gone : ViewStates.Visible;
         _progress!.Visibility = busy ? ViewStates.Visible : ViewStates.Gone;
 
         RenderError();
 
-        var showTrusted = trusted.HasTrustedPeer
-            && (state is PairingFlowState.Completed
-                || (!_repairRequested && state is PairingFlowState.Idle or PairingFlowState.Failed));
         _trustedSection!.Visibility = showTrusted ? ViewStates.Visible : ViewStates.Gone;
         if (showTrusted)
         {
@@ -781,7 +785,6 @@ public sealed class PairingActivity : PermissionActivity
             _responseQrSlot,
             showParentResponse ? _parentModel!.ResponseQrPayload : null);
 
-        var hasTrustedPeer = trusted.HasTrustedPeer && !_repairRequested;
         var showScanControls = !_cameraActive
             && !(hasTrustedPeer && state is PairingFlowState.Idle or PairingFlowState.Failed)
             && (state is PairingFlowState.Failed
@@ -848,10 +851,12 @@ public sealed class PairingActivity : PermissionActivity
         }
 
         _error!.Visibility = ViewStates.Visible;
-        _error.Text = UserErrorFormatter.ForUser(
-            code,
-            message,
-            GetString(Resource.String.pairing_unexpected_error));
+        _error.Text = string.Equals(code, PairingErrorCodes.UnsupportedVersion, StringComparison.Ordinal)
+            ? GetString(Resource.String.pairing_error_unsupported_version)
+            : UserErrorFormatter.ForUser(
+                code,
+                message,
+                GetString(Resource.String.pairing_unexpected_error));
     }
 
     private PairingFlowState GetState() => _role is DeviceRole.Child

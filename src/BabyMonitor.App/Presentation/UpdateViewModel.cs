@@ -1,6 +1,7 @@
 using Android.Util;
 using BabyMonitor.Application.Results;
 using BabyMonitor.Application.Updates;
+using BabyMonitor.Domain.Updates;
 
 namespace BabyMonitor.App.Presentation;
 
@@ -34,7 +35,10 @@ public enum UpdateScreenStatus
     InstallSucceeded = 7,
 
     /// <summary>Пользователь отменил установку APK.</summary>
-    InstallCancelled = 8
+    InstallCancelled = 8,
+
+    /// <summary>Установка не завершена (система ждёт подтверждения); можно проверить и повторить.</summary>
+    InstallPending = 9
 }
 
 /// <summary>
@@ -57,6 +61,7 @@ public sealed class UpdateViewModel : IDisposable
     private readonly string _installNotCompletedMessage;
     private readonly string _checkFailedMessage;
     private readonly string _installFailedMessage;
+    private readonly Func<CancellationToken, Task<bool>>? _isMonitoringActiveAsync;
     private int _busy;
     private bool _disposed;
     private UpdateScreenStatus _status;
@@ -83,6 +88,9 @@ public sealed class UpdateViewModel : IDisposable
     /// <param name="installFailedMessage">
     /// Локализованный текст ошибки неожиданного исключения при установке обновления (из ресурсов App).
     /// </param>
+    /// <param name="isMonitoringActiveAsync">
+    /// Необязательная проверка активного сеанса мониторинга перед установкой после загрузки (ADR-0008).
+    /// </param>
     /// <exception cref="ArgumentNullException">Любой обязательный аргумент равен <see langword="null"/>.</exception>
     public UpdateViewModel(
         AppUpdateCoordinator coordinator,
@@ -91,7 +99,8 @@ public sealed class UpdateViewModel : IDisposable
         IUpdateInstallStatusSource installStatusSource,
         string installNotCompletedMessage,
         string checkFailedMessage,
-        string installFailedMessage)
+        string installFailedMessage,
+        Func<CancellationToken, Task<bool>>? isMonitoringActiveAsync = null)
     {
         ArgumentNullException.ThrowIfNull(coordinator);
         ArgumentNullException.ThrowIfNull(settings);
@@ -108,6 +117,7 @@ public sealed class UpdateViewModel : IDisposable
         _installNotCompletedMessage = installNotCompletedMessage;
         _checkFailedMessage = checkFailedMessage;
         _installFailedMessage = installFailedMessage;
+        _isMonitoringActiveAsync = isMonitoringActiveAsync;
         _installOutcomeHandler = OnInstallOutcomeChanged;
         _installStatusSource.OutcomeChanged += _installOutcomeHandler;
         _currentVersionName = versionProvider.GetCurrentVersion().VersionName;
@@ -231,6 +241,34 @@ public sealed class UpdateViewModel : IDisposable
         RaiseChanged();
     }
 
+    /// <summary>
+    /// Применяет уже найденный манифест (передан из главного экрана), не выполняя повторный
+    /// сетевой CheckAsync. Манифест повторно валидируется и сверяется с установленной версией.
+    /// </summary>
+    /// <param name="manifest">Манифест найденного обновления.</param>
+    public void ApplyPreloadedUpdate(AppUpdateManifest manifest)
+    {
+        ArgumentNullException.ThrowIfNull(manifest);
+        if (_disposed || AppUpdateManifestValidator.Validate(manifest) is not null)
+        {
+            return;
+        }
+
+        var currentVersion = _versionProvider.GetCurrentVersion();
+        if (!string.Equals(manifest.PackageId, _versionProvider.PackageId, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        var candidateVersion = new AppVersion(manifest.VersionCode, manifest.VersionName);
+        if (!AppVersion.IsNewerThan(candidateVersion, currentVersion))
+        {
+            return;
+        }
+
+        SetUpdateAvailable(new AppUpdateInfo(currentVersion, manifest));
+    }
+
     /// <summary>Проверяет обновления вручную (кнопка «Проверить обновления»).</summary>
     /// <param name="cancellationToken">Отмена при уходе с экрана.</param>
     public async Task CheckAsync(CancellationToken cancellationToken)
@@ -296,7 +334,7 @@ public sealed class UpdateViewModel : IDisposable
             SetDownloading();
             var progress = new DownloadProgressReporter(this);
             var result = await _coordinator
-                .DownloadAndInstallAsync(update.Manifest, progress, cancellationToken)
+                .DownloadAndInstallAsync(update.Manifest, progress, cancellationToken, _isMonitoringActiveAsync)
                 .ConfigureAwait(false);
             if (result.IsSuccess)
             {
@@ -481,6 +519,9 @@ public sealed class UpdateViewModel : IDisposable
                     break;
                 case UpdateInstallOutcome.Cancelled:
                     _status = UpdateScreenStatus.InstallCancelled;
+                    break;
+                case UpdateInstallOutcome.PendingUserAction:
+                    _status = UpdateScreenStatus.InstallPending;
                     break;
                 default:
                     _status = UpdateScreenStatus.Failed;

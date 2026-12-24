@@ -616,8 +616,8 @@ public sealed class ThemeResourcesTests
             strings["pairing_paste_hint"]);
         Assert.Equal("Вставьте текст QR-кода", strings["pairing_paste_field_hint"]);
 
-        Assert.Contains("Без аккаунта и облака", strings["onboarding_body"], StringComparison.Ordinal);
-        Assert.Contains("не записывается", strings["onboarding_body"], StringComparison.Ordinal);
+        Assert.Contains("Без аккаунта и облака", strings["tutorial_step1_body"], StringComparison.Ordinal);
+        Assert.Contains("не записывается", strings["tutorial_step1_body"], StringComparison.Ordinal);
     }
 
     [Fact]
@@ -644,7 +644,7 @@ public sealed class ThemeResourcesTests
         Assert.Contains("SoftInput.AdjustResize", source, StringComparison.Ordinal);
         var helper = File.ReadAllText(ArchitectureTestSupport.GetPathFromRoot("src/BabyMonitor.App/EdgeToEdgeInsets.cs"));
         Assert.Contains("WindowInsets.Type.Ime()", helper, StringComparison.Ordinal);
-        Assert.Contains("SystemWindowInsetBottom", helper, StringComparison.Ordinal);
+        Assert.DoesNotContain("SystemWindowInsetBottom", helper, StringComparison.Ordinal);
     }
 
     [Fact]

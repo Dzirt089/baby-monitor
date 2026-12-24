@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using System.Xml.Linq;
 
 namespace BabyMonitor.Architecture.Tests;
 
@@ -129,6 +130,65 @@ public sealed class StoreReadinessTests
         Assert.True(
             missing.Count == 0,
             $"{relativePath}: отсутствуют ключевые маркеры Data Safety: {ArchitectureTestSupport.FormatList(missing)}");
+    }
+
+    [Fact]
+    public void Data_safety_таблица_и_политика_покрывают_все_permissions_манифеста()
+    {
+        const string manifestRelativePath = "src/BabyMonitor.App/AndroidManifest.xml";
+        var manifest = ArchitectureTestSupport.LoadXml(manifestRelativePath);
+        var androidNamespace = XNamespace.Get("http://schemas.android.com/apk/res/android");
+        var permissions = manifest.Descendants()
+            .Where(element => element.Name.LocalName == "uses-permission")
+            .Select(element => (string?)element.Attribute(androidNamespace + "name"))
+            .Where(name => !string.IsNullOrWhiteSpace(name))
+            .Select(name => name!.Split('.').Last())
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(name => name, StringComparer.Ordinal)
+            .ToList();
+
+        Assert.NotEmpty(permissions);
+
+        const string dataSafetyPath = "docs/store/data-safety-ru.md";
+        var dataSafety = ReadRequiredDocument(dataSafetyPath);
+        var tableLines = dataSafety
+            .Replace("\r\n", "\n", StringComparison.Ordinal)
+            .Split('\n')
+            .Where(line => line.TrimStart().StartsWith('|'))
+            .ToList();
+        var tableText = string.Join("\n", tableLines);
+        var missingInTable = permissions
+            .Where(permission => !Regex.IsMatch(
+                tableText,
+                $@"`{Regex.Escape(permission)}`",
+                RegexOptions.CultureInvariant))
+            .ToList();
+
+        const string privacyPath = "docs/legal/privacy-policy-ru.md";
+        var privacy = ReadRequiredDocument(privacyPath);
+        var missingInPrivacy = permissions
+            .Where(permission => !Regex.IsMatch(
+                privacy,
+                $@"(?<![A-Z0-9_]){Regex.Escape(permission)}(?![A-Z0-9_])",
+                RegexOptions.CultureInvariant))
+            .ToList();
+
+        var violations = new List<string>();
+        if (missingInTable.Count > 0)
+        {
+            violations.Add($"{dataSafetyPath}: таблица разрешений не упоминает {ArchitectureTestSupport.FormatList(missingInTable)}");
+        }
+
+        if (missingInPrivacy.Count > 0)
+        {
+            violations.Add($"{privacyPath}: раздел о разрешениях не упоминает {ArchitectureTestSupport.FormatList(missingInPrivacy)}");
+        }
+
+        Assert.True(
+            violations.Count == 0,
+            $"Таблица Data Safety и политика должны покрывать все permissions из {manifestRelativePath} " +
+            $"({ArchitectureTestSupport.FormatList(permissions)}): " +
+            ArchitectureTestSupport.FormatList(violations));
     }
 
     [Fact]
@@ -605,11 +665,11 @@ public sealed class StoreReadinessTests
             var requiredFilters = new[]
             {
                 "-assemblyfilters",
-                "+BabyMonitor.Domain",
-                "+BabyMonitor.Application",
-                "+BabyMonitor.Infrastructure",
-                "-BabyMonitor.App",
-                "-BabyMonitor.Platform.Android",
+                @"+^BabyMonitor\.Domain$",
+                @"+^BabyMonitor\.Application$",
+                @"+^BabyMonitor\.Infrastructure$",
+                @"-^BabyMonitor\.App$",
+                @"-^BabyMonitor\.Platform\.Android$",
                 "TestResults/**/coverage.cobertura.xml",
             };
             var command = reportGeneratorLines.FirstOrDefault(line =>
@@ -640,7 +700,7 @@ public sealed class StoreReadinessTests
     }
 
     [Fact]
-    public void Release_verify_имеет_coverage_gate_или_документированную_область()
+    public void Release_verify_имеет_реальный_coverage_gate_и_запускает_все_тесты()
     {
         const string workflowPath = ".github/workflows/release.yml";
         var workflow = ReadRequiredDocument(workflowPath);
@@ -651,40 +711,248 @@ public sealed class StoreReadinessTests
             return;
         }
 
+        // Комментарии в workflow не должны засчитываться как исполняемая проверка покрытия.
+        var executableVerify = RemoveCommentLines(verifyJob);
         var violations = new List<string>();
         foreach (var projectName in GetTestProjectNames())
         {
             var relativeProjectPath = $"tests/{projectName}/{projectName}.csproj";
-            if (!verifyJob.Contains(relativeProjectPath, StringComparison.Ordinal))
+            if (!executableVerify.Contains(relativeProjectPath, StringComparison.Ordinal))
             {
                 violations.Add($"verify job не запускает тесты {relativeProjectPath}");
+                continue;
+            }
+
+            var stepBlock = FindTestStepBlock(workflow, projectName);
+            if (stepBlock is null
+                || !RemoveCommentLines(stepBlock).Contains("--collect \"XPlat Code Coverage\"", StringComparison.Ordinal))
+            {
+                violations.Add($"verify job: тесты {projectName} запускаются без --collect \"XPlat Code Coverage\"");
             }
         }
 
-        var hasCoverageGate =
-            verifyJob.Contains("XPlat Code Coverage", StringComparison.Ordinal)
-            && (verifyJob.Contains("reportgenerator", StringComparison.OrdinalIgnoreCase)
-                || verifyJob.Contains("Line coverage", StringComparison.Ordinal))
-            && Regex.IsMatch(verifyJob, @"<\s*60\b", RegexOptions.CultureInvariant);
-        var hasDocumentedScope =
-            verifyJob.Contains("ci.yml", StringComparison.Ordinal)
-            && Regex.IsMatch(verifyJob, @"(?i)coverage|покрыти", RegexOptions.CultureInvariant)
-            && Regex.IsMatch(verifyJob, @"60\s*%|<\s*60\b", RegexOptions.CultureInvariant)
-            && Regex.IsMatch(verifyJob, @"\bBabyMonitor\.Domain\b", RegexOptions.CultureInvariant)
-            && Regex.IsMatch(verifyJob, @"\bBabyMonitor\.Application\b", RegexOptions.CultureInvariant)
-            && Regex.IsMatch(verifyJob, @"\bBabyMonitor\.Infrastructure\b", RegexOptions.CultureInvariant)
-            && Regex.IsMatch(verifyJob, @"\bBabyMonitor\.App\b", RegexOptions.CultureInvariant)
-            && Regex.IsMatch(verifyJob, @"\bBabyMonitor\.Platform\.Android\b", RegexOptions.CultureInvariant)
-            && Regex.IsMatch(verifyJob, @"(?i)исключ|exclud", RegexOptions.CultureInvariant);
-        if (!hasCoverageGate && !hasDocumentedScope)
+        var reportLine = executableVerify
+            .Split('\n')
+            .FirstOrDefault(line => Regex.IsMatch(
+                line,
+                @"reportgenerator\s+",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant));
+        if (reportLine is null)
         {
-            violations.Add(
-                "verify job не собирает/не проверяет покрытие и не документирует область покрытия (gate в ci.yml)");
+            violations.Add("verify job не запускает reportgenerator в исполняемой части");
+        }
+        else
+        {
+            foreach (var marker in new[]
+                     {
+                         "-reports:TestResults/**/coverage.cobertura.xml",
+                         "-reporttypes:TextSummary",
+                         "-targetdir:coverage",
+                         "-assemblyfilters",
+                         @"+^BabyMonitor\.Domain$",
+                         @"+^BabyMonitor\.Application$",
+                         @"+^BabyMonitor\.Infrastructure$",
+                         @"-^BabyMonitor\.App$",
+                         @"-^BabyMonitor\.Platform\.Android$",
+                     })
+            {
+                if (!reportLine.Contains(marker, StringComparison.Ordinal))
+                {
+                    violations.Add($"reportgenerator: нет «{marker}»");
+                }
+            }
+        }
+
+        if (!executableVerify.Contains("coverage/Summary.txt", StringComparison.Ordinal)
+            || !executableVerify.Contains("Line coverage", StringComparison.Ordinal)
+            || !Regex.IsMatch(executableVerify, @"<\s*60\b", RegexOptions.CultureInvariant)
+            || !Regex.IsMatch(executableVerify, @"\bexit\s+1\b", RegexOptions.CultureInvariant))
+        {
+            violations.Add("verify job не проверяет порог line coverage 60% по coverage/Summary.txt с отказом (exit 1)");
         }
 
         Assert.True(
             violations.Count == 0,
-            "Release verify должен иметь coverage gate или документированную область покрытия: " +
+            "Release verify должен собирать покрытие, строить сводку и реально проверять порог 60%: " +
+            ArchitectureTestSupport.FormatList(violations));
+    }
+
+    [Fact]
+    public void Release_workflow_валидирует_тег_против_props_и_main_с_токеном()
+    {
+        const string workflowPath = ".github/workflows/release.yml";
+        var workflow = ReadRequiredDocument(workflowPath);
+        var validateBlocks = FindStepBlocks(workflow, "Validate SemVer tag and version metadata");
+        var violations = new List<string>();
+
+        if (validateBlocks.Count < 2)
+        {
+            violations.Add($"ожидались validate-шаги в verify и release, найдено {validateBlocks.Count}");
+        }
+
+        foreach (var block in validateBlocks)
+        {
+            foreach (var marker in new[]
+                     {
+                         "Directory.Build.props",
+                         "BabyMonitorVersionMajor",
+                         "BabyMonitorVersionMinor",
+                         "BabyMonitorVersionPatch",
+                         "git merge-base --is-ancestor",
+                         "refs/remotes/origin/main",
+                         "GITHUB_TOKEN",
+                         "http.extraheader",
+                         "fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main",
+                         "exit 1",
+                     })
+            {
+                if (!block.Contains(marker, StringComparison.Ordinal))
+                {
+                    violations.Add($"validate: нет «{marker}»");
+                }
+            }
+        }
+
+        if (!workflow.Contains("if: startsWith(github.ref, 'refs/tags/')", StringComparison.Ordinal))
+        {
+            violations.Add("verify validate должен оставаться только для тегов (dry-run workflow_dispatch не ломается)");
+        }
+
+        if (Regex.Matches(workflow, @"fetch-depth:\s*0").Count < 2)
+        {
+            violations.Add("нужны checkout verify и release с fetch-depth: 0 для проверки истории main");
+        }
+
+        Assert.True(
+            violations.Count == 0,
+            "Release validate должен сверять тег с Directory.Build.props, проверять ancestry на main и передавать токен для fetch: " +
+            ArchitectureTestSupport.FormatList(violations));
+    }
+
+    [Fact]
+    public void Release_workflow_ELF_проверки_fail_closed_и_проверяет_zipalign_bundletool()
+    {
+        const string workflowPath = ".github/workflows/release.yml";
+        var workflow = ReadRequiredDocument(workflowPath);
+        var violations = new List<string>();
+
+        foreach (var (stepName, label) in new[]
+                 {
+                     ("Verify APK metadata and signing certificate", "APK"),
+                     ("Publish signed store AAB", "AAB"),
+                 })
+        {
+            var block = FindStepBlock(workflow, stepName);
+            if (block is null)
+            {
+                violations.Add($"нет шага «{stepName}»");
+                continue;
+            }
+
+            foreach (var marker in new[]
+                     {
+                         "readelf",
+                         "apt-get install -y binutils",
+                         "ELF_COUNT",
+                         "if [ \"$ELF_COUNT\" -eq 0 ]",
+                         "Failed to extract native libraries",
+                         "exit 1",
+                     })
+            {
+                if (!block.Contains(marker, StringComparison.Ordinal))
+                {
+                    violations.Add($"{label}: нет «{marker}»");
+                }
+            }
+
+            if (Regex.IsMatch(block, @"unzip[^\n]*\|\|\s*true", RegexOptions.CultureInvariant))
+            {
+                violations.Add($"{label}: unzip не должен игнорировать ошибку через || true");
+            }
+
+            if (Regex.IsMatch(block, @"(?i)skipping\s+(?:APK|AAB)\s+ELF", RegexOptions.CultureInvariant))
+            {
+                violations.Add($"{label}: ELF-проверка не должна быть fail-open (skipping)");
+            }
+        }
+
+        var apkBlock = FindStepBlock(workflow, "Verify APK metadata and signing certificate");
+        if (apkBlock is not null)
+        {
+            foreach (var marker in new[] { "zipalign", "-c -P 16 -v 4" })
+            {
+                if (!apkBlock.Contains(marker, StringComparison.Ordinal))
+                {
+                    violations.Add($"APK: нет «{marker}»");
+                }
+            }
+        }
+
+        var aabBlock = FindStepBlock(workflow, "Publish signed store AAB");
+        if (aabBlock is not null)
+        {
+            foreach (var marker in new[]
+                     {
+                         "bundletool-all-$BUNDLETOOL_VERSION.jar",
+                         "BUNDLETOOL_SHA256",
+                         "sha256sum -c -",
+                         "validate --bundle=\"$AAB\"",
+                         "dump manifest --bundle=\"$AAB\"",
+                     })
+            {
+                if (!aabBlock.Contains(marker, StringComparison.Ordinal))
+                {
+                    violations.Add($"AAB: нет «{marker}»");
+                }
+            }
+        }
+
+        Assert.True(
+            violations.Count == 0,
+            "Release workflow должен проверять zipalign/bundletool и 16 KB ELF fail-closed: " +
+            ArchitectureTestSupport.FormatList(violations));
+    }
+
+    [Fact]
+    public void Release_workflow_формирует_заметки_из_CHANGELOG_и_пинит_ReportGenerator()
+    {
+        const string workflowPath = ".github/workflows/release.yml";
+        var workflow = ReadRequiredDocument(workflowPath);
+        var ci = ReadRequiredDocument(".github/workflows/ci.yml");
+        var releaseBlock = FindRange(workflow, "name: Create GitHub Release", "name: Remove temporary signing keystore");
+        Assert.NotNull(releaseBlock);
+        var violations = new List<string>();
+
+        if (releaseBlock is not null)
+        {
+            foreach (var marker in new[]
+                     {
+                         "CHANGELOG.md",
+                         "awk -v version=\"$VERSION\"",
+                         "--notes-file",
+                         "--generate-notes",
+                         "gh release view",
+                         "--clobber",
+                     })
+            {
+                if (!releaseBlock.Contains(marker, StringComparison.Ordinal))
+                {
+                    violations.Add($"release notes/idempotency: нет «{marker}»");
+                }
+            }
+        }
+
+        foreach (var (path, text) in new[] { ("ci.yml", ci), ("release.yml", workflow) })
+        {
+            if (!text.Contains("dotnet-reportgenerator-globaltool --version 5.6.4", StringComparison.Ordinal))
+            {
+                violations.Add($"{path}: ReportGenerator не запинен на 5.6.4");
+            }
+        }
+
+        Assert.True(
+            violations.Count == 0,
+            "Release notes должны браться из CHANGELOG, а ReportGenerator — быть запинен: " +
             ArchitectureTestSupport.FormatList(violations));
     }
 
@@ -880,18 +1148,30 @@ public sealed class StoreReadinessTests
     }
 
     /// <summary>Текст шага workflow от строки «- name: {stepName}» до следующего «- name:».</summary>
-    private static string? FindStepBlock(string workflow, string stepName)
+    private static string? FindStepBlock(string workflow, string stepName) =>
+        FindStepBlocks(workflow, stepName).FirstOrDefault();
+
+    private static List<string> FindStepBlocks(string workflow, string stepName)
     {
         var normalized = workflow.Replace("\r\n", "\n", StringComparison.Ordinal);
         var startMarker = $"- name: {stepName}";
-        var start = normalized.IndexOf(startMarker, StringComparison.Ordinal);
-        if (start < 0)
+        var blocks = new List<string>();
+        var searchIndex = 0;
+        while (true)
         {
-            return null;
+            var start = normalized.IndexOf(startMarker, searchIndex, StringComparison.Ordinal);
+            if (start < 0)
+            {
+                break;
+            }
+
+            var next = normalized.IndexOf("\n      - name:", start + startMarker.Length, StringComparison.Ordinal);
+            var end = next < 0 ? normalized.Length : next;
+            blocks.Add(normalized[start..end]);
+            searchIndex = end;
         }
 
-        var next = normalized.IndexOf("\n      - name:", start + startMarker.Length, StringComparison.Ordinal);
-        return next < 0 ? normalized[start..] : normalized[start..next];
+        return blocks;
     }
 
     /// <summary>Фрагмент workflow от startMarker до строки, содержащей endMarker.</summary>

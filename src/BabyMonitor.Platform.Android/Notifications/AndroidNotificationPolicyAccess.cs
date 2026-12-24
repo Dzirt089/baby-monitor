@@ -49,27 +49,29 @@ public sealed class AndroidNotificationPolicyAccess
     /// Открывает системные настройки доступа к политике уведомлений (DND).
     /// На части прошивок этот экран отсутствует — пробуем fallback настройки уведомлений.
     /// </summary>
-    public void OpenSettings()
+    /// <returns>True, если удалось открыть один из системных экранов.</returns>
+    public bool OpenSettings()
     {
         if (TryStartSettings(BuildSettingsIntent()))
         {
-            return;
+            return true;
         }
 
         if (OperatingSystem.IsAndroidVersionAtLeast(26))
         {
             if (TryStartSettings(BuildAppNotificationSettingsIntent()))
             {
-                return;
+                return true;
             }
         }
 
         if (TryStartSettings(BuildAppDetailsIntent()))
         {
-            return;
+            return true;
         }
 
         Log.Warn(LogTag, "Notification policy access settings unavailable.");
+        return false;
     }
 
     /// <summary>
@@ -93,15 +95,16 @@ public sealed class AndroidNotificationPolicyAccess
     /// На части прошивок экран отсутствует — fallback на карточку приложения,
     /// при неудаче — Log.Warn, без исключения к вызывающему.
     /// </summary>
-    public void OpenFullScreenIntentSettings()
+    /// <returns>True, если удалось открыть системный экран.</returns>
+    public bool OpenFullScreenIntentSettings()
     {
         if (OperatingSystem.IsAndroidVersionAtLeast(FullScreenIntentMinApiLevel)
             && TryOpenFullScreenSettingsApi34())
         {
-            return;
+            return true;
         }
 
-        OpenFullScreenIntentSettingsFallback();
+        return OpenFullScreenIntentSettingsFallback();
     }
 
 #pragma warning disable CA1416 // Оба вызова строго под guard OperatingSystem.IsAndroidVersionAtLeast(34).
@@ -112,14 +115,15 @@ public sealed class AndroidNotificationPolicyAccess
         TryStartSettings(new Intent(Settings.ActionManageAppUseFullScreenIntent));
 #pragma warning restore CA1416
 
-    private void OpenFullScreenIntentSettingsFallback()
+    private bool OpenFullScreenIntentSettingsFallback()
     {
         if (TryStartSettings(BuildAppDetailsIntent()))
         {
-            return;
+            return true;
         }
 
         Log.Warn(LogTag, "Full-screen intent settings unavailable.");
+        return false;
     }
 
     [SupportedOSPlatform("android26.0")]

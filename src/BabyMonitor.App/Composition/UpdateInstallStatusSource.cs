@@ -10,7 +10,12 @@ namespace BabyMonitor.App.Composition;
 /// </summary>
 internal sealed class UpdateInstallStatusSource : IUpdateInstallStatusSource, IDisposable
 {
+    private const string UpdatesPreferencesName = "babymonitor_updates";
+    private const string LastInstallStatusKey = "last_install_status";
+    private const string LastInstallStatusAtKey = "last_install_status_at_unix_ms";
+
     private readonly AndroidUpdateInstallStatusStore _store;
+    private readonly ISharedPreferences? _preferences;
     private readonly EventHandler<UpdateInstallStatusChangedEventArgs> _platformHandler;
     private int _disposed;
 
@@ -20,7 +25,9 @@ internal sealed class UpdateInstallStatusSource : IUpdateInstallStatusSource, ID
     public UpdateInstallStatusSource(Context context)
     {
         ArgumentNullException.ThrowIfNull(context);
-        _store = new AndroidUpdateInstallStatusStore(context);
+        var applicationContext = context.ApplicationContext ?? context;
+        _store = new AndroidUpdateInstallStatusStore(applicationContext);
+        _preferences = applicationContext.GetSharedPreferences(UpdatesPreferencesName, FileCreationMode.Private);
         _platformHandler = OnPlatformStatusChanged;
         UpdateInstallStatusNotifier.StatusChanged += _platformHandler;
     }
@@ -37,7 +44,47 @@ internal sealed class UpdateInstallStatusSource : IUpdateInstallStatusSource, ID
         }
 
         var snapshot = _store.TakeLastStatus();
-        return snapshot is null ? null : MapOutcome(snapshot.Value.Status);
+        if (snapshot is not null)
+        {
+            return MapOutcome(snapshot.Value.Status);
+        }
+
+        // Platform-store отдаёт только терминальные статусы; PendingUserAction после
+        // перезапуска процесса читаем напрямую из того же SharedPreferences, чтобы экран
+        // предложил продолжить установку, а не оставался в idle (U14).
+        return TakePendingOutcome();
+    }
+
+    private UpdateInstallOutcome? TakePendingOutcome()
+    {
+        try
+        {
+            if (_preferences is null)
+            {
+                return null;
+            }
+
+            var statusValue = _preferences.GetInt(LastInstallStatusKey, 0);
+            var recordedAtUnixMs = _preferences.GetLong(LastInstallStatusAtKey, -1);
+            if (statusValue != (int)UpdateInstallStatus.PendingUserAction || recordedAtUnixMs <= 0)
+            {
+                return null;
+            }
+
+            _ = DateTimeOffset.FromUnixTimeMilliseconds(recordedAtUnixMs);
+            var editor = _preferences.Edit();
+            editor?.Remove(LastInstallStatusKey);
+            editor?.Remove(LastInstallStatusAtKey);
+            editor?.Apply();
+            return UpdateInstallOutcome.PendingUserAction;
+        }
+        catch (ArgumentOutOfRangeException exception)
+        {
+            Android.Util.Log.Warn(
+                "BabyMonitor.Updates",
+                "Pending install status timestamp invalid: " + exception.GetType().Name);
+            return null;
+        }
     }
 
     /// <inheritdoc />
@@ -78,6 +125,45 @@ internal sealed class UpdateInstallStatusSource : IUpdateInstallStatusSource, ID
             // Persisted-статус очищаем только после принятой live-доставки и только тот снимок,
             // который совпал по статусу и времени записи с доставленным (защита от гонки с новой записью).
             _store.Clear(args.Status, args.RecordedAt);
+            ClearPendingOutcome(args.Status, args.RecordedAt);
+        }
+    }
+
+    private void ClearPendingOutcome(UpdateInstallStatus status, DateTimeOffset recordedAt)
+    {
+        try
+        {
+            if (_preferences is null)
+            {
+                return;
+            }
+
+            var storedStatus = _preferences.GetInt(LastInstallStatusKey, 0);
+            if (storedStatus != (int)UpdateInstallStatus.PendingUserAction)
+            {
+                return;
+            }
+
+            var storedAtUnixMs = _preferences.GetLong(LastInstallStatusAtKey, -1);
+            if (status == UpdateInstallStatus.PendingUserAction)
+            {
+                var expectedUnixMs = recordedAt == default ? -1 : recordedAt.ToUnixTimeMilliseconds();
+                if (storedAtUnixMs <= 0 || expectedUnixMs <= 0 || storedAtUnixMs != expectedUnixMs)
+                {
+                    return;
+                }
+            }
+
+            var editor = _preferences.Edit();
+            editor?.Remove(LastInstallStatusKey);
+            editor?.Remove(LastInstallStatusAtKey);
+            editor?.Apply();
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            Android.Util.Log.Warn(
+                "BabyMonitor.Updates",
+                "Pending install status cleanup failed: " + exception.GetType().Name);
         }
     }
 
@@ -86,6 +172,7 @@ internal sealed class UpdateInstallStatusSource : IUpdateInstallStatusSource, ID
         UpdateInstallStatus.Succeeded => UpdateInstallOutcome.Succeeded,
         UpdateInstallStatus.Cancelled => UpdateInstallOutcome.Cancelled,
         UpdateInstallStatus.Failed => UpdateInstallOutcome.Failed,
+        UpdateInstallStatus.PendingUserAction => UpdateInstallOutcome.PendingUserAction,
         _ => null
     };
 }

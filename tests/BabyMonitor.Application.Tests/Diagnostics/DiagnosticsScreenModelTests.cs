@@ -177,6 +177,36 @@ public sealed class DiagnosticsScreenModelTests
     }
 
     [Fact]
+    public async Task Refresh_исключение_подписчика_Changed_не_оставляет_IsBusy_и_не_блокирует_повтор()
+    {
+        var host = new FakeForegroundSessionHost
+        {
+            SnapshotResult = Result<ForegroundSessionSnapshot>.Success(
+                new ForegroundSessionSnapshot(DeviceRole.Child, MonitoringForegroundState.Running))
+        };
+        using var model = new DiagnosticsScreenModel(host, new InMemoryTrustedDeviceStore(), DeviceRole.Child);
+        var thrown = false;
+        EventHandler handler = (_, _) =>
+        {
+            if (!thrown)
+            {
+                thrown = true;
+                throw new InvalidOperationException("Changed subscriber failed.");
+            }
+        };
+        model.Changed += handler;
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => model.RefreshAsync(None));
+
+        model.Changed -= handler;
+        Assert.False(model.IsBusy);
+        await model.RefreshAsync(None);
+        Assert.NotNull(model.Snapshot);
+        Assert.Equal(MonitoringForegroundState.Running, model.Snapshot!.Foreground!.State);
+        Assert.Null(model.ErrorCode);
+    }
+
+    [Fact]
     public async Task SnapshotChanged_обновляет_foreground_и_поднимает_Changed()
     {
         using var seed = new DeviceSeed();

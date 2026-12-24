@@ -41,16 +41,14 @@ internal static class SignalingFrameCodec
             throw new ArgumentException("Payload превышает лимит протокола.", nameof(payload));
         }
 
-        var header = new byte[SignalingProtocol.FrameHeaderBytes];
-        header[0] = (byte)frameType;
-        BinaryPrimitives.WriteUInt32BigEndian(header.AsSpan(1), checked((uint)payload.Length));
+        // Кадр пишется одним буфером и одним WriteAsync: отмена/ошибка не оставляет в потоке
+        // полу-кадр (заголовок без payload), который peer трактовал бы как битый протокол.
+        var frame = new byte[SignalingProtocol.FrameHeaderBytes + payload.Length];
+        frame[0] = (byte)frameType;
+        BinaryPrimitives.WriteUInt32BigEndian(frame.AsSpan(1), checked((uint)payload.Length));
+        payload.Span.CopyTo(frame.AsSpan(SignalingProtocol.FrameHeaderBytes));
 
-        await stream.WriteAsync(header, cancellationToken).ConfigureAwait(false);
-        if (!payload.IsEmpty)
-        {
-            await stream.WriteAsync(payload, cancellationToken).ConfigureAwait(false);
-        }
-
+        await stream.WriteAsync(frame, cancellationToken).ConfigureAwait(false);
         await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
     }
 

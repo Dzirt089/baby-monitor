@@ -12,25 +12,28 @@ public static class TutorialSettingsStore
     internal const string SeenKey = "tutorial_seen";
 
     /// <summary>
-    /// Возвращает true один раз при первом запуске: помечает обучение показанным и сообщает,
-    /// что экран обучения нужно открыть автоматически.
+    /// Возвращает true, если обучение ещё не было завершено/пропущено. Флаг <c>tutorial_seen</c>
+    /// не ставится здесь: он записывается только после фактического показа через
+    /// <see cref="MarkSeen"/>, чтобы убийство процесса на старте не теряло обучение.
     /// </summary>
     public static bool TryConsumeFirstRun(Context context)
     {
         var preferences = context.GetSharedPreferences(PreferencesName, FileCreationMode.Private);
-        if (preferences is null || preferences.GetBoolean(SeenKey, false))
-        {
-            return false;
-        }
+        return preferences is not null && !preferences.GetBoolean(SeenKey, false);
+    }
 
-        var editor = preferences.Edit();
+    /// <summary>Помечает обучение пройденным/пропущенным после его фактического показа.</summary>
+    /// <param name="context">Android context приложения.</param>
+    public static void MarkSeen(Context context)
+    {
+        var preferences = context.GetSharedPreferences(PreferencesName, FileCreationMode.Private);
+        var editor = preferences?.Edit();
         if (editor is null)
         {
-            return false;
+            return;
         }
 
         editor.PutBoolean(SeenKey, true);
         editor.Apply();
-        return true;
     }
 }

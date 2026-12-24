@@ -18,6 +18,7 @@ public sealed class MediaSessionSnapshotTests
         Assert.Null(snapshot.PeerConfirmedSettings);
         Assert.False(snapshot.ChildCryActive);
         Assert.False(snapshot.ChildCryConfirmed);
+        Assert.False(snapshot.ChildCryStateReceived);
     }
 
     [Fact]
@@ -42,12 +43,26 @@ public sealed class MediaSessionSnapshotTests
             attentionActive: true,
             peerConfirmedSettings: settings,
             childCryActive: true,
-            childCryConfirmed: true);
+            childCryConfirmed: true,
+            childCryStateReceived: true);
 
         Assert.True(snapshot.AttentionActive);
         Assert.Same(settings, snapshot.PeerConfirmedSettings);
         Assert.True(snapshot.ChildCryActive);
         Assert.True(snapshot.ChildCryConfirmed);
+        Assert.True(snapshot.ChildCryStateReceived);
+    }
+
+    [Fact]
+    public void Child_снимок_запрещает_ChildCryStateReceived_true()
+    {
+        var exception = Assert.Throws<ArgumentException>(
+            () => new MediaSessionSnapshot(
+                DeviceRole.Child,
+                MediaSessionState.MediaFlowing,
+                childCryStateReceived: true));
+
+        Assert.Equal("childCryStateReceived", exception.ParamName);
     }
 
     [Fact]

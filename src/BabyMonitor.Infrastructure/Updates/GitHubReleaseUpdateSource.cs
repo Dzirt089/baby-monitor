@@ -57,13 +57,13 @@ public sealed class GitHubReleaseUpdateSource : IAppUpdateSource
 
         try
         {
-            using var response = await _httpClient
-                .GetAsync(ManifestUri, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token)
+            using var response = await UpdateHttpPolicy
+                .GetWithValidatedRedirectsAsync(_httpClient, ManifestUri, timeoutCts.Token)
                 .ConfigureAwait(false);
 
-            // M3: финальный адрес после redirect-цепочки обязан быть HTTPS GitHub/asset-CDN;
+            // M3: каждый hop redirect-цепочки и финальный адрес обязаны быть HTTPS GitHub/asset-CDN;
             // иначе — cleartext/чужой хост/downgrade, typed network-отказ.
-            if (!UpdateLimits.IsAllowedFinalUri(response.RequestMessage?.RequestUri))
+            if (response is null || !UpdateLimits.IsAllowedFinalUri(response.RequestMessage?.RequestUri))
             {
                 return Result<AppUpdateManifest>.Failure(NetworkError());
             }

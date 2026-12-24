@@ -33,7 +33,7 @@ public sealed class AndroidForegroundSessionHost : IForegroundSessionHost, IDisp
     private readonly ServiceConnection _connection;
 
     private MonitoringForegroundService? _service;
-    private TaskCompletionSource<MonitoringForegroundService>? _bindCompletion;
+    private TaskCompletionSource<Result<MonitoringForegroundService>>? _bindCompletion;
     private ForegroundSessionSnapshot? _current;
     private int _disposed;
 
@@ -342,17 +342,21 @@ public sealed class AndroidForegroundSessionHost : IForegroundSessionHost, IDisp
         }
 
         MonitoringForegroundService? service;
+        TaskCompletionSource<Result<MonitoringForegroundService>>? pending;
         lock (_sync)
         {
             service = _service;
             _service = null;
+            pending = _bindCompletion;
             _bindCompletion = null;
+            if (service is not null)
+            {
+                service.SnapshotChanged -= OnServiceSnapshotChanged;
+            }
         }
 
-        if (service is not null)
-        {
-            service.SnapshotChanged -= OnServiceSnapshotChanged;
-        }
+        // P06: висящий EnsureBoundAsync должен получить disposed-ошибку, а не ложный таймаут.
+        pending?.TrySetResult(Result<MonitoringForegroundService>.Failure(CreateDisposedError()));
 
         try
         {
@@ -386,7 +390,7 @@ public sealed class AndroidForegroundSessionHost : IForegroundSessionHost, IDisp
 
     private async Task<Result<MonitoringForegroundService>> EnsureBoundAsync(CancellationToken cancellationToken)
     {
-        TaskCompletionSource<MonitoringForegroundService> completion;
+        TaskCompletionSource<Result<MonitoringForegroundService>> completion;
         lock (_sync)
         {
             // После Dispose host не должен снова привязываться к service (иначе появляется
@@ -407,7 +411,7 @@ public sealed class AndroidForegroundSessionHost : IForegroundSessionHost, IDisp
             }
             else
             {
-                completion = new TaskCompletionSource<MonitoringForegroundService>(TaskCreationOptions.RunContinuationsAsynchronously);
+                completion = new TaskCompletionSource<Result<MonitoringForegroundService>>(TaskCreationOptions.RunContinuationsAsynchronously);
                 _bindCompletion = completion;
                 var intent = new Intent(_context, typeof(MonitoringForegroundService));
                 bool bound;
@@ -419,26 +423,31 @@ public sealed class AndroidForegroundSessionHost : IForegroundSessionHost, IDisp
                 {
                     Log.Warn(LogTag, "BindService failed: " + exception.GetType().Name);
                     _bindCompletion = null;
-                    return Result<MonitoringForegroundService>.Failure(new Error(
+                    var bindFailed = new Error(
                         ForegroundSessionErrorCodes.ServiceUnavailable,
-                        HostString(ForegroundStringKeys.HostBindFailed)));
+                        HostString(ForegroundStringKeys.HostBindFailed));
+                    completion.TrySetResult(Result<MonitoringForegroundService>.Failure(bindFailed));
+                    return Result<MonitoringForegroundService>.Failure(bindFailed);
                 }
 
                 if (!bound)
                 {
                     _bindCompletion = null;
-                    return Result<MonitoringForegroundService>.Failure(new Error(
+                    var bindRejected = new Error(
                         ForegroundSessionErrorCodes.ServiceUnavailable,
-                        HostString(ForegroundStringKeys.HostBindRejected)));
+                        HostString(ForegroundStringKeys.HostBindRejected));
+                    completion.TrySetResult(Result<MonitoringForegroundService>.Failure(bindRejected));
+                    return Result<MonitoringForegroundService>.Failure(bindRejected);
                 }
-
             }
         }
 
         try
         {
-            var service = await completion.Task.WaitAsync(BindTimeout, cancellationToken);
-            return Result<MonitoringForegroundService>.Success(service);
+            var boundResult = await completion.Task.WaitAsync(BindTimeout, cancellationToken);
+            return Volatile.Read(ref _disposed) == 1
+                ? Result<MonitoringForegroundService>.Failure(CreateDisposedError())
+                : boundResult;
         }
         catch (TimeoutException)
         {
@@ -459,32 +468,53 @@ public sealed class AndroidForegroundSessionHost : IForegroundSessionHost, IDisp
 
     private void OnServiceAttached(MonitoringForegroundService service)
     {
-        TaskCompletionSource<MonitoringForegroundService>? completion;
+        TaskCompletionSource<Result<MonitoringForegroundService>>? completion;
+        bool disposed;
         lock (_sync)
         {
-            _service = service;
+            disposed = Volatile.Read(ref _disposed) == 1;
             completion = _bindCompletion;
             _bindCompletion = null;
+            if (!disposed)
+            {
+                _service = service;
+                service.SnapshotChanged += OnServiceSnapshotChanged;
+            }
         }
 
-        service.SnapshotChanged += OnServiceSnapshotChanged;
-        completion?.TrySetResult(service);
+        if (disposed)
+        {
+            // P06: гонка с Dispose — не подписываемся и не удерживаем сервис, ожидающий bind
+            // получает disposed-ошибку; Dispose сам отвязал connection.
+            completion?.TrySetResult(Result<MonitoringForegroundService>.Failure(CreateDisposedError()));
+            return;
+        }
+
+        completion?.TrySetResult(Result<MonitoringForegroundService>.Success(service));
         UpdateCurrent(service.Snapshot);
     }
 
     private void OnServiceDetached()
     {
         MonitoringForegroundService? service;
+        TaskCompletionSource<Result<MonitoringForegroundService>>? pending;
         lock (_sync)
         {
             service = _service;
             _service = null;
+            pending = _bindCompletion;
+            _bindCompletion = null;
+            if (service is not null)
+            {
+                service.SnapshotChanged -= OnServiceSnapshotChanged;
+            }
         }
 
-        if (service is not null)
-        {
-            service.SnapshotChanged -= OnServiceSnapshotChanged;
-        }
+        // P06: если bind ещё не завершился (NullBinding/BindingDied/неожиданный binder),
+        // не заставляем EnsureBoundAsync ждать 5 секунд до ложного host_bind_timeout.
+        pending?.TrySetResult(Result<MonitoringForegroundService>.Failure(new Error(
+            ForegroundSessionErrorCodes.ServiceUnavailable,
+            HostString(ForegroundStringKeys.HostBindFailed))));
 
         var current = Current;
         if (current is not null && !current.IsTerminal)

@@ -52,6 +52,56 @@ public sealed class DiagnosticsReportBuilderTests
     }
 
     [Fact]
+    public void Build_Содержит_Поля_Окружения_И_Время_Отчёта()
+    {
+        var report = DiagnosticsReportBuilder.Build(
+            DeviceRole.Child,
+            RunningForeground(),
+            trustedDeviceCount: 0,
+            appVersion: "0.3.0");
+
+        Assert.Contains("Модель устройства:", report);
+        Assert.Contains("Android:", report);
+        Assert.Contains("Тип сборки:", report);
+        Assert.Contains("Время отчёта:", report);
+    }
+
+    [Fact]
+    public void Build_Без_Окружения_Пишет_н_д_В_Полях_Окружения_И_Времени()
+    {
+        var report = DiagnosticsReportBuilder.Build(
+            DeviceRole.Child,
+            RunningForeground(),
+            trustedDeviceCount: 0,
+            appVersion: "0.3.0");
+
+        Assert.Contains("Модель устройства: н/д", report);
+        Assert.Contains("Android: н/д", report);
+        Assert.Contains("Тип сборки: н/д", report);
+        Assert.Contains("Время отчёта: н/д", report);
+    }
+
+    [Fact]
+    public void Build_Отображает_Заданное_Окружение_И_Время_В_UTC()
+    {
+        var environment = new DiagnosticsEnvironment("Pixel 7", "14", 34, "release");
+        var generatedAt = new DateTimeOffset(2026, 11, 7, 15, 30, 0, TimeSpan.FromHours(3));
+
+        var report = DiagnosticsReportBuilder.Build(
+            DeviceRole.Child,
+            RunningForeground(),
+            trustedDeviceCount: 0,
+            appVersion: "0.3.0",
+            environment,
+            generatedAt);
+
+        Assert.Contains("Модель устройства: Pixel 7", report);
+        Assert.Contains("Android: 14 (API 34)", report);
+        Assert.Contains("Тип сборки: release", report);
+        Assert.Contains("Время отчёта: 2026-11-07 12:30:00 UTC", report);
+    }
+
+    [Fact]
     public void Build_Без_Foreground_Не_Падает_И_Содержит_Нет_И_н_д()
     {
         var report = DiagnosticsReportBuilder.Build(
@@ -413,7 +463,8 @@ public sealed class DiagnosticsReportBuilderTests
             health: new SessionHealth(SessionChannelState.Connected, AudioFlowState.Flowing, false, true),
             sessionId: "sess-1",
             childCryActive: true,
-            childCryConfirmed: true);
+            childCryConfirmed: true,
+            childCryStateReceived: true);
 
         var report = DiagnosticsReportBuilder.Build(
             DeviceRole.Parent,
@@ -426,13 +477,32 @@ public sealed class DiagnosticsReportBuilderTests
     }
 
     [Fact]
-    public void Build_Для_Parent_показывает_неактивное_состояние_плача_Child_по_умолчанию()
+    public void Build_Для_Parent_до_первого_CryState_показывает_н_д_вместо_ложного_нет()
     {
         var report = DiagnosticsReportBuilder.Build(
             DeviceRole.Parent,
             RunningForeground(DeviceRole.Parent, HealthyMedia(DeviceRole.Parent)),
             trustedDeviceCount: 0,
             appVersion: "0.7.7");
+
+        Assert.Contains("Плач Child активен: н/д", report);
+        Assert.Contains("Плач Child подтверждён: н/д", report);
+        Assert.DoesNotContain("Плач Child активен: нет", report);
+        Assert.DoesNotContain("Плач Child подтверждён: нет", report);
+    }
+
+    [Fact]
+    public void Build_Для_Parent_после_CryState_показывает_неактивное_состояние_как_нет()
+    {
+        var media = new MediaSessionSnapshot(
+            DeviceRole.Parent,
+            MediaSessionState.MediaFlowing,
+            childCryStateReceived: true);
+        var report = DiagnosticsReportBuilder.Build(
+            DeviceRole.Parent,
+            RunningForeground(DeviceRole.Parent, media),
+            trustedDeviceCount: 0,
+            appVersion: "0.7.8");
 
         Assert.Contains("Плач Child активен: нет", report);
         Assert.Contains("Плач Child подтверждён: нет", report);

@@ -38,9 +38,12 @@ public sealed class DiagnosticsActivity : PermissionActivity
     private DeviceRole _role;
     private bool _destroyed;
     private string? _renderedTrustedDevicesSignature;
+    private string? _localErrorCode;
+    private string? _localErrorMessage;
 
     private TextView? _roleText;
     private TextView? _foregroundText;
+    private TextView? _roleMismatchNotice;
     private TextView? _mediaText;
     private TextView? _telemetryText;
     private TextView? _cryAiText;
@@ -86,6 +89,7 @@ public sealed class DiagnosticsActivity : PermissionActivity
 
         _roleText = FindViewById<TextView>(Resource.Id.diagnostics_role);
         _foregroundText = FindViewById<TextView>(Resource.Id.diagnostics_foreground);
+        _roleMismatchNotice = FindViewById<TextView>(Resource.Id.diagnostics_role_mismatch);
         _mediaText = FindViewById<TextView>(Resource.Id.diagnostics_media);
         _telemetryText = FindViewById<TextView>(Resource.Id.diagnostics_telemetry);
         _cryAiText = FindViewById<TextView>(Resource.Id.diagnostics_cry_ai);
@@ -175,6 +179,7 @@ public sealed class DiagnosticsActivity : PermissionActivity
         try
         {
             await _model.RefreshAsync(_lifetime.Token);
+            ClearLocalError();
         }
         catch (OperationCanceledException exception)
         {
@@ -183,7 +188,8 @@ public sealed class DiagnosticsActivity : PermissionActivity
         }
         catch (Exception exception)
         {
-            // Экран диагностики не должен падать: ошибка уже отображается через модель.
+            // Экран диагностики не должен падать: локальная ошибка хранится отдельно и не
+            // гасится следующим Render до явного успешного обновления.
             Log.Warn(nameof(DiagnosticsActivity), "Diagnostics refresh failed: " + exception.GetType().Name);
             ShowDiagnosticsError("diagnostics.failed." + exception.GetType().Name, null);
         }
@@ -224,11 +230,27 @@ public sealed class DiagnosticsActivity : PermissionActivity
 
         try
         {
+            var foreground = snapshot.Foreground;
+            if (foreground is not null && foreground.Role != _role)
+            {
+                foreground = null;
+            }
+
+            var buildType = (ApplicationInfo?.Flags & ApplicationInfoFlags.Debuggable) != 0
+                ? "debug"
+                : "release";
+            var environment = new DiagnosticsEnvironment(
+                Build.Model,
+                Build.VERSION.Release,
+                (int)Build.VERSION.SdkInt,
+                buildType);
             var report = DiagnosticsReportBuilder.Build(
                 _role,
-                snapshot.Foreground,
+                foreground,
                 snapshot.TrustedDevices.Count,
-                GetAppVersion());
+                GetAppVersion(),
+                environment,
+                TimeProvider.System.GetUtcNow());
             if (string.IsNullOrWhiteSpace(report))
             {
                 ShowToast(Resource.String.diagnostics_copy_unavailable);
@@ -276,6 +298,18 @@ public sealed class DiagnosticsActivity : PermissionActivity
                 : Resource.String.monitoring_role_parent));
 
         var foreground = snapshot?.Foreground;
+        var foreignForeground = foreground is not null && foreground.Role != _role;
+        var roleMismatchActive = foreignForeground && foreground is { IsTerminal: false };
+        if (foreignForeground)
+        {
+            foreground = null;
+        }
+
+        if (_roleMismatchNotice is not null)
+        {
+            _roleMismatchNotice.Visibility = roleMismatchActive ? ViewStates.Visible : ViewStates.Gone;
+        }
+
         _foregroundText!.Text = string.Format(
             CultureInfo.CurrentCulture,
             GetString(Resource.String.diagnostics_foreground_format),
@@ -318,10 +352,16 @@ public sealed class DiagnosticsActivity : PermissionActivity
         _refresh!.Enabled = !_model.IsBusy;
         _copy!.Enabled = !_model.IsBusy && snapshot is not null;
 
-        _errorText!.Visibility = string.IsNullOrWhiteSpace(_model.ErrorCode) ? ViewStates.Gone : ViewStates.Visible;
-        if (!string.IsNullOrWhiteSpace(_model.ErrorCode))
+        var hasModelError = !string.IsNullOrWhiteSpace(_model.ErrorCode);
+        var hasLocalError = !string.IsNullOrWhiteSpace(_localErrorCode);
+        _errorText!.Visibility = hasModelError || hasLocalError ? ViewStates.Visible : ViewStates.Gone;
+        if (hasModelError)
         {
-            ShowDiagnosticsError(_model.ErrorCode, _model.ErrorMessage);
+            ShowErrorText(_model.ErrorCode, _model.ErrorMessage);
+        }
+        else if (hasLocalError)
+        {
+            ShowErrorText(_localErrorCode, _localErrorMessage);
         }
 
         RenderTrustedDevices(snapshot?.TrustedDevices ?? Array.Empty<PairedDeviceSummary>());
@@ -333,11 +373,24 @@ public sealed class DiagnosticsActivity : PermissionActivity
     /// </summary>
     private void ShowDiagnosticsError(string? code, string? message)
     {
+        _localErrorCode = code;
+        _localErrorMessage = message;
+        ShowErrorText(code, message);
+    }
+
+    private void ShowErrorText(string? code, string? message)
+    {
         _errorText!.Visibility = ViewStates.Visible;
         _errorText.Text = UserErrorFormatter.ForUser(
             code,
             message,
             GetString(Resource.String.diagnostics_unexpected_error));
+    }
+
+    private void ClearLocalError()
+    {
+        _localErrorCode = null;
+        _localErrorMessage = null;
     }
 
     private void RenderTrustedDevices(IReadOnlyList<PairedDeviceSummary> devices)
@@ -371,7 +424,9 @@ public sealed class DiagnosticsActivity : PermissionActivity
                     device.PairedAt.ToLocalTime().ToString("g", CultureInfo.CurrentCulture)),
                 TextSize = 15
             };
-            item.SetPadding(0, 10, 0, 10);
+            var density = Resources?.DisplayMetrics?.Density ?? 1f;
+            var verticalPadding = (int)Math.Round(10f * density);
+            item.SetPadding(0, verticalPadding, 0, verticalPadding);
             item.SetLineSpacing(0f, 1.15f);
             _trustedList.AddView(item);
         }
@@ -514,18 +569,25 @@ public sealed class DiagnosticsActivity : PermissionActivity
             return;
         }
 
-        if (media is null)
+        if (media is null
+            || media.State is not (MediaSessionState.MediaFlowing
+                or MediaSessionState.Degraded
+                or MediaSessionState.Reconnecting))
         {
+            // До фактического CryState/потока данных булевы поля по умолчанию false — не
+            // показываем ложное «нет»; точный флаг наличия CryState требуется в Application.
             _childCryAiText.Visibility = ViewStates.Gone;
             return;
         }
 
         _childCryAiText.Visibility = ViewStates.Visible;
-        _childCryAiText.Text = string.Format(
-            CultureInfo.CurrentCulture,
-            GetString(Resource.String.diagnostics_child_cry_ai_format),
-            FormatYesNo(media.ChildCryActive),
-            FormatYesNo(media.ChildCryConfirmed));
+        _childCryAiText.Text = ChildCryStateAvailability.IsKnown(media)
+            ? string.Format(
+                CultureInfo.CurrentCulture,
+                GetString(Resource.String.diagnostics_child_cry_ai_format),
+                FormatYesNo(media.ChildCryActive),
+                FormatYesNo(media.ChildCryConfirmed))
+            : GetString(Resource.String.diagnostics_child_cry_ai_unknown);
     }
 
     private string FormatYesNo(bool value) => GetString(value

@@ -27,11 +27,12 @@ public sealed partial class MonitoringMediaCoordinator
         // Раннее состояние настроек Child создаётся до PublishConnected/capture.StartAsync:
         // Settings, пришедший в окне старта, не теряется и подтверждается сразу.
         var childRuntimeSettings = new ChildRuntimeSettings();
-        var childSettingsAckChannel = Channel.CreateUnbounded<AudioDetectionSettingsSnapshot>(
-            new UnboundedChannelOptions
+        var childSettingsAckChannel = Channel.CreateBounded<AudioDetectionSettingsSnapshot>(
+            new BoundedChannelOptions(ControlAckQueueCapacity)
             {
                 SingleReader = true,
-                SingleWriter = false
+                SingleWriter = false,
+                FullMode = BoundedChannelFullMode.DropOldest
             });
         using var childControlPumpCts = new CancellationTokenSource();
         EventHandler<AudioDetectionSettingsSnapshot>? childSettingsHandler = null;
@@ -99,13 +100,10 @@ public sealed partial class MonitoringMediaCoordinator
             _healthMonitor.Reset();
             heartbeatHandler = (_, _) => OnHeartbeat(heartbeatSeen);
             transport.HeartbeatReceived += heartbeatHandler;
-            // Подписка на SettingsReceived и pump подтверждений до capture.StartAsync/PublishConnected:
-            // ранний Settings не теряется, применяется к runtimeSettings и подтверждается SettingsAck.
-            childSettingsHandler = (_, settings) =>
-            {
-                childRuntimeSettings.Update(settings);
-                childSettingsAckChannel.Writer.TryWrite(settings);
-            };
+            // Подписка на SettingsReceived до capture.StartAsync/PublishConnected: ранний Settings
+            // не теряется и применяется media-циклом; SettingsAck ставится после применения и
+            // публикации applied-снимка (M16).
+            childSettingsHandler = (_, settings) => childRuntimeSettings.Update(settings);
             transport.SettingsReceived += childSettingsHandler;
             childSettingsAckPumpTask = PumpChildSettingsAcksAsync(
                 transport,
@@ -114,7 +112,18 @@ public sealed partial class MonitoringMediaCoordinator
             UpdateTransportState(transport.State);
             var connectedAt = PublishConnected();
 
-            var captureResult = await _capture.StartAsync(new AudioCaptureOptions(_codec.Format), ct);
+            var captureResult = await _capture.StartAsync(new AudioCaptureOptions(_codec.Format), setupToken);
+            if (Volatile.Read(ref setupTimedOut[0]))
+            {
+                if (captureResult.IsSuccess)
+                {
+                    capture = captureResult.Value;
+                    SetCaptureActive(true);
+                }
+
+                return AttemptOutcome.SetupFailure(CreateReconnectTimeoutError());
+            }
+
             if (captureResult.IsSuccess)
             {
                 capture = captureResult.Value;
@@ -133,6 +142,7 @@ public sealed partial class MonitoringMediaCoordinator
                 transport,
                 capture,
                 childRuntimeSettings,
+                childSettingsAckChannel.Writer,
                 runToken,
                 ct,
                 heartbeatSeen,
@@ -351,10 +361,11 @@ public sealed partial class MonitoringMediaCoordinator
                         {
                             await pending;
                         }
-                        catch (Exception)
+                        catch (Exception exception)
                         {
                             // Pending MoveNextAsync мог завершиться non-OCE (malformed discovery):
                             // исход попытки уже определён выше, cleanup не маскирует его.
+                            NotifyCleanupFailure(exception);
                         }
                     }
                 }
@@ -364,10 +375,11 @@ public sealed partial class MonitoringMediaCoordinator
                     {
                         await peers.DisposeAsync();
                     }
-                    catch (Exception)
+                    catch (Exception exception)
                     {
                         // Best effort: Dispose async-iterator не подменяет исходную typed ошибку;
                         // исключения cleanup не пробрасываем и другие ресурсы не пропускаем.
+                        NotifyCleanupFailure(exception);
                     }
                 }
             }
@@ -392,7 +404,18 @@ public sealed partial class MonitoringMediaCoordinator
             UpdateTransportState(transport.State);
             var connectedAt = PublishConnected();
 
-            var playbackResult = await _playback.StartAsync(new AudioPlaybackOptions(_codec.Format), ct);
+            var playbackResult = await _playback.StartAsync(new AudioPlaybackOptions(_codec.Format), setupToken);
+            if (Volatile.Read(ref setupTimedOut[0]))
+            {
+                if (playbackResult.IsSuccess)
+                {
+                    playback = playbackResult.Value;
+                    SetPlaybackActive(true);
+                }
+
+                return AttemptOutcome.SetupFailure(CreateReconnectTimeoutError());
+            }
+
             if (playbackResult.IsSuccess)
             {
                 playback = playbackResult.Value;

@@ -36,9 +36,12 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Validate SemVer tag and version metadata
         if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
@@ -67,17 +70,44 @@ jobs:
             echo "::error::CHANGELOG.md has no section '## [$VERSION]' for this release"
             exit 1
           fi
+          PROPS_FILE="Directory.Build.props"
+          PROPS_MAJOR="$(awk -F'[<>]' '/<BabyMonitorVersionMajor>/{print $3; exit}' "$PROPS_FILE" | tr -d '[:space:]')"
+          PROPS_MINOR="$(awk -F'[<>]' '/<BabyMonitorVersionMinor>/{print $3; exit}' "$PROPS_FILE" | tr -d '[:space:]')"
+          PROPS_PATCH="$(awk -F'[<>]' '/<BabyMonitorVersionPatch>/{print $3; exit}' "$PROPS_FILE" | tr -d '[:space:]')"
+          if [ -z "$PROPS_MAJOR" ] || [ -z "$PROPS_MINOR" ] || [ -z "$PROPS_PATCH" ]; then
+            echo "::error::Directory.Build.props is missing BabyMonitorVersionMajor/Minor/Patch"
+            exit 1
+          fi
+          if [ "$PROPS_MAJOR" != "$MAJOR" ] || [ "$PROPS_MINOR" != "$MINOR" ] || [ "$PROPS_PATCH" != "$PATCH" ]; then
+            echo "::error::Tag $TAG does not match Directory.Build.props version $PROPS_MAJOR.$PROPS_MINOR.$PROPS_PATCH"
+            exit 1
+          fi
+          if ! git rev-parse --verify --quiet refs/remotes/origin/main >/dev/null; then
+            git -c http.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)" \
+              fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          fi
+          if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+            echo "::error::Tag $TAG commit ${GITHUB_SHA} is not in main history"
+            exit 1
+          fi
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
           echo "VERSION_MAJOR=$MAJOR" >> "$GITHUB_ENV"
           echo "VERSION_MINOR=$MINOR" >> "$GITHUB_ENV"
           echo "VERSION_PATCH=$PATCH" >> "$GITHUB_ENV"
-          echo "Validated version $VERSION (versionCode $VERSION_CODE)"
+          echo "Validated version $VERSION (versionCode $VERSION_CODE), props and main ancestry"
 
       - name: Set up .NET from global.json
         uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
         with:
           global-json-file: global.json
+      - name: Cache NuGet packages
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('Directory.Packages.props', 'Directory.Build.props', '**/*.csproj') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-
       - name: Set up Java 21
         uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
         with:
@@ -144,37 +174,67 @@ jobs:
             exit 1
           fi
 
-      # Coverage scope: порог line coverage 60% (gate) выполняется в CI (ci.yml) для сборок
-      # BabyMonitor.Domain, BabyMonitor.Application и BabyMonitor.Infrastructure; BabyMonitor.App и
+      # Coverage scope: порог line coverage 60% (gate) для сборок BabyMonitor.Domain,
+      # BabyMonitor.Application и BabyMonitor.Infrastructure; BabyMonitor.App и
       # BabyMonitor.Platform.Android исключены (нет unit-test runner, проверяются architecture
-      # guard-тестами). Verify запускает все тестовые проекты, не дублируя сбор coverage.
+      # guard-тестами).
       - name: Test Domain
         run: |
           dotnet test tests/BabyMonitor.Domain.Tests/BabyMonitor.Domain.Tests.csproj \
             --no-build -c Release \
             --logger "trx;LogFileName=domain.trx" \
-            --results-directory TestResults
+            --results-directory TestResults \
+            --collect "XPlat Code Coverage"
 
       - name: Test Application
         run: |
           dotnet test tests/BabyMonitor.Application.Tests/BabyMonitor.Application.Tests.csproj \
             --no-build -c Release \
             --logger "trx;LogFileName=application.trx" \
-            --results-directory TestResults
+            --results-directory TestResults \
+            --collect "XPlat Code Coverage"
 
       - name: Architecture tests
         run: |
           dotnet test tests/BabyMonitor.Architecture.Tests/BabyMonitor.Architecture.Tests.csproj \
             --no-build -c Release \
             --logger "trx;LogFileName=architecture.trx" \
-            --results-directory TestResults
+            --results-directory TestResults \
+            --collect "XPlat Code Coverage"
 
       - name: Test Infrastructure (contract tests)
         run: |
           dotnet test tests/BabyMonitor.Infrastructure.Tests/BabyMonitor.Infrastructure.Tests.csproj \
             --no-build -c Release \
             --logger "trx;LogFileName=infrastructure.trx" \
-            --results-directory TestResults
+            --results-directory TestResults \
+            --collect "XPlat Code Coverage"
+
+      - name: Install ReportGenerator
+        run: dotnet tool install --global dotnet-reportgenerator-globaltool --version 5.6.4
+
+      - name: Generate coverage summary
+        run: reportgenerator -reports:TestResults/**/coverage.cobertura.xml -targetdir:coverage -reporttypes:TextSummary -assemblyfilters:"+^BabyMonitor\.Domain$;+^BabyMonitor\.Application$;+^BabyMonitor\.Infrastructure$;-^BabyMonitor\.App$;-^BabyMonitor\.Platform\.Android$"
+
+      - name: Enforce line coverage threshold (60%)
+        shell: bash
+        run: |
+          set -euo pipefail
+          summary="coverage/Summary.txt"
+          if [ ! -f "$summary" ]; then
+            echo "::error::Coverage summary not found at $summary"
+            exit 1
+          fi
+          line_coverage="$(grep -E '^[[:space:]]*Line coverage:' "$summary" | sed -E 's/^[[:space:]]*Line coverage:[[:space:]]*([0-9]+([.,][0-9]+)?)%.*$/\1/' | tr ',' '.' || true)"
+          if [ -z "$line_coverage" ]; then
+            echo "::error::Could not parse 'Line coverage:' from $summary"
+            exit 1
+          fi
+          echo "Measured line coverage: $line_coverage%"
+          if [ "$(awk "BEGIN { print ($line_coverage < 60) ? 1 : 0 }")" = "1" ]; then
+            echo "::error::Line coverage $line_coverage% is below the required 60%"
+            exit 1
+          fi
 
       - name: Publish unsigned dry-run APK (manual dispatch only)
         if: github.event_name == 'workflow_dispatch'
@@ -253,8 +313,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Validate SemVer tag and version metadata
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
@@ -283,11 +346,32 @@ jobs:
             echo "::error::CHANGELOG.md has no section '## [$VERSION]' for this release"
             exit 1
           fi
+          PROPS_FILE="Directory.Build.props"
+          PROPS_MAJOR="$(awk -F'[<>]' '/<BabyMonitorVersionMajor>/{print $3; exit}' "$PROPS_FILE" | tr -d '[:space:]')"
+          PROPS_MINOR="$(awk -F'[<>]' '/<BabyMonitorVersionMinor>/{print $3; exit}' "$PROPS_FILE" | tr -d '[:space:]')"
+          PROPS_PATCH="$(awk -F'[<>]' '/<BabyMonitorVersionPatch>/{print $3; exit}' "$PROPS_FILE" | tr -d '[:space:]')"
+          if [ -z "$PROPS_MAJOR" ] || [ -z "$PROPS_MINOR" ] || [ -z "$PROPS_PATCH" ]; then
+            echo "::error::Directory.Build.props is missing BabyMonitorVersionMajor/Minor/Patch"
+            exit 1
+          fi
+          if [ "$PROPS_MAJOR" != "$MAJOR" ] || [ "$PROPS_MINOR" != "$MINOR" ] || [ "$PROPS_PATCH" != "$PATCH" ]; then
+            echo "::error::Tag $TAG does not match Directory.Build.props version $PROPS_MAJOR.$PROPS_MINOR.$PROPS_PATCH"
+            exit 1
+          fi
+          if ! git rev-parse --verify --quiet refs/remotes/origin/main >/dev/null; then
+            git -c http.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)" \
+              fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          fi
+          if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+            echo "::error::Tag $TAG commit ${GITHUB_SHA} is not in main history"
+            exit 1
+          fi
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
           echo "VERSION_MAJOR=$MAJOR" >> "$GITHUB_ENV"
           echo "VERSION_MINOR=$MINOR" >> "$GITHUB_ENV"
           echo "VERSION_PATCH=$PATCH" >> "$GITHUB_ENV"
+          echo "Validated version $VERSION (versionCode $VERSION_CODE), props and main ancestry"
 
       - name: Check release signing secrets
         env:
@@ -313,6 +397,13 @@ jobs:
         uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
         with:
           global-json-file: global.json
+      - name: Cache NuGet packages
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('Directory.Packages.props', 'Directory.Build.props', '**/*.csproj') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-
       - name: Set up Java 21
         uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
         with:
@@ -441,6 +532,7 @@ jobs:
           set -euo pipefail
           AAPT="$(ls "$ANDROID_HOME"/build-tools/*/aapt | sort -V | tail -n 1)"
           APKSIGNER="$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n 1)"
+          ZIPALIGN="$(ls "$ANDROID_HOME"/build-tools/*/zipalign | sort -V | tail -n 1)"
           shopt -s nullglob
           SIGNED_APKS=(artifacts/release-apk/*-Signed.apk)
           if [ "${#SIGNED_APKS[@]}" -ne 1 ]; then
@@ -452,6 +544,45 @@ jobs:
             echo "::error::Signed APK is empty: $APK"
             exit 1
           fi
+          "$ZIPALIGN" -c -P 16 -v 4 "$APK"
+          READELF="$(command -v readelf || true)"
+          if [ -z "$READELF" ]; then
+            echo "readelf not found; installing binutils"
+            sudo apt-get update
+            sudo apt-get install -y binutils
+            READELF="$(command -v readelf || true)"
+          fi
+          if [ -z "$READELF" ]; then
+            echo "::error::readelf is required for APK 16 KB ELF alignment check"
+            exit 1
+          fi
+          ELF_DIR="$RUNNER_TEMP/apk-elf"
+          rm -rf "$ELF_DIR"
+          mkdir -p "$ELF_DIR"
+          if ! unzip -q -o "$APK" 'lib/*/*.so' -d "$ELF_DIR"; then
+            echo "::error::Failed to extract native libraries from APK for 16 KB ELF check"
+            exit 1
+          fi
+          ELF_COUNT=0
+          while IFS= read -r -d '' SO_FILE; do
+            ELF_COUNT=$((ELF_COUNT + 1))
+            ALIGNMENTS="$("$READELF" -lW "$SO_FILE" | awk '$1 == "LOAD" { print $NF }' | sort -u)"
+            if [ -z "$ALIGNMENTS" ]; then
+              echo "::error::No LOAD segments found in ELF $(basename "$SO_FILE")"
+              exit 1
+            fi
+            for align in $ALIGNMENTS; do
+              if (( align < 16384 )) || (( align % 16384 != 0 )); then
+                echo "::error::ELF LOAD segment $align in $(basename "$SO_FILE") is not 16 KB aligned"
+                exit 1
+              fi
+            done
+          done < <(find "$ELF_DIR" -type f -name '*.so' -print0)
+          if [ "$ELF_COUNT" -eq 0 ]; then
+            echo "::error::No .so files found in APK for 16 KB ELF alignment check"
+            exit 1
+          fi
+          echo "Checked $ELF_COUNT native library(ies) in APK for 16 KB ELF alignment"
           APP_ID="$(dotnet msbuild src/BabyMonitor.App/BabyMonitor.App.csproj -getProperty:ApplicationId -nologo | tail -n 1 | tr -d '[:space:]')"
           echo "ApplicationId: $APP_ID"
           "$AAPT" dump badging "$APK" | grep -F "package: name='$APP_ID' versionCode='$VERSION_CODE' versionName='$VERSION'"
@@ -575,25 +706,65 @@ jobs:
           fi
           APP_ID="$(dotnet msbuild src/BabyMonitor.App/BabyMonitor.App.csproj -getProperty:ApplicationId -nologo | tail -n 1 | tr -d '[:space:]')"
           echo "ApplicationId: $APP_ID"
-          MERGED_MANIFEST="src/BabyMonitor.App/obj/Release/net10.0-android/AndroidManifest.xml"
-          if [ ! -f "$MERGED_MANIFEST" ]; then
-            echo "::error::Merged manifest not found at $MERGED_MANIFEST"
-            exit 1
+          BUNDLETOOL_VERSION="1.18.3"
+          BUNDLETOOL_SHA256="a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29"
+          BUNDLETOOL_JAR="${BUNDLETOOL_JAR:-$RUNNER_TEMP/bundletool-all-$BUNDLETOOL_VERSION.jar}"
+          if [ ! -f "$BUNDLETOOL_JAR" ]; then
+            curl -fsSL "https://github.com/google/bundletool/releases/download/$BUNDLETOOL_VERSION/bundletool-all-$BUNDLETOOL_VERSION.jar" -o "$BUNDLETOOL_JAR"
           fi
-          # AAB-манифест внутри zip — protobuf XML; проверяем merged-манифест, из которого
-          # только что собран AAB.
-          if ! grep -Fq "package=\"$APP_ID\"" "$MERGED_MANIFEST"; then
+          printf '%s  %s\n' "$BUNDLETOOL_SHA256" "$BUNDLETOOL_JAR" | sha256sum -c -
+          java -jar "$BUNDLETOOL_JAR" validate --bundle="$AAB"
+          AAB_MANIFEST="$(java -jar "$BUNDLETOOL_JAR" dump manifest --bundle="$AAB")"
+          if ! printf '%s\n' "$AAB_MANIFEST" | grep -Fq "package=\"$APP_ID\""; then
             echo "::error::AAB packageId does not match ApplicationId $APP_ID"
             exit 1
           fi
-          if ! grep -Fq "android:versionCode=\"$VERSION_CODE\"" "$MERGED_MANIFEST"; then
+          if ! printf '%s\n' "$AAB_MANIFEST" | grep -Fq "versionCode=\"$VERSION_CODE\""; then
             echo "::error::AAB versionCode does not match $VERSION_CODE"
             exit 1
           fi
-          if ! grep -Fq "android:versionName=\"$VERSION\"" "$MERGED_MANIFEST"; then
+          if ! printf '%s\n' "$AAB_MANIFEST" | grep -Fq "versionName=\"$VERSION\""; then
             echo "::error::AAB versionName does not match $VERSION"
             exit 1
           fi
+          READELF="$(command -v readelf || true)"
+          if [ -z "$READELF" ]; then
+            echo "readelf not found; installing binutils"
+            sudo apt-get update
+            sudo apt-get install -y binutils
+            READELF="$(command -v readelf || true)"
+          fi
+          if [ -z "$READELF" ]; then
+            echo "::error::readelf is required for AAB 16 KB ELF alignment check"
+            exit 1
+          fi
+          ELF_DIR="$RUNNER_TEMP/aab-elf"
+          rm -rf "$ELF_DIR"
+          mkdir -p "$ELF_DIR"
+          if ! unzip -q -o "$AAB" 'base/lib/*/*.so' -d "$ELF_DIR"; then
+            echo "::error::Failed to extract native libraries from AAB for 16 KB ELF check"
+            exit 1
+          fi
+          ELF_COUNT=0
+          while IFS= read -r -d '' SO_FILE; do
+            ELF_COUNT=$((ELF_COUNT + 1))
+            ALIGNMENTS="$("$READELF" -lW "$SO_FILE" | awk '$1 == "LOAD" { print $NF }' | sort -u)"
+            if [ -z "$ALIGNMENTS" ]; then
+              echo "::error::No LOAD segments found in ELF $(basename "$SO_FILE")"
+              exit 1
+            fi
+            for align in $ALIGNMENTS; do
+              if (( align < 16384 )) || (( align % 16384 != 0 )); then
+                echo "::error::ELF LOAD segment $align in $(basename "$SO_FILE") is not 16 KB aligned"
+                exit 1
+              fi
+            done
+          done < <(find "$ELF_DIR" -type f -name '*.so' -print0)
+          if [ "$ELF_COUNT" -eq 0 ]; then
+            echo "::error::No .so files found in AAB for 16 KB ELF alignment check"
+            exit 1
+          fi
+          echo "Checked $ELF_COUNT native library(ies) in AAB for 16 KB ELF alignment"
           set +e
           CERT_VERIFY_OUTPUT="$(jarsigner -verify -verbose -certs "$AAB" 2>&1)"
           CERT_VERIFY_STATUS=$?
@@ -641,14 +812,44 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh release create "$GITHUB_REF_NAME" \
-            artifacts/release-apk/*-Signed.apk \
-            artifacts/release-apk/app-release.apk.sha256 \
-            artifacts/release-apk/update-manifest.json \
-            --repo "$GITHUB_REPOSITORY" \
-            --title "Радионяня $VERSION" \
-            --generate-notes \
-            --verify-tag
+          NOTES_FILE="$RUNNER_TEMP/release-notes.md"
+          awk -v version="$VERSION" '
+            $0 ~ ("^## \\[" version "\\]") { found = 1; next }
+            found && /^## \[/ { exit }
+            found { print }
+          ' CHANGELOG.md > "$NOTES_FILE"
+          ASSETS=(
+            artifacts/release-apk/*-Signed.apk
+            artifacts/release-apk/app-release.apk.sha256
+            artifacts/release-apk/update-manifest.json
+          )
+          HAS_NOTES=0
+          if [ -s "$NOTES_FILE" ] && grep -q '[^[:space:]]' "$NOTES_FILE"; then
+            HAS_NOTES=1
+          fi
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "${ASSETS[@]}" \
+              --repo "$GITHUB_REPOSITORY" \
+              --clobber
+            if [ "$HAS_NOTES" -eq 1 ]; then
+              gh release edit "$GITHUB_REF_NAME" \
+                --repo "$GITHUB_REPOSITORY" \
+                --title "Радионяня $VERSION" \
+                --notes-file "$NOTES_FILE"
+            fi
+          elif [ "$HAS_NOTES" -eq 1 ]; then
+            gh release create "$GITHUB_REF_NAME" "${ASSETS[@]}" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "Радионяня $VERSION" \
+              --notes-file "$NOTES_FILE" \
+              --verify-tag
+          else
+            gh release create "$GITHUB_REF_NAME" "${ASSETS[@]}" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "Радионяня $VERSION" \
+              --generate-notes \
+              --verify-tag
+          fi
 
       - name: Remove temporary signing keystore
         if: always()

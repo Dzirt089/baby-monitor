@@ -44,7 +44,17 @@ public sealed partial class MonitoringMediaCoordinator
 
             if (IsStopPhaseState(snapshot.State))
             {
-                return _snapshot is { } current && ReferenceEquals(current, snapshot);
+                if (_snapshot is not { } current)
+                {
+                    return false;
+                }
+
+                // Stopping доставляется перед Stopped, только пока терминальная доставка не
+                // началась: последовательная очередь гарантирует отсутствие инверсии.
+                return ReferenceEquals(current, snapshot)
+                    || (snapshot.State is MediaSessionState.Stopping
+                        && current.State is MediaSessionState.Stopped
+                        && !_stopPhaseTerminalDeliveryStarted);
             }
 
             return !_stopRequested
@@ -84,7 +94,16 @@ public sealed partial class MonitoringMediaCoordinator
                     return;
                 }
 
-                subscriber(sender, snapshot);
+                try
+                {
+                    subscriber(sender, snapshot);
+                }
+                catch (Exception exception)
+                {
+                    // M05: исключение одного подписчика не должно ломать доставку остальным,
+                    // media/reconnect-цикл, StopAsync, DisposeAsync или run task.
+                    _owner.NotifyCleanupFailure(exception);
+                }
             }
         }
     }

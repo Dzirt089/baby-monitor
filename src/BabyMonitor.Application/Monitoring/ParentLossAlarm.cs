@@ -10,6 +10,7 @@ public sealed class ParentLossAlarm
     private readonly TimeProvider _timeProvider;
     private readonly TimeSpan _threshold;
     private DateTimeOffset? _lastAlive;
+    private volatile bool _isRaised;
 
     /// <summary>Создаёт тревогу.</summary>
     /// <param name="timeProvider">Инжектированное время.</param>
@@ -27,7 +28,7 @@ public sealed class ParentLossAlarm
     }
 
     /// <summary>Поднята ли тревога.</summary>
-    public bool IsRaised { get; private set; }
+    public bool IsRaised => _isRaised;
 
     /// <summary>Событие изменения состояния тревоги; sender — аргумент <see cref="bool"/> (raised).</summary>
     public event EventHandler<bool>? AlarmChanged;
@@ -48,28 +49,42 @@ public sealed class ParentLossAlarm
     /// <returns>true, если тревога активна.</returns>
     public bool Evaluate()
     {
+        bool shouldRaise;
+        bool changed;
         lock (_sync)
         {
             var now = _timeProvider.GetUtcNow();
-            var shouldRaise = _lastAlive is not null && now - _lastAlive.Value >= _threshold;
-            if (shouldRaise == IsRaised)
+            shouldRaise = _lastAlive is not null && now - _lastAlive.Value >= _threshold;
+            changed = shouldRaise != _isRaised;
+            if (changed)
             {
-                return IsRaised;
+                _isRaised = shouldRaise;
             }
-
-            IsRaised = shouldRaise;
-            AlarmChanged?.Invoke(this, IsRaised);
-            return IsRaised;
         }
+
+        if (changed)
+        {
+            // AlarmChanged вызывается вне lock: подписчик может обращаться к ReportPeerAlive/
+            // Evaluate/Reset без взаимной блокировки.
+            AlarmChanged?.Invoke(this, shouldRaise);
+        }
+
+        return shouldRaise;
     }
 
     /// <summary>Сбрасывает тревогу и историю жизни peer.</summary>
     public void Reset()
     {
-        _lastAlive = null;
-        if (IsRaised)
+        bool notify;
+        lock (_sync)
         {
-            IsRaised = false;
+            _lastAlive = null;
+            notify = _isRaised;
+            _isRaised = false;
+        }
+
+        if (notify)
+        {
             AlarmChanged?.Invoke(this, false);
         }
     }

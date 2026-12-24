@@ -178,7 +178,7 @@ public sealed class OnnxCryClassifier : ICryClassifier
 
                 return Result<float>.Success(Math.Clamp(probability, 0f, 1f));
             }
-            catch (Exception)
+            catch (Exception exception) when (exception is not OutOfMemoryException)
             {
                 // Ошибка native-инференса не должна ронять аудио-сессию и не логирует аудио:
                 // возвращаем безопасный typed-код, координатор переходит на DSP fallback.
@@ -219,6 +219,8 @@ public sealed class OnnxCryClassifier : ICryClassifier
             throw new InvalidOperationException("Вход и выход модели должны быть тензорами.");
         }
 
+        ValidateInputDimensions(contract, inputMetadata.Dimensions);
+
         var outputDimensions = outputMetadata.Dimensions;
         if (outputDimensions.Length != 2 || outputDimensions[1] <= 0)
         {
@@ -233,6 +235,38 @@ public sealed class OnnxCryClassifier : ICryClassifier
         }
 
         return classCount;
+    }
+
+    /// <summary>
+    /// Сверяет форму входа модели с контрактом: допускается [сэмплы] или [1, сэмплы];
+    /// динамическая размерность (-1/неположительная) совместима с <see cref="OnnxCryModelContract.WindowSamples"/>,
+    /// фиксированная обязана совпадать. Выделено для поведенческой проверки без ONNX-ассета.
+    /// </summary>
+    internal static void ValidateInputDimensions(
+        OnnxCryModelContract contract,
+        IReadOnlyList<int> inputDimensions)
+    {
+        ArgumentNullException.ThrowIfNull(contract);
+        ArgumentNullException.ThrowIfNull(inputDimensions);
+
+        if (inputDimensions.Count is 0 or > 2)
+        {
+            throw new InvalidOperationException("Вход модели должен иметь форму [сэмплы] или [1, сэмплы].");
+        }
+
+        if (inputDimensions.Count == 2
+            && inputDimensions[0] > 0
+            && inputDimensions[0] != 1)
+        {
+            throw new InvalidOperationException("Первый размер входа модели должен быть равен 1.");
+        }
+
+        var inputWindowSamples = inputDimensions[^1];
+        if (inputWindowSamples > 0 && inputWindowSamples != contract.WindowSamples)
+        {
+            throw new InvalidOperationException(
+                $"Размер входа модели ({inputWindowSamples}) не совпадает с окном классификатора ({contract.WindowSamples}).");
+        }
     }
 
     private static Result<float> Failure(string code, string message) =>

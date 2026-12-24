@@ -7,6 +7,7 @@ using Android.Views;
 using Android.Widget;
 using BabyMonitor.App.Composition;
 using BabyMonitor.App.Presentation;
+using BabyMonitor.Application.Abstractions.Monitoring;
 using BabyMonitor.Application.Monitoring;
 using BabyMonitor.Application.Updates;
 using BabyMonitor.Domain.Devices;
@@ -29,8 +30,10 @@ public sealed class MainActivity : PermissionActivity
 
     private CancellationTokenSource? _autoCheckCts;
     private Task? _autoCheckTask;
-    private bool _autoCheckStarted;
     private bool _skipAutoUpdateOnResume;
+    private bool _isResumed;
+    private AlertDialog? _updateDialog;
+    private AppUpdateInfo? _pendingUpdate;
     private readonly EventHandler _modelChangedHandler;
     private readonly CancellationTokenSource _lifetime = new();
     private AndroidForegroundSessionHost? _sessionHost;
@@ -65,6 +68,12 @@ public sealed class MainActivity : PermissionActivity
         _sessionHost = composition.Host;
         _sessionModel = composition.Model;
         _sessionModel.Changed += _modelChangedHandler;
+        if (_sessionHost is not null)
+        {
+            // Баннер активной сессии должен гаснуть/появляться сразу после Stop из уведомления
+            // или старта с другого экрана, а не только при следующем OnResume.
+            _sessionHost.SnapshotChanged += OnSessionSnapshotChanged;
+        }
 
         if (savedInstanceState is null && TutorialSettingsStore.TryConsumeFirstRun(this))
         {
@@ -77,6 +86,14 @@ public sealed class MainActivity : PermissionActivity
     protected override void OnResume()
     {
         base.OnResume();
+        _isResumed = true;
+        if (_pendingUpdate is not null)
+        {
+            var pendingUpdate = _pendingUpdate;
+            _pendingUpdate = null;
+            ShowUpdateAvailableDialog(pendingUpdate);
+        }
+
         RefreshActiveSession();
         if (_skipAutoUpdateOnResume)
         {
@@ -88,8 +105,22 @@ public sealed class MainActivity : PermissionActivity
     }
 
     /// <inheritdoc />
+    protected override void OnPause()
+    {
+        _isResumed = false;
+        base.OnPause();
+    }
+
+    /// <inheritdoc />
     protected override void OnDestroy()
     {
+        _isResumed = false;
+        if (_updateDialog is not null)
+        {
+            _updateDialog.Dismiss();
+            _updateDialog = null;
+        }
+
         if (_autoCheckCts is not null)
         {
             _autoCheckCts.Cancel();
@@ -98,6 +129,11 @@ public sealed class MainActivity : PermissionActivity
         }
 
         _lifetime.Cancel();
+        if (_sessionHost is not null)
+        {
+            _sessionHost.SnapshotChanged -= OnSessionSnapshotChanged;
+        }
+
         if (_sessionModel is not null)
         {
             _sessionModel.Changed -= _modelChangedHandler;
@@ -109,6 +145,11 @@ public sealed class MainActivity : PermissionActivity
         _sessionHost = null;
         _lifetime.Dispose();
         base.OnDestroy();
+    }
+
+    private void OnSessionSnapshotChanged(object? sender, ForegroundSessionSnapshot snapshot)
+    {
+        RunOnUiThread(RefreshActiveSession);
     }
 
     private void OpenPairing(DeviceRole role)
@@ -123,13 +164,15 @@ public sealed class MainActivity : PermissionActivity
         StartActivity(new Intent(this, typeof(AboutActivity)));
     }
 
-    private void OpenUpdateScreen(bool checkImmediately = false)
+    private void OpenUpdateScreen(AppUpdateInfo? preloadedUpdate = null)
     {
         var intent = new Intent(this, typeof(UpdateActivity));
-        if (checkImmediately)
+        if (preloadedUpdate is not null)
         {
-            // Диалог «Доступно обновление»: экран сразу показывает найденное обновление.
-            intent.PutExtra(UpdateActivity.ExtraAutoCheckOnOpen, true);
+            // Диалог «Доступно обновление»: передаём уже найденный манифест, чтобы экран
+            // показал его без повторного сетевого CheckAsync (находка U18).
+            intent.PutExtra(UpdateActivity.ExtraPreloadedUpdate, true);
+            UpdateActivity.PutPreloadedUpdate(intent, preloadedUpdate);
         }
 
         StartActivity(intent);
@@ -223,18 +266,18 @@ public sealed class MainActivity : PermissionActivity
     /// </summary>
     private void StartAutoUpdateCheck()
     {
-        if (_autoCheckStarted)
-        {
-            return;
-        }
-
         var updates = (Application as BabyMonitorApplication)?.Updates;
-        if (updates is null || !updates.AutoCheckEnabled)
+        if (updates is null || !updates.AutoCheckEnabled || !updates.IsAutomaticCheckDue())
         {
             return;
         }
 
-        _autoCheckStarted = true;
+        if (_autoCheckCts is not null)
+        {
+            _autoCheckCts.Cancel();
+            _autoCheckCts.Dispose();
+        }
+
         _autoCheckCts = new CancellationTokenSource();
         _autoCheckTask = RunAutoUpdateCheckAsync(updates, _autoCheckCts.Token);
     }
@@ -244,7 +287,19 @@ public sealed class MainActivity : PermissionActivity
         try
         {
             var result = await updates.CheckAutomaticAsync(cancellationToken);
-            if (cancellationToken.IsCancellationRequested || !result.IsSuccess || result.Value is null)
+            if (cancellationToken.IsCancellationRequested)
+            {
+                return;
+            }
+
+            updates.MarkAutomaticCheckAttempt();
+            if (!result.IsSuccess)
+            {
+                Log.Warn(LogTag, "Auto update check failed: " + result.Error?.Code);
+                return;
+            }
+
+            if (result.Value is null)
             {
                 return;
             }
@@ -255,7 +310,7 @@ public sealed class MainActivity : PermissionActivity
         {
             // Уход с экрана — штатная отмена фоновой проверки, не ошибка.
         }
-        catch (Exception exception)
+        catch (Exception exception) when (exception is not OutOfMemoryException)
         {
             Log.Warn(LogTag, "Auto update check failed: " + exception.GetType().Name);
         }
@@ -268,6 +323,17 @@ public sealed class MainActivity : PermissionActivity
             return;
         }
 
+        if (!_isResumed)
+        {
+            _pendingUpdate = update;
+            return;
+        }
+
+        if (_updateDialog is { IsShowing: true })
+        {
+            return;
+        }
+
         var builder = new AlertDialog.Builder(this)!;
         builder.SetTitle(GetString(Resource.String.update_available_title));
         builder.SetMessage(string.Format(
@@ -276,8 +342,14 @@ public sealed class MainActivity : PermissionActivity
             update.Manifest.VersionName));
         builder.SetPositiveButton(
             GetString(Resource.String.update_available_now),
-            (_, _) => OpenUpdateScreen(checkImmediately: true));
+            (_, _) =>
+            {
+                _updateDialog = null;
+                OpenUpdateScreen(preloadedUpdate: update);
+            });
         builder.SetNegativeButton(GetString(Resource.String.update_available_later), (_, _) => { });
-        builder.Show();
+        var dialog = builder.Create();
+        _updateDialog = dialog;
+        dialog?.Show();
     }
 }

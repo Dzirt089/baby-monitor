@@ -15,18 +15,29 @@ public sealed partial class MonitoringMediaCoordinator
     {
         // Публикация терминального снимка сериализуется с публикацией Stopping (StopAsync):
         // порядок Starting→Stopping→Stopped и отсутствие событий после terminal (T048 MEDIUM-A).
-        await _terminalPublicationGate.WaitAsync();
+        // Гейт ждём bounded по TimeProvider и освобождаем до вызова подписчика.
+        var gateAcquired = await TryWaitTerminalPublicationGateAsync(CancellationToken.None);
+        MediaSessionSnapshot? terminalSnapshot;
+        SnapshotDispatcher? handler;
         try
         {
-            FinalizeRunCore(unexpected);
+            (terminalSnapshot, handler) = FinalizeRunCore(unexpected);
         }
         finally
         {
-            _terminalPublicationGate.Release();
+            if (gateAcquired)
+            {
+                _terminalPublicationGate.Release();
+            }
+        }
+
+        if (terminalSnapshot is not null && IsTransitionPublishable(terminalSnapshot))
+        {
+            await DeliverStopPhaseSnapshotAsync(terminalSnapshot, handler);
         }
     }
 
-    private void FinalizeRunCore(Error? unexpected)
+    private (MediaSessionSnapshot? TerminalSnapshot, SnapshotDispatcher? Handler) FinalizeRunCore(Error? unexpected)
     {
         // Терминальный Stopped не должен показывать тревогу; для Parent+Failed флаг форсируется
         // при построении снимка. Reset вне _sync: AlarmChanged-обработчик сам берёт _sync.
@@ -51,10 +62,12 @@ public sealed partial class MonitoringMediaCoordinator
             _peerConfirmedSettings = null;
             _childCryActive = false;
             _childCryConfirmed = false;
+            _childCryStateReceived = false;
             _lastChildCryStateAt = null;
             _childCryStatus = null;
             _childAppliedSettings = null;
             _childTransmitGateOpen = false;
+            ResetChildTransmitPauseLocked();
             _controlStateVersion++;
             _lastAudioLevelPublishAtUnixMilliseconds = -1;
 
@@ -62,8 +75,14 @@ public sealed partial class MonitoringMediaCoordinator
             {
                 if (_stopRequested)
                 {
+                    EnsureSessionRoleStateForStopLocked(session);
                     if (session.State is MonitoringState.Stopping)
                     {
+                        session.MarkStopped();
+                    }
+                    else if (session.State is not MonitoringState.Idle)
+                    {
+                        session.BeginStopping();
                         session.MarkStopped();
                     }
 
@@ -108,10 +127,7 @@ public sealed partial class MonitoringMediaCoordinator
 
         runCts?.Dispose();
 
-        if (terminalSnapshot is not null)
-        {
-            handler?.Invoke(this, terminalSnapshot);
-        }
+        return (terminalSnapshot, handler);
     }
 
     private void OnNetworkChanged(object? sender, EventArgs e)
@@ -218,7 +234,7 @@ public sealed partial class MonitoringMediaCoordinator
         }
     }
 
-    private static async Task CancelAndObserveAsync(CancellationTokenSource cts, Task pending)
+    private async Task CancelAndObserveAsync(CancellationTokenSource cts, Task pending)
     {
         await cts.CancelAsync();
         try
@@ -228,6 +244,12 @@ public sealed partial class MonitoringMediaCoordinator
         catch (OperationCanceledException)
         {
             // Ожидание кадра отменено нами — исход сеанса уже определён ошибкой transport/media.
+        }
+        catch (Exception exception)
+        {
+            // M09: non-OCE отменяемой задачи (ошибка адаптера при отмене) наблюдается, но не
+            // подменяет уже определённый исход попытки.
+            NotifyCleanupFailure(exception);
         }
     }
 

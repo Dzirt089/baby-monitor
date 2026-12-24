@@ -152,13 +152,19 @@ public sealed class AppUpdateCoordinator
     /// <param name="manifest">Манифест обновления, полученный из <see cref="CheckAsync"/>.</param>
     /// <param name="progress">Прогресс загрузки 0..1 либо null.</param>
     /// <param name="cancellationToken">Отмена загрузки/установки.</param>
+    /// <param name="isMonitoringActiveAsync">
+    /// Необязательная проверка активного сеанса мониторинга непосредственно перед установкой
+    /// (ADR-0008: обновление не устанавливается во время активной сессии). Ошибка/неизвестность
+    /// трактуется fail-closed как активный мониторинг.
+    /// </param>
     /// <returns>Успех либо typed ошибка портов/сети.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="manifest"/> равен null.</exception>
     /// <exception cref="OperationCanceledException">Операция отменена.</exception>
     public async Task<Result> DownloadAndInstallAsync(
         AppUpdateManifest manifest,
         IProgress<double>? progress,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<CancellationToken, Task<bool>>? isMonitoringActiveAsync = null)
     {
         ArgumentNullException.ThrowIfNull(manifest);
         cancellationToken.ThrowIfCancellationRequested();
@@ -175,6 +181,15 @@ public sealed class AppUpdateCoordinator
                 return Result.Failure(downloaded.Error!);
             }
 
+            // Проверка мониторинга выполняется после многоминутной загрузки: за это время
+            // пользователь мог запустить сеанс; установка при активном мониторинге запрещена.
+            if (isMonitoringActiveAsync is not null && await IsInstallBlockedAsync(isMonitoringActiveAsync, cancellationToken))
+            {
+                return Result.Failure(new Error(
+                    AppUpdateErrorCodes.InstallBlocked,
+                    "Установка отложена: идёт сеанс радионяни. Остановите мониторинг и повторите."));
+            }
+
             var installed = await _installer.InstallAsync(downloaded.Value, cancellationToken);
             if (!installed.IsSuccess)
             {
@@ -186,6 +201,25 @@ public sealed class AppUpdateCoordinator
         finally
         {
             _gate.Release();
+        }
+    }
+
+    private static async Task<bool> IsInstallBlockedAsync(
+        Func<CancellationToken, Task<bool>> isMonitoringActiveAsync,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await isMonitoringActiveAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            // Fail-closed: если состояние мониторинга проверить не удалось, установку не запускаем.
+            return true;
         }
     }
 

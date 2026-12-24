@@ -39,6 +39,9 @@ public static class AppUpdateErrorCodes
     /// <summary>Установка APK завершилась ошибкой.</summary>
     public const string InstallFailed = "updates.install_failed";
 
+    /// <summary>Установка отложена: активен сеанс мониторинга (ADR-0008).</summary>
+    public const string InstallBlocked = "updates.install_blocked";
+
     /// <summary>Скачивание APK завершилось ошибкой.</summary>
     public const string DownloadFailed = "updates.download_failed";
 

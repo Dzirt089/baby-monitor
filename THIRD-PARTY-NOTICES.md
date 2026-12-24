@@ -1,7 +1,10 @@
 # Third-Party Notices
 
 Проект «Радионяня» использует сторонние компоненты. Ниже приведены их лицензии и уведомления.
-Файл обновляется при изменении состава зависимостей (см. `AGENTS.md`, раздел 4).
+Файл обновляется при изменении состава зависимостей (см. `MOBILE.md` §1 — проверка необходимости,
+лицензии и security history перед добавлением пакета; фактические версии — `Directory.Packages.props`
+). Сверено 2026-12-24 по фактическому графу
+`dotnet list BabyMonitor.slnx package --include-transitive` (в окружении проверки — SDK 11.0.101).
 
 ## SIPSorcery (NuGet)
 
@@ -275,21 +278,39 @@ Copyright (c) Michael Jahn and ZXing.Net contributors.
    See the License for the specific language governing permissions and
    limitations under the License.
 
-## Media-зависимости SIPSorcery (транзитивные, 005 phase 2)
+## Media- и runtime-зависимости (транзитивные, v0.7.8)
 
-Пакет SIPSorcery 10.0.17 подключается в BabyMonitor.Infrastructure (ADR-0005, ADR-0007) и
-приносит следующие транзитивные зависимости. Все они проверены по метаданным NuGet/upstream,
-уязвимостей не обнаружено (dotnet list package --vulnerable --include-transitive — чисто).
+Пакеты `SIPSorcery` 10.0.17 и `Microsoft.ML.OnnxRuntime` 1.22.1 подключаются в
+BabyMonitor.Infrastructure (ADR-0005, ADR-0007, D14), `ZXing.Net` 0.16.11 — в
+BabyMonitor.Platform.Android (ADR-0011), и приносят следующие транзитивные зависимости.
+Все они проверены по метаданным NuGet/upstream, уязвимостей не обнаружено
+(`dotnet list BabyMonitor.slnx package --vulnerable --include-transitive` — чисто).
 
 | Пакет | Версия | Лицензия | Upstream |
 |---|---|---|---|
 | SIPSorceryMedia.Abstractions | 10.0.17 | BSD-3-Clause + Additional Use Restriction (те же условия, что у SIPSorcery; текст раздела 1 выше) | <https://github.com/sipsorcery-org/sipsorcery> |
 | Concentus (Opus) | 2.2.2 | BSD-3-Clause | <https://github.com/lostromb/concentus> |
 | BouncyCastle.Cryptography | 2.7.0 | MIT | <https://www.bouncycastle.org/stable/nuget/csharp/website> |
-| DnsClient | 1.8.0 | Apache-2.0 (полный текст Apache-2.0 приведён выше в разделе ZXing.Net) | <http://dnsclient.michaco.net/> |
+| DnsClient | 1.8.0 | Apache-2.0 | <http://dnsclient.michaco.net/> |
+| Common.Logging | 3.4.1 | Apache-2.0 | <http://net-commons.github.io/common-logging/> |
+| Common.Logging.Core | 3.4.1 | Apache-2.0 | <http://net-commons.github.io/common-logging/> |
+| IPNetwork2 | 2.1.2 | MIT | <https://github.com/lduchosal/ipnetwork> |
+| Makaretu.Dns | 2.0.1 | MIT | <https://github.com/richardschneider/net-dns> |
 | Makaretu.Dns.Multicast | 0.27.0 | MIT | <https://github.com/richardschneider/net-mdns> |
+| SimpleBase | 1.3.1 | Apache-2.0 | <https://github.com/ssg/SimpleBase> |
+| Tmds.LibC | 0.2.0 | MIT | <https://github.com/tmds/Tmds.LibC> |
 | SIPSorcery.WebSocketSharp | 0.0.1 | MIT | <https://github.com/sipsorcery/websocket-sharp> |
 | Microsoft.Extensions.Logging.Abstractions | 10.0.11 | MIT | <https://github.com/dotnet/runtime> |
+| Microsoft.Extensions.DependencyInjection.Abstractions | 10.0.11 | MIT | <https://github.com/dotnet/runtime> |
+| Microsoft.ML.OnnxRuntime.Managed | 1.22.1 | MIT | <https://github.com/microsoft/onnxruntime> |
+| Microsoft.NETCore.Platforms | 1.1.0 | MIT | <https://github.com/dotnet/runtime> |
+| NETStandard.Library | 1.6.1 | MIT | <https://github.com/dotnet/standard> |
+| System.Numerics.Tensors | 9.0.0 | MIT | <https://github.com/dotnet/runtime> |
+| Microsoft.NET.ILLink.Tasks | 10.0.16 | MIT (только build-time auto-reference, не runtime-компонент APK) | <https://github.com/dotnet/runtime> |
+
+Для MIT-пакетов выше применяется текст MIT, приведённый в разделе ниже; для Apache-2.0 —
+текст Apache License 2.0 из раздела ZXing.Net. `Microsoft.NET.ILLink.Tasks` — задача линкера
+SDK (auto-reference), в APK не поставляется.
 
 ### Concentus — BSD 3-Clause
 
@@ -395,16 +416,31 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SO
 
 Текст лицензии Apache License 2.0 воспроизведён ниже в разделе ZXing.Net (та же лицензия).
 
+## Шрифт Manrope (asset в APK)
+
+- Файл: `src/BabyMonitor.App/Resources/font/manrope.ttf`; подключается как `@font/manrope`
+  в `Resources/values-v26/styles.xml` (крупная типографика Calm Night, API 26+; на API 24–25 —
+  системный fallback).
+- Copyright 2018 The Manrope Project Authors (<https://github.com/googlefonts/manrope>).
+- Лицензия: **SIL Open Font License 1.1** (OFL-1.1). Полный текст лицензии —
+  `src/BabyMonitor.App/Resources/raw/manrope_ofl.txt`; он включён в APK как raw-ресурс
+  (`res/raw/manrope_ofl.txt`), поэтому условие включения лицензии с шрифтом выполнено.
+- Upstream: <https://github.com/googlefonts/manrope>.
+
 ## Прочие зависимости
 
 - Тестовые пакеты (xUnit, Microsoft.NET.Test.Sdk, coverlet.collector, xunit.runner.visualstudio)
   используются только в тестовых сборках и не входят в APK; их лицензии — MIT/Apache-2.0
-  согласно метаданным NuGet.
-- Транзитивные media-зависимости SIPSorcery перечислены в разделе выше (005 phase 2).
+  согласно метаданным NuGet. Транзитивные тестовые пакеты (проверено 2026-12-24):
+  `Microsoft.CodeCoverage` 18.11.0 (MIT), `Microsoft.TestPlatform.ObjectModel` 18.11.0 (MIT),
+  `Microsoft.TestPlatform.TestHost` 18.11.0 (MIT), `xunit.abstractions` 2.0.3 (Apache-2.0),
+  `xunit.analyzers` 1.18.0 (Apache-2.0), `xunit.assert`/`xunit.core`/`xunit.extensibility.core`/
+  `xunit.extensibility.execution` 2.9.3 (Apache-2.0).
+- Транзитивные media- и runtime-зависимости перечислены в таблице выше.
 
 ## Сверка версий (по факту)
 
-Сверено с `Directory.Packages.props` (central package management) на 2026-12-16:
+Сверено с `Directory.Packages.props` (central package management) на 2026-12-24:
 
 | Пакет | Версия (Directory.Packages.props) | Примечание |
 |---|---|---|
@@ -415,10 +451,18 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SO
 | Microsoft.NET.Test.Sdk | 18.11.0 | тестовая зависимость, не входит в APK |
 | xunit | 2.9.3 | тестовая зависимость, не входит в APK |
 | xunit.runner.visualstudio | 4.0.1 | тестовая зависимость, не входит в APK |
+| Manrope (asset) | `Resources/font/manrope.ttf` | SIL OFL 1.1; текст лицензии в APK (`res/raw/manrope_ofl.txt`) |
 
-Транзитивные media-зависимости SIPSorcery (`SIPSorceryMedia.Abstractions`, `Concentus`,
-`BouncyCastle.Cryptography`, `DnsClient`, `Makaretu.Dns.Multicast`, `SIPSorcery.WebSocketSharp`,
-`Microsoft.Extensions.Logging.Abstractions`) перечислены в таблице выше; их фактические версии
-фиксируются как транзитивные NuGet-зависимостью и не заданы напрямую в
-`Directory.Packages.props` (сверять `dotnet list BabyMonitor.slnx package --include-transitive`
-на машине с восстановленными пакетами).
+Транзитивные зависимости не зафиксированы отдельным lock-файлом (lock-файлы NuGet не включены:
+требуется перегенерация под CI SDK 10.0.400 — решение владельца); фактические версии сверены
+командой `dotnet list BabyMonitor.slnx package --include-transitive` 2026-12-24 и перечислены в
+таблице выше.
+
+## Оставшийся пункт (решение владельца)
+
+В APK сейчас вшит полный текст лицензии **Manrope** (`res/raw/manrope_ofl.txt`); полные тексты
+лицензий NuGet-компонентов (SIPSorcery BSD-3 + Additional Use Restriction, ZXing.Net Apache-2.0,
+ONNX Runtime MIT, MIT/Apache-2.0 транзитивные) приведены в этом файле/репозитории, но не
+включены в APK отдельным экраном/файлом. Включать ли полные тексты лицензий в APK (и в каком
+виде — экран «Лицензии»/raw-файлы) и проводить ли юридическую проверку SIPSorcery Additional Use
+Restriction — **решение владельца** перед публичным распространением (008/T006–T007).

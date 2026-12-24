@@ -34,6 +34,17 @@
                 android:textAppearance="@style/TextAppearance.BabyMonitor.Body" />
 
             <TextView
+                android:id="@+id/diagnostics_role_mismatch"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:accessibilityLiveRegion="polite"
+                android:text="@string/diagnostics_role_mismatch"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Body"
+                android:textColor="@color/monitoring_error_color"
+                android:visibility="gone" />
+
+            <TextView
                 android:id="@+id/diagnostics_media"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"

@@ -43,6 +43,9 @@ internal sealed class ManualTimeProvider : TimeProvider
         return timer;
     }
 
+    /// <summary>Хук после callback таймера (гонки Release/таймаут в тестах).</summary>
+    public Action<TimeSpan>? AfterTimerCallback { get; set; }
+
     /// <summary>Продвигает управляемое время и выполняет все наступившие таймеры.</summary>
     public void Advance(TimeSpan delta)
     {
@@ -63,10 +66,12 @@ internal sealed class ManualTimeProvider : TimeProvider
 
             if (due is null)
             {
+                TestSignalHub.Notify();
                 return;
             }
 
             due.Fire(now);
+            TestSignalHub.Notify();
         }
     }
 
@@ -146,6 +151,7 @@ internal sealed class ManualTimeProvider : TimeProvider
             }
 
             callback(state);
+            _owner.AfterTimerCallback?.Invoke(_dueTime);
         }
 
         public bool Change(TimeSpan dueTime, TimeSpan period)
@@ -272,15 +278,35 @@ internal sealed class FakePeerDiscoverySession : IPeerDiscoverySession
     /// <summary>Исключение, которое enumerator бросает на следующем MoveNext после выдачи peer-а.</summary>
     public Exception? EnumerationException { get; set; }
 
-    public void AddPeer(DiscoveredPeer peer) => _peers.Writer.TryWrite(peer);
+    /// <summary>Исключение, которое бросает DisposeAsync (проверка наблюдателя cleanup).</summary>
+    public Exception? DisposeException { get; set; }
+
+    /// <summary>Исключение при освобождении async-итератора DiscoverPeersAsync.</summary>
+    public Exception? EnumeratorDisposeException { get; set; }
+
+    public void AddPeer(DiscoveredPeer peer)
+    {
+        _peers.Writer.TryWrite(peer);
+        TestSignalHub.Notify();
+    }
 
     public async IAsyncEnumerable<DiscoveredPeer> DiscoverPeersAsync(
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        await foreach (var peer in _peers.Reader.ReadAllAsync(cancellationToken))
+        try
         {
-            yield return peer;
-            if (EnumerationException is { } failure)
+            await foreach (var peer in _peers.Reader.ReadAllAsync(cancellationToken))
+            {
+                yield return peer;
+                if (EnumerationException is { } failure)
+                {
+                    throw failure;
+                }
+            }
+        }
+        finally
+        {
+            if (EnumeratorDisposeException is { } failure)
             {
                 throw failure;
             }
@@ -300,6 +326,11 @@ internal sealed class FakePeerDiscoverySession : IPeerDiscoverySession
     {
         DisposeCalls++;
         _peers.Writer.TryComplete();
+        if (DisposeException is { } failure)
+        {
+            throw failure;
+        }
+
         return ValueTask.CompletedTask;
     }
 
@@ -480,6 +511,12 @@ internal sealed class FakeRealtimeTransportSession : IRealtimeTransportSession
         }
     }
 
+    /// <summary>
+    /// Необязательная реализация отправки Settings: позволяет смоделировать зависшую или
+    /// управляемую отправку (при установке <see cref="SendSettingsCalls"/> растёт, снимок не пишется).
+    /// </summary>
+    public Func<AudioDetectionSettingsSnapshot, CancellationToken, Task>? SendSettingsHandler { get; set; }
+
     public Task SendSettingsAsync(
         AudioDetectionSettingsSnapshot settings,
         CancellationToken cancellationToken)
@@ -488,10 +525,16 @@ internal sealed class FakeRealtimeTransportSession : IRealtimeTransportSession
         {
             EnsureOpen();
             SendSettingsCalls++;
-            _sentSettings.Add(settings);
+            if (SendSettingsHandler is null)
+            {
+                _sentSettings.Add(settings);
+            }
         }
 
-        return Task.CompletedTask;
+        TestSignalHub.Notify();
+        return SendSettingsHandler is { } handler
+            ? handler(settings, cancellationToken)
+            : Task.CompletedTask;
     }
 
     /// <summary>
@@ -500,28 +543,36 @@ internal sealed class FakeRealtimeTransportSession : IRealtimeTransportSession
     /// </summary>
     public Exception? SettingsAckException { get; set; }
 
+    /// <summary>Необязательная реализация отправки SettingsAck (например, блокирующая pump).</summary>
+    public Func<AudioDetectionSettingsSnapshot, CancellationToken, Task>? SendSettingsAckHandler { get; set; }
+
     public Task SendSettingsAckAsync(
         AudioDetectionSettingsSnapshot settings,
         CancellationToken cancellationToken)
     {
         Exception? failure;
+        Func<AudioDetectionSettingsSnapshot, CancellationToken, Task>? handler;
         lock (_sync)
         {
             EnsureOpen();
             SendSettingsAckCalls++;
             failure = SettingsAckException;
-            if (failure is null)
+            handler = SendSettingsAckHandler;
+            if (failure is null && handler is null)
             {
                 _sentSettingsAcks.Add(settings);
             }
         }
 
+        TestSignalHub.Notify();
         if (failure is not null)
         {
             return Task.FromException(failure);
         }
 
-        return Task.CompletedTask;
+        return handler is null
+            ? Task.CompletedTask
+            : handler(settings, cancellationToken);
     }
 
     public Task SendCryStateAsync(CrySignal signal, CancellationToken cancellationToken)
@@ -533,19 +584,31 @@ internal sealed class FakeRealtimeTransportSession : IRealtimeTransportSession
             _sentCryStates.Add(signal);
         }
 
+        TestSignalHub.Notify();
         return Task.CompletedTask;
     }
 
+    /// <summary>Необязательная реализация отправки CryStateAck (например, блокирующая pump).</summary>
+    public Func<CrySignal, CancellationToken, Task>? SendCryStateAckHandler { get; set; }
+
     public Task SendCryStateAckAsync(CrySignal signal, CancellationToken cancellationToken)
     {
+        Func<CrySignal, CancellationToken, Task>? handler;
         lock (_sync)
         {
             EnsureOpen();
             SendCryStateAckCalls++;
-            _sentCryStateAcks.Add(signal);
+            handler = SendCryStateAckHandler;
+            if (handler is null)
+            {
+                _sentCryStateAcks.Add(signal);
+            }
         }
 
-        return Task.CompletedTask;
+        TestSignalHub.Notify();
+        return handler is null
+            ? Task.CompletedTask
+            : handler(signal, cancellationToken);
     }
 
     public ValueTask SendAudioAsync(ReadOnlyMemory<byte> encodedAudioFrame, CancellationToken cancellationToken)
@@ -561,6 +624,7 @@ internal sealed class FakeRealtimeTransportSession : IRealtimeTransportSession
             _sentFrames.Add(encodedAudioFrame.ToArray());
         }
 
+        TestSignalHub.Notify();
         return ValueTask.CompletedTask;
     }
 
@@ -597,6 +661,7 @@ internal sealed class FakeRealtimeTransportSession : IRealtimeTransportSession
         }
 
         _received.Writer.TryWrite(new ReceivedAudioFrame(encoded, lostFramesBefore));
+        TestSignalHub.Notify();
     }
 
     public void Fail(Error error)
@@ -605,6 +670,7 @@ internal sealed class FakeRealtimeTransportSession : IRealtimeTransportSession
         LastError = error;
         _received.Writer.TryComplete();
         StateChanged?.Invoke(this, new RealtimeTransportStateChangedEventArgs(RealtimeTransportState.Failed, error));
+        TestSignalHub.Notify();
     }
 
     public void FailSilently(Error error)
@@ -612,6 +678,7 @@ internal sealed class FakeRealtimeTransportSession : IRealtimeTransportSession
         State = RealtimeTransportState.Failed;
         LastError = error;
         _received.Writer.TryComplete();
+        TestSignalHub.Notify();
     }
 
     /// <summary>Имитирует полученный control heartbeat (pong) от peer.</summary>
@@ -622,20 +689,32 @@ internal sealed class FakeRealtimeTransportSession : IRealtimeTransportSession
     }
 
     /// <summary>Имитирует полученный от peer кадр Settings.</summary>
-    public void RaiseSettingsReceived(AudioDetectionSettingsSnapshot settings) =>
+    public void RaiseSettingsReceived(AudioDetectionSettingsSnapshot settings)
+    {
         SettingsReceived?.Invoke(this, settings);
+        TestSignalHub.Notify();
+    }
 
     /// <summary>Имитирует полученный от peer кадр SettingsAck.</summary>
-    public void RaiseSettingsAckReceived(AudioDetectionSettingsSnapshot settings) =>
+    public void RaiseSettingsAckReceived(AudioDetectionSettingsSnapshot settings)
+    {
         SettingsAckReceived?.Invoke(this, settings);
+        TestSignalHub.Notify();
+    }
 
     /// <summary>Имитирует полученный от peer кадр CryState.</summary>
-    public void RaiseCryStateReceived(CrySignal signal) =>
+    public void RaiseCryStateReceived(CrySignal signal)
+    {
         CryStateReceived?.Invoke(this, signal);
+        TestSignalHub.Notify();
+    }
 
     /// <summary>Имитирует полученный от peer кадр CryStateAck.</summary>
-    public void RaiseCryStateAckReceived(CrySignal signal) =>
+    public void RaiseCryStateAckReceived(CrySignal signal)
+    {
         CryStateAckReceived?.Invoke(this, signal);
+        TestSignalHub.Notify();
+    }
 
     private void EnsureOpen()
     {
@@ -710,6 +789,7 @@ internal sealed class FakeRealtimeTransportListener : IRealtimeTransportListener
         }
 
         signal.TrySetResult(StartCalls);
+        TestSignalHub.Notify();
 
         return failure is null
             ? Task.FromResult(Result<IRealtimeTransportListenerSession>.Success(session!))
@@ -769,6 +849,7 @@ internal sealed class FakeRealtimeTransportListener : IRealtimeTransportListener
             var signal = _acceptSignal;
             _acceptSignal = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
             signal.TrySetResult(AcceptCalls);
+            TestSignalHub.Notify();
             return Result<IRealtimeTransportSession>.Success(transport);
         }
     }
@@ -825,6 +906,12 @@ internal sealed class FakeAudioCapture : IAudioCapture
     /// </summary>
     public Action? OnStarted { get; set; }
 
+    /// <summary>
+    /// Необязательная реализация старта capture: позволяет смоделировать зависание адаптера
+    /// и проверить, что применяется setup-токен reconnect-попытки.
+    /// </summary>
+    public Func<AudioCaptureOptions, CancellationToken, Task<Result<IAudioCaptureSession>>>? StartHandler { get; set; }
+
     public Task<Result<IAudioCaptureSession>> StartAsync(
         AudioCaptureOptions options,
         CancellationToken cancellationToken)
@@ -832,6 +919,11 @@ internal sealed class FakeAudioCapture : IAudioCapture
         ArgumentNullException.ThrowIfNull(options);
         StartCalls++;
         LastOptions = options;
+        if (StartHandler is { } handler)
+        {
+            return handler(options, cancellationToken);
+        }
+
         var startError = StartErrorSequence.Count > 0 ? StartErrorSequence.Dequeue() : StartError;
         if (startError is { } error)
         {
@@ -841,6 +933,7 @@ internal sealed class FakeAudioCapture : IAudioCapture
         LastSession = new FakeAudioCaptureSession(options.Format) { ReadException = ReadException };
         Sessions.Add(LastSession);
         OnStarted?.Invoke();
+        TestSignalHub.Notify();
         return Task.FromResult(Result<IAudioCaptureSession>.Success(LastSession));
     }
 }
@@ -857,6 +950,12 @@ internal sealed class FakeAudioCaptureSession : IAudioCaptureSession
     /// <summary>Исключение платформенного адаптера (IOException/AndroidAudioAdapterException).</summary>
     public Exception? ReadException { get; set; }
 
+    /// <summary>
+    /// Необязательная реализация чтения: позволяет смоделировать отменяемую задачу, которая
+    /// завершается non-OCE исключением (проверка CancelAndObserveAsync).
+    /// </summary>
+    public Func<Memory<byte>, CancellationToken, ValueTask<int>>? ReadHandler { get; set; }
+
     public int ReadCalls { get; private set; }
 
     public int StopCalls { get; private set; }
@@ -872,14 +971,22 @@ internal sealed class FakeAudioCaptureSession : IAudioCaptureSession
         {
             _frames.Writer.TryWrite(frame);
         }
+
+        TestSignalHub.Notify();
     }
 
     public async ValueTask<int> ReadAsync(Memory<byte> destination, CancellationToken cancellationToken)
     {
         ReadCalls++;
+        TestSignalHub.Notify();
         if (destination.Length < Format.Frame20MsBytes)
         {
             throw new ArgumentException("Буфер меньше одного кадра 20 мс.", nameof(destination));
+        }
+
+        if (ReadHandler is { } handler)
+        {
+            return await handler(destination, cancellationToken);
         }
 
         if (ReadException is { } failure)
@@ -942,6 +1049,12 @@ internal sealed class FakeAudioPlayback : IAudioPlayback
     /// <summary>Исключение платформенного адаптера, возникающее при каждом WriteAsync.</summary>
     public Exception? WriteException { get; set; }
 
+    /// <summary>
+    /// Необязательная реализация старта playback: позволяет смоделировать зависание адаптера
+    /// и проверить, что применяется setup-токен reconnect-попытки.
+    /// </summary>
+    public Func<AudioPlaybackOptions, CancellationToken, Task<Result<IAudioPlaybackSession>>>? StartHandler { get; set; }
+
     public Task<Result<IAudioPlaybackSession>> StartAsync(
         AudioPlaybackOptions options,
         CancellationToken cancellationToken)
@@ -949,6 +1062,11 @@ internal sealed class FakeAudioPlayback : IAudioPlayback
         ArgumentNullException.ThrowIfNull(options);
         StartCalls++;
         LastOptions = options;
+        if (StartHandler is { } handler)
+        {
+            return handler(options, cancellationToken);
+        }
+
         var startError = StartErrorSequence.Count > 0 ? StartErrorSequence.Dequeue() : StartError;
         if (startError is { } error)
         {
@@ -957,6 +1075,7 @@ internal sealed class FakeAudioPlayback : IAudioPlayback
 
         LastSession = new FakeAudioPlaybackSession(options.Format) { WriteException = WriteException };
         Sessions.Add(LastSession);
+        TestSignalHub.Notify();
         return Task.FromResult(Result<IAudioPlaybackSession>.Success(LastSession));
     }
 }
@@ -1019,6 +1138,7 @@ internal sealed class FakeAudioPlaybackSession : IAudioPlaybackSession
             _written.Add(pcm.ToArray());
         }
 
+        TestSignalHub.Notify();
         return ValueTask.CompletedTask;
     }
 
@@ -1109,6 +1229,7 @@ internal sealed class FakeAudioCodec : IAudioCodec, IDisposable
         }
 
         EncodedPayload.AsSpan().CopyTo(encodedDestination);
+        TestSignalHub.Notify();
         return EncodedPayload.Length;
     }
 
@@ -1134,6 +1255,7 @@ internal sealed class FakeAudioCodec : IAudioCodec, IDisposable
 
         var length = Math.Min(Format.Frame20MsBytes, pcmDestination.Length);
         pcmDestination[..length].Fill(DecodedPayloadFill[0]);
+        TestSignalHub.Notify();
         return length;
     }
 }
@@ -1194,7 +1316,11 @@ internal sealed class FakeCryClassifier : ICryClassifier
         }
     }
 
-    public void SetProbability(float probability) => _probability = probability;
+    public void SetProbability(float probability)
+    {
+        _probability = probability;
+        TestSignalHub.Notify();
+    }
 
     public void Enqueue(Result<float> result)
     {
@@ -1223,10 +1349,13 @@ internal sealed class FakeCryClassifier : ICryClassifier
             _callMaxAbs.Add(maxAbs);
             if (AlwaysFail)
             {
+                TestSignalHub.Notify();
                 return Result<float>.Failure(new Error("audio.cry.inference_failed", "Ошибка инференса."));
             }
 
-            return _results.Count > 0 ? _results.Dequeue() : Result<float>.Success(_probability);
+            var result = _results.Count > 0 ? _results.Dequeue() : Result<float>.Success(_probability);
+            TestSignalHub.Notify();
+            return result;
         }
     }
 

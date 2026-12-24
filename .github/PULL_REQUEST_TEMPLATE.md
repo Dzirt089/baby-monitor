@@ -34,7 +34,7 @@
 
 - [ ] Добавлены/обновлены unit-тесты (и regression test для дефекта).
 - [ ] Contract/architecture tests обновлены при изменении контрактов.
-- [ ] `dotnet restore`, `dotnet build --no-restore`, `dotnet test --no-build` выполнены локально.
+- [ ] Quality gates из `MOBILE.md` §6 выполнены локально: `dotnet restore BabyMonitor.slnx`, `dotnet build BabyMonitor.slnx -c Release`, `dotnet test BabyMonitor.slnx --no-build -c Release`, `dotnet format BabyMonitor.slnx --verify-no-changes --no-restore` (если доступен нужный SDK), `dotnet list BabyMonitor.slnx package --vulnerable --include-transitive`.
 - [ ] Что не проверено и почему (эмулятор/устройства/SDK) — указано ниже.
 
 ## Проверка на устройстве/эмуляторе

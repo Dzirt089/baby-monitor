@@ -7,6 +7,7 @@ using Android.Util;
 using BabyMonitor.Application.Abstractions.Discovery;
 using BabyMonitor.Application.Abstractions.Localization;
 using BabyMonitor.Application.Abstractions.Realtime;
+using BabyMonitor.Application.Platform;
 using BabyMonitor.Application.Results;
 using BabyMonitor.Platform.Android.Resources;
 
@@ -144,6 +145,14 @@ internal sealed class NsdPeerDiscoverySession : IPeerDiscoverySession
                 FullMode = BoundedChannelFullMode.DropOldest,
                 SingleReader = true,
                 SingleWriter = true
+            },
+            dropped =>
+            {
+                // P03: DropOldest вытесняет нативный NsdServiceInfo без чтения resolve-loop —
+                // освобождаем его и разрешаем повторное обнаружение сервиса по имени.
+                var name = dropped.ServiceName;
+                dropped.Dispose();
+                ForgetService(name);
             });
     }
 
@@ -338,7 +347,11 @@ internal sealed class NsdPeerDiscoverySession : IPeerDiscoverySession
                 DiscoveryErrorCodes.ResolveFailed,
                 AndroidStringResources.GetRequired(_context, PlatformStringKeys.DiscoveryResolveFailed));
             Volatile.Write(ref _state, (int)PeerDiscoveryState.Failed);
+            // Сначала уведомляем подписчиков о причине, затем завершаем поток peer-ов:
+            // ожидающий DiscoverPeersAsync не должен зависнуть в Discovering после сбоя resolve.
             StateChanged?.Invoke(this, new PeerDiscoveryStateChangedEventArgs(PeerDiscoveryState.Failed, LastError));
+            _pendingResolves.Writer.TryComplete();
+            _peers.Writer.TryComplete();
         }
     }
 
@@ -372,7 +385,19 @@ internal sealed class NsdPeerDiscoverySession : IPeerDiscoverySession
         NsdServiceInfo? resolved = null;
         try
         {
-            _nsd.RegisterServiceInfoCallback(serviceInfo, executor, callback);
+            try
+            {
+                _nsd.RegisterServiceInfoCallback(serviceInfo, executor, callback);
+            }
+            catch (Exception exception)
+            {
+                // P03: локальный сбой регистрации callback (например, занятый callback или
+                // невалидный serviceInfo) не должен ронять весь resolve-loop в Failed —
+                // ведём себя как legacy-ветка: кандидат пропускается, имя забывается.
+                Log.Warn(LogTag, "NSD RegisterServiceInfoCallback failed: " + exception.GetType().Name);
+                return null;
+            }
+
             resolved = await callback.Result.Task.WaitAsync(ResolveTimeout, cancellationToken).ConfigureAwait(false);
             return CreatePeer(resolved);
         }
@@ -502,11 +527,22 @@ internal sealed class NsdPeerDiscoverySession : IPeerDiscoverySession
             return null;
         }
 
-        string? host;
+        string? host = null;
         if (OperatingSystem.IsAndroidVersionAtLeast(34))
         {
             var addresses = resolved.HostAddresses;
-            host = addresses is { Count: > 0 } ? addresses[0]?.HostAddress : null;
+            if (addresses is not null)
+            {
+                foreach (var address in addresses)
+                {
+                    var candidate = address?.HostAddress;
+                    if (LocalPeerEndpointValidator.IsAllowedEndpoint(candidate, resolved.Port))
+                    {
+                        host = candidate;
+                        break;
+                    }
+                }
+            }
         }
         else
         {
@@ -514,8 +550,11 @@ internal sealed class NsdPeerDiscoverySession : IPeerDiscoverySession
             host = resolved.Host?.HostAddress;
 #pragma warning restore CA1422
         }
-        if (string.IsNullOrWhiteSpace(host) || resolved.Port is < 1 or > 65535)
+
+        // P04: rogue NSD не должен направить TCP/TLS на публичный IP или чужой порт.
+        if (string.IsNullOrWhiteSpace(host) || !LocalPeerEndpointValidator.IsAllowedEndpoint(host, resolved.Port))
         {
+            Log.Warn(LogTag, "Peer endpoint rejected: non-local address or unexpected port.");
             return null;
         }
 
@@ -608,7 +647,13 @@ internal sealed class NsdPeerDiscoverySession : IPeerDiscoverySession
             }
         }
 
-        _pendingResolves.Writer.TryWrite(serviceInfo);
+        if (!_pendingResolves.Writer.TryWrite(serviceInfo))
+        {
+            // Очередь уже завершена (Stop или сбой resolve-loop): нативный объект не попал
+            // к читателю — освобождаем и разрешаем повторное обнаружение.
+            serviceInfo.Dispose();
+            ForgetService(name);
+        }
     }
 
     private void ForgetService(string? name)

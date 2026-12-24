@@ -355,4 +355,98 @@ public sealed class AppUpdateCoordinatorTests
             () => task.WaitAsync(TimeSpan.FromSeconds(10)));
         Assert.Equal(0, harness.Installer.Calls);
     }
+
+    [Fact]
+    public async Task DownloadAndInstall_при_активном_мониторинге_после_загрузки_не_запускает_installer()
+    {
+        var harness = new Harness();
+        var manifest = Harness.Manifest();
+        harness.Downloader.Result = Result<DownloadedUpdatePackage>.Success(
+            new DownloadedUpdatePackage(manifest, "/tmp/update.apk"));
+        var coordinator = harness.Create();
+        var guardCalls = 0;
+
+        var result = await coordinator.DownloadAndInstallAsync(
+            manifest,
+            null,
+            CancellationToken.None,
+            _ =>
+            {
+                guardCalls++;
+                Assert.Equal(1, harness.Downloader.Calls);
+                return Task.FromResult(true);
+            });
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal(AppUpdateErrorCodes.InstallBlocked, result.Error!.Code);
+        Assert.Equal(1, guardCalls);
+        Assert.Equal(1, harness.Downloader.Calls);
+        Assert.Equal(0, harness.Installer.Calls);
+    }
+
+    [Fact]
+    public async Task DownloadAndInstall_при_неактивном_мониторинге_устанавливает_обновление()
+    {
+        var harness = new Harness();
+        var manifest = Harness.Manifest();
+        var package = new DownloadedUpdatePackage(manifest, "/tmp/update.apk");
+        harness.Downloader.Result = Result<DownloadedUpdatePackage>.Success(package);
+        harness.Installer.Result = Result.Success();
+        var coordinator = harness.Create();
+
+        var result = await coordinator.DownloadAndInstallAsync(
+            manifest,
+            null,
+            CancellationToken.None,
+            _ => Task.FromResult(false));
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(1, harness.Downloader.Calls);
+        Assert.Equal(1, harness.Installer.Calls);
+        Assert.Same(package, harness.Installer.LastPackage);
+    }
+
+    [Fact]
+    public async Task DownloadAndInstall_ошибка_проверки_мониторинга_трактуется_fail_closed()
+    {
+        var harness = new Harness();
+        var manifest = Harness.Manifest();
+        harness.Downloader.Result = Result<DownloadedUpdatePackage>.Success(
+            new DownloadedUpdatePackage(manifest, "/tmp/update.apk"));
+        var coordinator = harness.Create();
+
+        var result = await coordinator.DownloadAndInstallAsync(
+            manifest,
+            null,
+            CancellationToken.None,
+            _ => Task.FromException<bool>(new InvalidOperationException("Сессия недоступна.")));
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal(AppUpdateErrorCodes.InstallBlocked, result.Error!.Code);
+        Assert.Equal(0, harness.Installer.Calls);
+    }
+
+    [Fact]
+    public async Task DownloadAndInstall_отмена_проверки_мониторинга_пробрасывает_OCE_без_установки()
+    {
+        var harness = new Harness();
+        var manifest = Harness.Manifest();
+        harness.Downloader.Result = Result<DownloadedUpdatePackage>.Success(
+            new DownloadedUpdatePackage(manifest, "/tmp/update.apk"));
+        var coordinator = harness.Create();
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => coordinator.DownloadAndInstallAsync(
+            manifest,
+            null,
+            cts.Token,
+            token =>
+            {
+                token.ThrowIfCancellationRequested();
+                return Task.FromResult(false);
+            }));
+
+        Assert.Equal(0, harness.Installer.Calls);
+    }
 }

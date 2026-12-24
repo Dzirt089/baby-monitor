@@ -1,10 +1,10 @@
-﻿# Радионяня (Baby Monitor)
+# Радионяня (Baby Monitor)
 
 Android-приложение, которое соединяет два телефона в одной локальной Wi-Fi сети и передаёт звук
 от детского устройства к родительскому без обязательного облачного backend.
 
-> **Статус: v0.7.8 (2026-12-23; окно «О программе» с шарингом ссылки на последний релиз, исправлена доставка настроек Parent → Child и гейт передачи по плачу, шумоподавитель Child, индикация Child): build Release 0 warnings/0 errors, 1409/1409 автотестов. Частичный парный device-прогон v0.7.1 выполнен (Huawei BTK-W09 Parent + Huawei CTR-LX1 Child, Android 12): сопряжение, мониторинг и звук, reconnect, тревога/«Понял», screen-off, права Parent без RECORD_AUDIO, ночной режим — подробности и ограничения в `TASK.md`; v0.7.3 установлен на Parent BTK-W09, Child CTR-LX1, Honor YAL-L21 (Android 10) и два Huawei MIS-LX9 (Android 12) — см. `TASK.md`. Device-проверки новых исправлений аудита 2026-12-22 НЕ выполнялись; звонки/ducking/ИИ плача на реальном плаче/Bluetooth/8h soak/100 циклов/battery/TalkBack/OEM — ожидают владельца по чеклисту `docs/operations/device-test-checklist-v0.3.0.md` §F–§I. Передача звука подтверждена владельцем на двух реальных устройствах (v0.3.1).**
-> «Семейный продукт — золотой стандарт» (2026-12-17, аудит `family-product-audit-2026-12-16.md`, 43 находки):
+> **Статус: v0.7.9 (2026-12-24; аудит 2026-12-24, тег v0.7.9; окно «О программе» с шарингом ссылки на последний релиз, исправлена доставка настроек Parent → Child и гейт передачи по плачу, шумоподавитель Child, индикация Child): build Release 0 warnings/0 errors, 1606/1606 автотестов (Domain 48, Application 891, Infrastructure 350, Architecture 317; аудит 2026-12-24 — исправления внесены в рабочую копию main, device-проверка новых исправлений НЕ выполнялась). Частичный парный device-прогон v0.7.1 выполнен (Huawei BTK-W09 Parent + Huawei CTR-LX1 Child, Android 12): сопряжение, мониторинг и звук, reconnect, тревога/«Понял», screen-off, права Parent без RECORD_AUDIO, ночной режим — подробности и ограничения в `TASK.md`; v0.7.3 установлен на Parent BTK-W09, Child CTR-LX1, Honor YAL-L21 (Android 10) и два Huawei MIS-LX9 (Android 12) — см. `TASK.md`; одно-устройственный прогон 2026-12-17 — `docs/operations/device-test-results-2026-12-17.md`. Device-проверки новых исправлений аудита 2026-12-22 НЕ выполнялись; звонки/ducking/ИИ плача на реальном плаче/Bluetooth/8h soak/100 циклов/battery/TalkBack/OEM — ожидают владельца по чеклисту `docs/operations/device-test-checklist-v0.3.0.md` §F–§L. Передача звука подтверждена владельцем на двух реальных устройствах (v0.3.1).**
+> «Семейный продукт — золотой стандарт» (2026-12-17, аудит [docs/superpowers/specs/2026-12-16-family-product-gold-audit.md](docs/superpowers/specs/2026-12-16-family-product-gold-audit.md), 43 находки):
 > установленная сессия переживает длительную потерю сети и серию переподключений без terminal Failed
 > до явного Stop (D1), grace-таймаут первого кадра на reconnect (D2), backoff аудиоустройств во время
 > звонка (D3), RMS-детектор с гистерезисом, 5 пресетов чувствительности и авто-калибровкой фона (D4/D13),
@@ -77,8 +77,10 @@ Android-приложение, которое соединяет два теле�
 ## Документация
 
 - [AGENTS.md](AGENTS.md) — процессные триггеры и ссылки на правила разработки.
-- [MOBILE.md](MOBILE.md) — правила кода и проверок мобильного Android-проекта.
+- [MOBILE.md](MOBILE.md) — правила кода и проверок мобильного Android-проекта (включая quality gates §6).
 - [AGENTS_baby_monitor.md](AGENTS_baby_monitor.md) — подробный гайд проекта.
+- [CONTRIBUTING.md](CONTRIBUTING.md) — процесс PR, обязательные проверки и стиль.
+- [SECURITY.md](SECURITY.md) — поддерживаемые версии и приватный канал раскрытия уязвимостей.
 - [.specify/memory/constitution.md](.specify/memory/constitution.md) — проверяемые инженерные принципы.
 - [docs/product/vision.md](docs/product/vision.md) — цели, пользователи, non-goals.
 - [docs/product/roadmap.md](docs/product/roadmap.md) — фазы и статус milestone.
@@ -98,6 +100,12 @@ Android-приложение, которое соединяет два теле�
 - [docs/store/assets-checklist.md](docs/store/assets-checklist.md) — чек-лист графических ассетов.
 - [docs/operations/store-release-runbook.md](docs/operations/store-release-runbook.md) — пошаговая
   подготовка AAB (dry-run/signed artifacts) и ручная загрузка в магазин владельцем.
+- [docs/operations/release-runbook.md](docs/operations/release-runbook.md) — ручной релиз, hotfix,
+  rollback, incident и post-release smoke.
+- [docs/security/pairing-threat-model.md](docs/security/pairing-threat-model.md) — threat model
+  (сопряжение, signaling v2, обновления, локальный ИИ плача, special access, диагностика).
+- [docs/operations/device-test-results-2026-12-17.md](docs/operations/device-test-results-2026-12-17.md) —
+  последние device-результаты (одно устройство, 2026-12-17).
 - `docs/superpowers/specs/2026-12-16-family-product-design.md` и
   `docs/superpowers/plans/2026-12-16-family-product.md` — «Семейный продукт» (2026-12-16).
 
@@ -123,19 +131,27 @@ $env:ANDROID_SDK_ROOT = $env:ANDROID_HOME
 
 ## Сборка и тесты
 
+Обязательные quality gates (см. [MOBILE.md](MOBILE.md) §6):
+
 ```powershell
-dotnet restore
-dotnet build --no-restore
-dotnet test --no-build
+dotnet restore BabyMonitor.slnx
+dotnet build BabyMonitor.slnx --no-restore -c Release
+dotnet test BabyMonitor.slnx --no-build -c Release
+dotnet format BabyMonitor.slnx --verify-no-changes --no-restore
+dotnet list BabyMonitor.slnx package --vulnerable --include-transitive
 ```
+
+> Lock-файлы NuGet (`packages.lock.json`) сейчас **не включены**: эксперимент с генерацией под
+> SDK 11.0.101 откатан, чтобы не рисковать NU1004 в CI с SDK 10.0.400 из `global.json`. Включение
+> требует перегенерации lock-файлов под CI SDK 10.0.400 — решение владельца.
 
 Точечный запуск тестов:
 
 ```powershell
-dotnet test tests/BabyMonitor.Domain.Tests/BabyMonitor.Domain.Tests.csproj
-dotnet test tests/BabyMonitor.Application.Tests/BabyMonitor.Application.Tests.csproj
-dotnet test tests/BabyMonitor.Architecture.Tests/BabyMonitor.Architecture.Tests.csproj
-dotnet test tests/BabyMonitor.Infrastructure.Tests/BabyMonitor.Infrastructure.Tests.csproj
+dotnet test tests/BabyMonitor.Domain.Tests/BabyMonitor.Domain.Tests.csproj -c Release
+dotnet test tests/BabyMonitor.Application.Tests/BabyMonitor.Application.Tests.csproj -c Release
+dotnet test tests/BabyMonitor.Architecture.Tests/BabyMonitor.Architecture.Tests.csproj -c Release
+dotnet test tests/BabyMonitor.Infrastructure.Tests/BabyMonitor.Infrastructure.Tests.csproj -c Release
 ```
 
 Debug APK (только для локального smoke-теста, не для распространения; собирается self-contained,
@@ -149,9 +165,11 @@ dotnet publish src/BabyMonitor.App/BabyMonitor.App.csproj -c Debug -f net10.0-an
 ## CI
 
 [.github/workflows/ci.yml](.github/workflows/ci.yml) запускается на `pull_request`,
-`push` в `main` и вручную (`workflow_dispatch`). CI выполняет restore, build, тесты,
-architecture tests и собирает debug APK, который публикуется только как artifact
-(хранение 14 дней), но не как GitHub Release.
+`push` в `main` и вручную (`workflow_dispatch`). CI выполняет restore, build, format,
+vulnerability scan, repository hygiene, все тестовые проекты (включая
+architecture tests), собирает покрытие с порогом line coverage 60% (Domain/Application/
+Infrastructure) и собирает debug APK, который публикуется только как artifact (хранение
+14 дней), но не как GitHub Release.
 
 Скачать APK: открыть нужный run в GitHub Actions → блок `Artifacts` → `debug-apk`
 (файл `io.github.dzirt089.babymonitor-Signed.apk`; это self-contained debug-сборка для локального smoke).
@@ -162,12 +180,20 @@ architecture tests и собирает debug APK, который публику�
 SemVer-тегу `vMAJOR.MINOR.PATCH`. Тег создаёт владелец или делегированный агент для тестовых
 сборок v0.x (см. [release-runbook](docs/operations/release-runbook.md)); теги не двигаются. Workflow:
 
-1. проверяет формат тега и наличие раздела версии в `CHANGELOG.md`;
-2. заново выполняет restore/build/test;
+1. проверяет формат тега, совпадение `vX.Y.Z` с `Directory.Build.props`
+   (`BabyMonitorVersionMajor/Minor/Patch`), нахождение коммита тега в истории `main`,
+   наличие раздела версии в `CHANGELOG.md`;
+2. заново выполняет restore, build, format, vuln scan, все тестовые проекты,
+   coverage gate 60% и architecture tests;
 3. собирает release APK и подписывает его **только** при наличии signing secrets
-   в GitHub Environment `release` (manual approval — только на планах GitHub с protection rules);
-4. считает SHA-256, создаёт GitHub Release и прикладывает APK и checksum;
-5. никогда не создаёт и не двигает теги.
+   в GitHub Environment `release`; проверяет `zipalign -c -P 16`, 16 KB ELF-выравнивание
+   `.so`, метаданные и SHA-256 сертификата подписи;
+4. для store AAB выполняет `jarsigner`, `bundletool validate` и `bundletool dump manifest`
+   (package/versionCode/versionName из самого AAB), ELF-проверку и `sha256sum`;
+5. считает SHA-256 APK, создаёт GitHub Release (идемпотентно: при существующем релизе
+   обновляет ассеты/заметки; тело релиза — секция `CHANGELOG.md` для версии, fallback —
+   `--generate-notes`) и прикладывает APK, checksum и `update-manifest.json`;
+6. никогда не создаёт и не двигает теги; AAB в GitHub Release не прикладывается.
 
 Если secrets не настроены, release job завершается понятной ошибкой до публикации;
 диагностический dry-run (без production-подписи) доступен только ручным запуском workflow,
@@ -190,16 +216,18 @@ Bundle как artifact (не вложение GitHub Release, side-load APK и `
 > Если id когда-либо изменится — нужен новый ADR, обновление `TargetFrameworkTests` и README;
 > release workflow читает ApplicationId из csproj через `dotnet msbuild -getProperty:ApplicationId`.
 
-`v0.2.0` — первая тестовая сборка для device-проверок (pairing UI; передача звука ещё не
-реализована). Постоянный keystore и Environment `release` с signing secrets подготовлены; manual
-approval на GitHub Free для private-репозитория недоступен (см.
-[release-runbook](docs/operations/release-runbook.md)). Подробности версионирования —
-[docs/architecture/adr/0009-android-versioning.md](docs/architecture/adr/0009-android-versioning.md).
+`v0.2.0` — первая тестовая сборка для device-проверок (pairing UI); передача звука реализована в
+`v0.3.0`/`v0.3.1` и подтверждена владельцем на двух реальных устройствах (2026-11-08). Постоянный
+keystore и Environment `release` с signing secrets подготовлены. Репозиторий публичный (решение
+владельца); на публичном GitHub Free доступны repository rulesets/branch protection, required
+reviewers для environments и secret scanning/push protection — их фактическое включение остаётся
+на усмотрение владельца (см. [release-runbook](docs/operations/release-runbook.md)). Подробности
+версионирования — [docs/architecture/adr/0009-android-versioning.md](docs/architecture/adr/0009-android-versioning.md).
 
 ## Тестовые сборки (side-load)
 
 До публичного распространения тестовые сборки выкладываются как **GitHub Releases** (репозиторий
-публичный по решению владельца) и устанавливаются на устройства вручную; в v0.5.0 добавляется
+публичный по решению владельца) и устанавливаются на устройства вручную; начиная с v0.5.0 работает
 встроенная проверка обновлений ([ADR-0012](docs/architecture/adr/0012-app-auto-update.md),
 [spec 009](.specify/specs/009-app-auto-update/spec.md)), ручная/автоматическая (раз в сутки, по любой
 сети — Wi-Fi или мобильной, отключаемо) с проверкой SHA-256/подписи и установкой через PackageInstaller:
@@ -211,15 +239,22 @@ approval на GitHub Free для private-репозитория недоступ
    «поверх»: подпись постоянным release keystore не меняется.
 4. Чек-лист проверок для текущей сборки — в [docs/operations/](docs/operations/).
 
+> **Signaling v2 (v0.7.7, breaking):** обновлены кадры `Settings`/`SettingsAck`/`CryState`/
+> `CryStateAck` и `CurrentVersion = 2`; старые APK отклоняются на handshake (`UnsupportedVersion`).
+> Обновлять оба устройства (Child и Parent) вместе.
+
 Тестовая сборка не является медицинским изделием: передача звука подтверждена
-владельцем на v0.3.1 (Huawei pair, Android 12); семейные UX/инженерные изменения 2026-12-16 и
-исправления «Семейного продукта — золотого стандарта» 2026-12-17 требуют отдельной device-проверки
-по чеклисту §F–§I (см.
+владельцем на v0.3.1 (Huawei pair, Android 12); семейные UX/инженерные изменения 2026-12-16,
+исправления «Семейного продукта — золотого стандарта» 2026-12-17, аудита 2026-12-22 и v0.7.8
+требуют отдельной device-проверки по чеклисту §F–§L (см.
 [docs/operations/device-test-checklist-v0.3.0.md](docs/operations/device-test-checklist-v0.3.0.md)).
 Device-пункты не заявляются PASS до реального прогона владельцем.
-Актуальные device-результаты и открытые ограничения (media-only alarm, sound/vibration/DND,
-calls/BT/TalkBack, soak/100 cycles/OEM) —
+Последние device-результаты (одно устройство Huawei MIS-LX9, 2026-12-17) —
+[docs/operations/device-test-results-2026-12-17.md](docs/operations/device-test-results-2026-12-17.md);
+более ранние парные результаты (2026-11-08) —
 [docs/operations/device-test-results-2026-11-08.md](docs/operations/device-test-results-2026-11-08.md).
+Открытые ограничения (media-only alarm, sound/vibration/DND, calls/BT/TalkBack, soak/100
+cycles/OEM) остаются до реального прогона.
 Полная release readiness matrix (AGENTS §16) не пройдена; Store-этап отложен до следующего решения.
 
 ## Подпись и секреты
@@ -239,8 +274,11 @@ Keystore, пароли и signing secrets **запрещено** хранить 
 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 Media-библиотека **SIPSorcery** принята владельцем в [ADR-0005](docs/architecture/adr/0005-media-transport-library.md):
-BSD-3-Clause + Additional Use Restriction; версия зафиксирована `>= 10.0.17` в `Directory.Packages.props`.
-Пакет подключается к Infrastructure при реализации media-адаптера в 005 phase 2 (ADR-0007, вариант A, принимается в 005 phase 2).
+BSD-3-Clause + Additional Use Restriction; версия зафиксирована `10.0.17` в `Directory.Packages.props`.
+Пакет подключён к Infrastructure и используется media/signaling-адаптером
+(005 phase 2; [ADR-0007](docs/architecture/adr/0007-local-security-signaling-pairing.md) Accepted).
+Шрифт **Manrope** распространяется по SIL OFL 1.1 (см. `THIRD-PARTY-NOTICES.md` и
+`src/BabyMonitor.App/Resources/raw/manrope_ofl.txt`).
 
 ## Лицензия
 

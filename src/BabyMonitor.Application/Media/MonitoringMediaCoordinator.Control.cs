@@ -13,6 +13,18 @@ public sealed partial class MonitoringMediaCoordinator
     /// </summary>
     private static readonly TimeSpan ControlResendInterval = TimeSpan.FromSeconds(1);
 
+    /// <summary>
+    /// Верхняя граница одной отправки Settings: зависший адаптер не должен оставлять media-цикл
+    /// (и запуск в Connected) без наблюдения failure.
+    /// </summary>
+    private static readonly TimeSpan ControlSendTimeout = TimeSpan.FromSeconds(2);
+
+    /// <summary>
+    /// Граница очереди control-подтверждений (SettingsAck/CryStateAck): ack идемпотентны,
+    /// при флуде peer-а старые отбрасываются, очередь не растёт без ограничения.
+    /// </summary>
+    private const int ControlAckQueueCapacity = 64;
+
     private bool CombineAttention(bool dspAttention, CryDetector? cryDetector)
     {
         if (!(_crySettings?.CryAiEnabled ?? true))
@@ -25,8 +37,12 @@ public sealed partial class MonitoringMediaCoordinator
         bool childConfirmed;
         lock (_sync)
         {
-            childActive = _childCryActive;
-            childConfirmed = _childCryConfirmed;
+            // M11: устаревший Child-сигнал (CryState перестал приходить) не подтверждает и не
+            // подавляет attention — действует только свежий снимок.
+            var fresh = _lastChildCryStateAt is { } lastCryStateAt
+                && _timeProvider.GetUtcNow() - lastCryStateAt <= ChildCryStateFreshTimeout;
+            childActive = fresh && _childCryActive;
+            childConfirmed = fresh && _childCryConfirmed;
         }
 
         if (!parentReady && !childActive)
@@ -78,6 +94,8 @@ public sealed partial class MonitoringMediaCoordinator
     /// </summary>
     private async Task RunParentSettingsLoopAsync(
         Func<ValueTask<bool>> ensureSettingsSentAsync,
+        TaskCompletionSource<Error> failure,
+        Func<Error?> getSettingsSendError,
         CancellationToken cancellationToken)
     {
         try
@@ -85,13 +103,28 @@ public sealed partial class MonitoringMediaCoordinator
             while (true)
             {
                 await Task.Delay(ControlResendInterval, _timeProvider, cancellationToken).ConfigureAwait(false);
-                await ensureSettingsSentAsync().ConfigureAwait(false);
+                if (!await ensureSettingsSentAsync().ConfigureAwait(false))
+                {
+                    // M08: устойчивый отказ периодической отправки Settings — типизированный
+                    // отказ попытки, а не молчаливый бесконечный ретрай.
+                    failure.TrySetResult(getSettingsSendError() ?? CreateMediaFlowLostError());
+                    return;
+                }
             }
         }
         catch (OperationCanceledException)
         {
             // Штатное завершение периодического повтора Settings при остановке попытки.
         }
+    }
+
+    private static void ObserveSettingsSendTask(Task task)
+    {
+        _ = task.ContinueWith(
+            static completed => _ = completed.Exception,
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
     }
 
     private static async Task PumpParentControlAsync(

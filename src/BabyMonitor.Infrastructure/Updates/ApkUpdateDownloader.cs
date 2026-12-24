@@ -17,10 +17,8 @@ public sealed class ApkUpdateDownloader : IUpdatePackageDownloader
 
     private const string TempFilePrefix = "babymonitor-update-";
     private const string TempFileSuffix = ".apk.tmp";
-    private const string ApkFileSuffix = ".apk";
     private const int BufferBytes = 81920;
 
-    private static readonly TimeSpan StaleCacheFileAge = TimeSpan.FromHours(24);
     private static readonly Uri ReleaseDownloadBaseUri = new(ReleaseDownloadBaseUrl, UriKind.Absolute);
 
     private readonly HttpClient _httpClient;
@@ -93,7 +91,7 @@ public sealed class ApkUpdateDownloader : IUpdatePackageDownloader
             return Result<DownloadedUpdatePackage>.Failure(DownloadFailedError());
         }
 
-        TryCleanupStaleCacheFiles(finalPath);
+        UpdateCacheMaintenance.CleanupStaleApks(_cacheDirectory, _timeProvider);
 
         cancellationToken.ThrowIfCancellationRequested();
         if (await HasValidCachedApkAsync(finalPath, manifest, cancellationToken).ConfigureAwait(false))
@@ -118,12 +116,13 @@ public sealed class ApkUpdateDownloader : IUpdatePackageDownloader
         var completed = false;
         try
         {
-            using var response = await _httpClient
-                .GetAsync(assetUri, HttpCompletionOption.ResponseHeadersRead, operationToken)
+            using var response = await UpdateHttpPolicy
+                .GetWithValidatedRedirectsAsync(_httpClient, assetUri, operationToken)
                 .ConfigureAwait(false);
 
-            // M3: финальный адрес после redirect обязан быть HTTPS на разрешённом GitHub/asset-CDN хосте.
-            if (!UpdateLimits.IsAllowedFinalUri(response.RequestMessage?.RequestUri))
+            // M3: каждый hop redirect и финальный адрес обязаны быть HTTPS на разрешённом
+            // GitHub/asset-CDN хосте; проверка до выполнения следующего запроса.
+            if (response is null || !UpdateLimits.IsAllowedFinalUri(response.RequestMessage?.RequestUri))
             {
                 return Result<DownloadedUpdatePackage>.Failure(DownloadFailedError());
             }
@@ -257,49 +256,6 @@ public sealed class ApkUpdateDownloader : IUpdatePackageDownloader
         catch (UnauthorizedAccessException)
         {
             return false;
-        }
-    }
-
-    private void TryCleanupStaleCacheFiles(string currentFinalPath)
-    {
-        var cutoffUtc = (_timeProvider.GetUtcNow() - StaleCacheFileAge).UtcDateTime;
-        try
-        {
-            foreach (var path in Directory.EnumerateFiles(_cacheDirectory))
-            {
-                var isTemp = path.EndsWith(TempFileSuffix, StringComparison.OrdinalIgnoreCase);
-                var isFinal = !isTemp
-                    && path.EndsWith(ApkFileSuffix, StringComparison.OrdinalIgnoreCase)
-                    && !string.Equals(path, currentFinalPath, StringComparison.OrdinalIgnoreCase);
-                if (!isTemp && !isFinal)
-                {
-                    continue;
-                }
-
-                try
-                {
-                    if (File.GetLastWriteTimeUtc(path) < cutoffUtc)
-                    {
-                        TryDeleteFile(path);
-                    }
-                }
-                catch (IOException)
-                {
-                    // Файл занят параллельной загрузкой/удалён конкурентно: очистка best-effort.
-                }
-                catch (UnauthorizedAccessException)
-                {
-                    // Нет прав на удаление отдельного файла: очистка best-effort.
-                }
-            }
-        }
-        catch (IOException)
-        {
-            // Каталог кэша недоступен для перечисления: очистка best-effort, загрузка продолжается.
-        }
-        catch (UnauthorizedAccessException)
-        {
-            // Нет прав на перечисление: очистка best-effort, загрузка продолжается.
         }
     }
 

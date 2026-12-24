@@ -9,6 +9,7 @@ using Android.Util;
 using BabyMonitor.Application.Abstractions.Monitoring;
 using BabyMonitor.Application.Media;
 using BabyMonitor.Application.Monitoring;
+using BabyMonitor.Application.Platform;
 using BabyMonitor.Application.Results;
 using BabyMonitor.Domain.Devices;
 using BabyMonitor.Platform.Android.Notifications;
@@ -562,15 +563,32 @@ public sealed class MonitoringForegroundService : Service
     private void PublishFailedMedia(MediaSessionSnapshot media)
     {
         var error = media.Error ?? new Error(MediaSessionErrorCodes.AdapterFailure, _mediaFailureMessage);
-        Publish(new ForegroundSessionSnapshot(media.Role, MonitoringForegroundState.Failed, error, media));
+        var snapshot = new ForegroundSessionSnapshot(media.Role, MonitoringForegroundState.Failed, error, media);
+        Publish(snapshot);
 
-        if (media.Role is DeviceRole.Parent && media.ParentAlarmActive)
+        bool keep;
+        lock (_sync)
         {
-            lock (_sync)
+            // Alarm уже поднят внутри Publish → UpdateParentLossAlarm. Решаем по фактически
+            // поднятой политике: подтверждённую ранее тревогу не удерживаем.
+            keep = ParentAlarmStopPolicy.ShouldRetainAlarmOnTerminalFailure(
+                media.Role is DeviceRole.Parent,
+                media.ParentAlarmActive,
+                _parentAlarmPolicy.IsActive);
+            if (keep)
             {
-                // Alarm уже поднят внутри Publish → UpdateParentLossAlarm; StopSession его не снимает.
                 _keepParentAlarmOnStop = true;
             }
+        }
+
+        if (keep)
+        {
+            // P01: терминальный Failed Parent с активной тревогой сохраняет foreground-сервис
+            // и зацикленный Ringtone до действия «Понял» (или явной остановки/нового запуска).
+            // Медиа-сеанс уже завершился — освобождаем только его ресурсы.
+            StopMediaSession();
+            UpdateNotification(snapshot);
+            return;
         }
 
         StopSession();
@@ -700,14 +718,23 @@ public sealed class MonitoringForegroundService : Service
         }
 
         UpdateParentLossAlarm(snapshot);
-        try
+        var subscribers = SnapshotChanged;
+        if (subscribers is null)
         {
-            SnapshotChanged?.Invoke(this, snapshot);
+            return;
         }
-        catch (Exception exception)
+
+        foreach (var subscriber in subscribers.GetInvocationList())
         {
-            // Подписчик не должен ронять сервис/поток координатора; логируем только тип.
-            Log.Warn(LogTag, "Snapshot subscriber failed: " + exception.GetType().Name);
+            try
+            {
+                ((EventHandler<ForegroundSessionSnapshot>)subscriber)(this, snapshot);
+            }
+            catch (Exception exception)
+            {
+                // Исключение одного подписчика не должно ронять сервис и лишать события остальных.
+                Log.Warn(LogTag, "Snapshot subscriber failed: " + exception.GetType().Name);
+            }
         }
     }
 
@@ -968,10 +995,14 @@ public sealed class MonitoringForegroundService : Service
         ParentAlarmNotificationAction action;
         ForegroundSessionSnapshot? acknowledgedSnapshot = null;
         bool foregroundRunning;
+        bool ownsSession;
+        bool retainedTerminalAlarm;
         lock (_sync)
         {
+            retainedTerminalAlarm = _keepParentAlarmOnStop;
             action = _parentAlarmPolicy.Acknowledge();
             _keepParentAlarmOnStop = false;
+            ownsSession = _snapshot is not null;
             foregroundRunning = _snapshot is { State: MonitoringForegroundState.Running };
             if (foregroundRunning
                 && _parentAlarmPolicy.IsAcknowledged
@@ -1003,7 +1034,16 @@ public sealed class MonitoringForegroundService : Service
 
         if (!foregroundRunning)
         {
-            stopSelf?.Invoke();
+            if (retainedTerminalAlarm && ownsSession)
+            {
+                // P01: терминальный Failed Parent удерживал foreground-сервис и Ringtone до
+                // «Понял»; подтверждение снимает постоянное уведомление и останавливает сервис.
+                StopSession();
+            }
+            else
+            {
+                stopSelf?.Invoke();
+            }
         }
     }
 
@@ -1039,11 +1079,10 @@ public sealed class MonitoringForegroundService : Service
     }
 
     /// <summary>
-    /// Остановка сервиса: standalone alarm терминального Failed Parent сохраняется — уведомление
-    /// строится с <c>SetAutoCancel(false)</c> и <c>SetOngoing(true)</c>, поэтому снимается только
-    /// явным действием «Понял» или <c>CancelAlarmNotificationOnly</c>, а не AutoCancel; звук
-    /// останавливается всегда — после OnDestroy сервиса играть его некому, звук прекращается при
-    /// уничтожении сервиса (это допустимо).
+    /// Остановка сессии: терминальный Failed Parent с активной тревогой сохраняет звук и
+    /// standalone alarm-уведомление до действия «Понял» (P01); явная остановка и bind-only
+    /// экземпляр обрабатываются по плану <see cref="ParentAlarmStopPolicy"/>. При уничтожении
+    /// сервиса (<see cref="OnDestroy"/>) звук всё равно останавливается — играть его больше некому.
     /// </summary>
     private void DismissParentAlarmOnStop()
     {
@@ -1055,15 +1094,27 @@ public sealed class MonitoringForegroundService : Service
             ownedSession = _snapshot is not null;
         }
 
-        StopParentAlarmSound();
-        _parentAlarmPolicy.Reset();
-        if (keep || !ownedSession)
+        var plan = ParentAlarmStopPolicy.DecideDismiss(keep, ownedSession, explicitStop: false);
+        if (plan.StopSound)
+        {
+            StopParentAlarmSound();
+        }
+
+        if (plan.ResetPolicy)
+        {
+            _parentAlarmPolicy.Reset();
+        }
+
+        if (!ownedSession)
         {
             // Bind-only экземпляр сервиса не владел сессией и не должен снимать standalone alarm.
             return;
         }
 
-        CancelAlarmNotificationOnly();
+        if (plan.CancelNotification)
+        {
+            CancelAlarmNotificationOnly();
+        }
     }
 
     /// <summary>
@@ -1084,9 +1135,21 @@ public sealed class MonitoringForegroundService : Service
             _keepParentAlarmOnStop = false;
         }
 
-        StopParentAlarmSound();
-        _parentAlarmPolicy.Reset();
-        CancelAlarmNotificationOnly();
+        var plan = ParentAlarmStopPolicy.DecideDismiss(keepAlarmOnStop: false, ownsSession: true, explicitStop: true);
+        if (plan.StopSound)
+        {
+            StopParentAlarmSound();
+        }
+
+        if (plan.ResetPolicy)
+        {
+            _parentAlarmPolicy.Reset();
+        }
+
+        if (plan.CancelNotification)
+        {
+            CancelAlarmNotificationOnly();
+        }
     }
 
     /// <summary>Новый запуск сервиса: stale standalone alarm предыдущей сессии снимается.</summary>
@@ -1097,9 +1160,21 @@ public sealed class MonitoringForegroundService : Service
             _keepParentAlarmOnStop = false;
         }
 
-        StopParentAlarmSound();
-        _parentAlarmPolicy.Reset();
-        CancelAlarmNotificationOnly();
+        var plan = ParentAlarmStopPolicy.DecideDismiss(keepAlarmOnStop: false, ownsSession: true, explicitStop: true);
+        if (plan.StopSound)
+        {
+            StopParentAlarmSound();
+        }
+
+        if (plan.ResetPolicy)
+        {
+            _parentAlarmPolicy.Reset();
+        }
+
+        if (plan.CancelNotification)
+        {
+            CancelAlarmNotificationOnly();
+        }
     }
 
     /// <summary>
@@ -1422,13 +1497,17 @@ public sealed class MonitoringForegroundService : Service
 
     private Notification PopulateParentAlarmNotification(Notification.Builder builder)
     {
-        var openAppIntent = PackageManager?.GetLaunchIntentForPackage(PackageName ?? string.Empty);
-        if (openAppIntent is not null)
+        // P02: alarm ведёт на MonitoringActivity активной сессии с ролью Parent через общий
+        // action (как постоянное уведомление), а не на launcher/MainActivity с выбором роли.
+        var openSessionIntent = new Intent(MonitoringIntentKeys.OpenMonitoringAction);
+        if (!string.IsNullOrWhiteSpace(PackageName))
         {
+            openSessionIntent.SetPackage(PackageName);
+            openSessionIntent.PutExtra(MonitoringIntentKeys.Role, DeviceRole.Parent.ToString());
             var openPendingIntent = PendingIntent.GetActivity(
                 this,
                 AlarmOpenRequestCode,
-                openAppIntent,
+                openSessionIntent,
                 PendingIntentFlags.Immutable | PendingIntentFlags.UpdateCurrent);
             builder.SetContentIntent(openPendingIntent);
             // F18/D6 / review I-1: на Android 14+ (API 34+) USE_FULL_SCREEN_INTENT — special access.

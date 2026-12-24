@@ -79,40 +79,65 @@ public sealed class ChildPairingSession : IDisposable
         var tokenBytes = entropy.GetBytes(32);
         if (tokenBytes is not { Length: >= 32 })
         {
+            if (tokenBytes is not null)
+            {
+                CryptographicOperations.ZeroMemory(tokenBytes);
+            }
+
             return Result<ChildPairingSession>.Failure(new Error(
                 PairingErrorCodes.InvalidState,
                 "Недостаточно случайности для pairing token."));
         }
 
-        var token = PairingCrypto.ToBase64Url(tokenBytes);
-        CryptographicOperations.ZeroMemory(tokenBytes);
-        var expiresAt = timeProvider.GetUtcNow() + PairingConstants.InvitationLifetime;
-        var ephemeral = PairingCrypto.CreateEphemeralKey();
-        var ephemeralPublicKey = ephemeral.ExportSubjectPublicKeyInfo();
-        var transcript = PairingCrypto.BuildInvitationTranscript(
-            PairingConstants.ProtocolVersion,
-            token,
-            expiresAt,
-            identity.Value.FingerprintSha256,
-            ephemeralPublicKey);
-
-        var signature = await keyStore.SignAsync(transcript, cancellationToken);
-        if (!signature.IsSuccess)
+        ECDiffieHellman? ephemeral = null;
+        byte[]? transcript = null;
+        var ownershipTransferred = false;
+        try
         {
-            ephemeral.Dispose();
-            return Result<ChildPairingSession>.Failure(signature.Error!);
+            var token = PairingCrypto.ToBase64Url(tokenBytes);
+            CryptographicOperations.ZeroMemory(tokenBytes);
+            var expiresAt = timeProvider.GetUtcNow() + PairingConstants.InvitationLifetime;
+            var ephemeralKey = PairingCrypto.CreateEphemeralKey();
+            ephemeral = ephemeralKey;
+            var ephemeralPublicKey = ephemeralKey.ExportSubjectPublicKeyInfo();
+            var invitationTranscript = PairingCrypto.BuildInvitationTranscript(
+                PairingConstants.ProtocolVersion,
+                token,
+                expiresAt,
+                identity.Value.FingerprintSha256,
+                ephemeralPublicKey);
+            transcript = invitationTranscript;
+
+            var signature = await keyStore.SignAsync(invitationTranscript, cancellationToken);
+            if (!signature.IsSuccess)
+            {
+                return Result<ChildPairingSession>.Failure(signature.Error!);
+            }
+
+            var invitation = new PairingInvitation(
+                PairingConstants.ProtocolVersion,
+                token,
+                expiresAt,
+                identity.Value,
+                ephemeralPublicKey,
+                signature.Value);
+
+            var session = new ChildPairingSession(keyStore, timeProvider, ephemeralKey, invitation, invitationTranscript);
+            ownershipTransferred = true;
+            return Result<ChildPairingSession>.Success(session);
         }
-
-        var invitation = new PairingInvitation(
-            PairingConstants.ProtocolVersion,
-            token,
-            expiresAt,
-            identity.Value,
-            ephemeralPublicKey,
-            signature.Value);
-
-        return Result<ChildPairingSession>.Success(
-            new ChildPairingSession(keyStore, timeProvider, ephemeral, invitation, transcript));
+        finally
+        {
+            CryptographicOperations.ZeroMemory(tokenBytes);
+            if (!ownershipTransferred)
+            {
+                ephemeral?.Dispose();
+                if (transcript is not null)
+                {
+                    CryptographicOperations.ZeroMemory(transcript);
+                }
+            }
+        }
     }
 
     /// <summary>Проверяет ответ Parent и вычисляет verification code.</summary>
@@ -254,8 +279,9 @@ public sealed class ChildPairingSession : IDisposable
     }
 
     /// <summary>
-    /// Освобождает эфемерный ключ и зануляет транскрипт с token. Dispose не должен вызываться
-    /// конкурентно с активными HandleResponseAsync/ConfirmAsync: сначала завершите операции.
+    /// Освобождает эфемерный ключ и зануляет транскрипт с token. Семафор не освобождается: без
+    /// WaitHandle он не держит неуправляемых ресурсов, а его Dispose превращал бы вызовы после
+    /// Dispose и конкурентные операции в ObjectDisposedException.
     /// </summary>
     public void Dispose()
     {
@@ -267,7 +293,6 @@ public sealed class ChildPairingSession : IDisposable
         _ephemeral.Dispose();
         CryptographicOperations.ZeroMemory(_invitationTranscript);
         CryptographicOperations.ZeroMemory(_invitationTranscriptHash);
-        _gate.Dispose();
     }
 
     private static bool CodesEqual(string left, string right)

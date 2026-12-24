@@ -84,6 +84,8 @@ public sealed class MonitoringActivity : PermissionActivity
     private TextView? _fullScreenStatus;
     private Button? _fullScreenSettings;
     private AndroidNotificationPolicyAccess? _notificationPolicyAccess;
+    private MonitoringPreflight? _preflight;
+    private AlertDialog? _startBlockedDialog;
     private CheckBox? _keepScreenOn;
     private CheckBox? _dimScreen;
     private AudioDetectionSettingsStore? _audioDetectionSettings;
@@ -168,8 +170,9 @@ public sealed class MonitoringActivity : PermissionActivity
         _host = composition.Host;
         _model = composition.Model;
         _model.Changed += _modelChangedHandler;
+        _preflight = new MonitoringPreflight(this);
 
-        _start!.Click += async (_, _) => await ExecuteAsync(model => model.StartAsync(_lifetime.Token));
+        _start!.Click += async (_, _) => await ExecuteAsync(StartWithPreflightAsync);
         _stop!.Click += (_, _) => ShowStopConfirmation();
         _start.Enabled = false;
         _stop.Enabled = false;
@@ -296,6 +299,8 @@ public sealed class MonitoringActivity : PermissionActivity
         _stopDialog = null;
         _soundCheckDialog?.Dismiss();
         _soundCheckDialog = null;
+        _startBlockedDialog?.Dismiss();
+        _startBlockedDialog = null;
         if (_model is not null)
         {
             _model.Changed -= _modelChangedHandler;
@@ -515,8 +520,7 @@ public sealed class MonitoringActivity : PermissionActivity
             return;
         }
 
-        var started = snapshot.State is MonitoringForegroundState.Running
-            || snapshot.Media is { State: MediaSessionState.MediaFlowing };
+        var started = snapshot.Media is { State: MediaSessionState.MediaFlowing };
         if (_role is not DeviceRole.Parent || !started || _soundCheckShownThisScreen)
         {
             return;
@@ -617,9 +621,19 @@ public sealed class MonitoringActivity : PermissionActivity
         _dndStatus.Text = GetString(granted
             ? Resource.String.monitoring_dnd_status_granted
             : Resource.String.monitoring_dnd_status_not_granted);
+        if (_dndSettings is not null)
+        {
+            _dndSettings.Enabled = !granted;
+        }
     }
 
-    private void OpenDndSettings() => _notificationPolicyAccess?.OpenSettings();
+    private void OpenDndSettings()
+    {
+        if (_notificationPolicyAccess?.OpenSettings() != true)
+        {
+            ShowSettingsUnavailable();
+        }
+    }
 
     /// <summary>
     /// Карточка полноэкранной тревоги только для Parent (review I-1): на Android 14+ доступ
@@ -644,9 +658,19 @@ public sealed class MonitoringActivity : PermissionActivity
         _fullScreenStatus.Text = GetString(granted
             ? Resource.String.monitoring_full_screen_status_granted
             : Resource.String.monitoring_full_screen_status_not_granted);
+        if (_fullScreenSettings is not null)
+        {
+            _fullScreenSettings.Enabled = !granted;
+        }
     }
 
-    private void OpenFullScreenSettings() => _notificationPolicyAccess?.OpenFullScreenIntentSettings();
+    private void OpenFullScreenSettings()
+    {
+        if (_notificationPolicyAccess?.OpenFullScreenIntentSettings() != true)
+        {
+            ShowSettingsUnavailable();
+        }
+    }
 
     private async Task InitializeAsync()
     {
@@ -702,6 +726,109 @@ public sealed class MonitoringActivity : PermissionActivity
         var dialog = builder.Create();
         _stopDialog = dialog;
         dialog?.Show();
+    }
+
+    private async Task StartWithPreflightAsync(MonitoringScreenModel model)
+    {
+        var preflight = _preflight;
+        if (preflight is null)
+        {
+            return;
+        }
+
+        var result = await preflight.CheckAsync(_role, _lifetime.Token);
+        if (result.Status is not StartPreflightStatus.Ready)
+        {
+            ShowStartBlocked(result.Status);
+            return;
+        }
+
+        await model.StartAsync(_lifetime.Token);
+    }
+
+    private void ShowStartBlocked(StartPreflightStatus status)
+    {
+        if (IsFinishing || IsDestroyed)
+        {
+            return;
+        }
+
+        if (status is StartPreflightStatus.StoreFailed)
+        {
+            Toast.MakeText(this, Resource.String.monitoring_start_store_failed, ToastLength.Long)?.Show();
+            return;
+        }
+
+        if (_startBlockedDialog is { IsShowing: true })
+        {
+            return;
+        }
+
+        var (messageResource, positiveResource, action) = status switch
+        {
+            StartPreflightStatus.LanReadFailed => (
+                Resource.String.monitoring_start_lan_check_failed,
+                Resource.String.monitoring_start_retry,
+                StartBlockedAction.Retry),
+            StartPreflightStatus.NoLan => (
+                Resource.String.monitoring_start_no_wifi,
+                Resource.String.monitoring_start_open_wifi_settings,
+                StartBlockedAction.OpenWifi),
+            StartPreflightStatus.MultipleTrustedPeers => (
+                Resource.String.monitoring_start_multiple_peers,
+                Resource.String.monitoring_start_open_pairing,
+                StartBlockedAction.OpenPairing),
+            _ => (
+                Resource.String.monitoring_start_requires_pairing,
+                Resource.String.monitoring_start_open_pairing,
+                StartBlockedAction.OpenPairing)
+        };
+
+        var builder = new AlertDialog.Builder(this);
+        builder.SetTitle(_role is DeviceRole.Child ? Resource.String.monitoring_title_child : Resource.String.monitoring_title_parent);
+        builder.SetMessage(messageResource);
+        builder.SetPositiveButton(positiveResource, (_, _) =>
+        {
+            _startBlockedDialog = null;
+            switch (action)
+            {
+                case StartBlockedAction.OpenWifi:
+                    OpenWifiSettings();
+                    break;
+                case StartBlockedAction.Retry:
+                    _ = ExecuteAsync(StartWithPreflightAsync);
+                    break;
+                default:
+                    OpenPairing();
+                    break;
+            }
+        });
+        builder.SetNegativeButton(Resource.String.monitoring_start_cancel, (_, _) => { _startBlockedDialog = null; });
+        var dialog = builder.Create();
+        _startBlockedDialog = dialog;
+        dialog?.Show();
+    }
+
+    private enum StartBlockedAction
+    {
+        OpenPairing = 0,
+        OpenWifi = 1,
+        Retry = 2
+    }
+
+    private void OpenPairing()
+    {
+        var intent = new Intent(this, typeof(PairingActivity));
+        intent.PutExtra(PairingActivity.ExtraRole, _role.ToString());
+        StartActivity(intent);
+    }
+
+    private void OpenWifiSettings()
+    {
+        if (!TryStartSettings(new Intent(Settings.ActionWifiSettings)))
+        {
+            ShowSettingsUnavailable();
+        }
     }
 
     private async Task ExecuteAsync(Func<MonitoringScreenModel, Task> action)
@@ -826,6 +953,13 @@ public sealed class MonitoringActivity : PermissionActivity
         }
 
         var snapshot = _model.Snapshot;
+        if (snapshot is not null && snapshot.Role != _role)
+        {
+            // Снимок чужой роли не должен смешиваться с этим экраном: показываем только notice
+            // о несовпадении роли, а состояние/бейдж/Stop относятся к своей роли.
+            snapshot = null;
+        }
+
         var state = snapshot?.State;
         var media = snapshot?.Media;
         var showUnacknowledgedAlarm = _model.Role is DeviceRole.Parent
@@ -959,7 +1093,8 @@ public sealed class MonitoringActivity : PermissionActivity
 
         if (_stop is not null)
         {
-            _stop.Enabled = _model.IsInitialized && !_model.IsBusy && snapshot is not null && !snapshot.IsTerminal;
+            _stop.Enabled = _model.IsInitialized && !_model.IsBusy && !_model.IsRoleMismatch
+                && snapshot is not null && !snapshot.IsTerminal;
         }
 
         if (_acknowledgeAlarm is not null)
@@ -987,7 +1122,9 @@ public sealed class MonitoringActivity : PermissionActivity
             return;
         }
 
-        if (_role is not DeviceRole.Parent || media is null || !media.IsRunning)
+        if (_role is not DeviceRole.Parent
+            || media is null
+            || media.State is not MediaSessionState.MediaFlowing)
         {
             _stateBadge.Visibility = ViewStates.Gone;
             _renderedStateBadge = null;
@@ -1043,7 +1180,8 @@ public sealed class MonitoringActivity : PermissionActivity
             return;
         }
 
-        if (_role is not DeviceRole.Child || media is null || !media.IsRunning)
+        var hasChildData = media?.ChildCryStatus is not null || media?.ChildAppliedSettings is not null;
+        if (_role is not DeviceRole.Child || media is null || !media.IsRunning || !hasChildData)
         {
             _childIndicator.Visibility = ViewStates.Gone;
             _lastChildIndicatorText = null;

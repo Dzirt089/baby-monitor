@@ -39,6 +39,7 @@ public sealed record MediaSessionSnapshot
     /// </param>
     /// <param name="childCryActive">ИИ-гейт плача Child активен; true допустим только для Parent.</param>
     /// <param name="childCryConfirmed">Плач Child подтверждён; true допустим только для Parent.</param>
+    /// <param name="childCryStateReceived">Получено ли хотя бы одно сообщение CryState от Child; допустимо только для Parent.</param>
     /// <param name="childCryStatus">
     /// Статус ИИ плача Child для индикации на Child; допустим только для роли Child.
     /// </param>
@@ -71,7 +72,8 @@ public sealed record MediaSessionSnapshot
         bool childCryConfirmed = false,
         CryAiDiagnosticsState? childCryStatus = null,
         AudioDetectionSettingsSnapshot? childAppliedSettings = null,
-        bool childTransmitGateOpen = false)
+        bool childTransmitGateOpen = false,
+        bool childCryStateReceived = false)
     {
         if (role is not (DeviceRole.Child or DeviceRole.Parent))
         {
@@ -153,6 +155,13 @@ public sealed record MediaSessionSnapshot
                 nameof(childCryConfirmed));
         }
 
+        if (childCryStateReceived && role is not DeviceRole.Parent)
+        {
+            throw new ArgumentException(
+                "Признак получения CryState Child допустим только для роли Parent.",
+                nameof(childCryStateReceived));
+        }
+
         if (childCryStatus is not null && role is not DeviceRole.Child)
         {
             throw new ArgumentException(
@@ -191,6 +200,7 @@ public sealed record MediaSessionSnapshot
         ChildCryStatus = childCryStatus;
         ChildAppliedSettings = childAppliedSettings;
         ChildTransmitGateOpen = childTransmitGateOpen;
+        ChildCryStateReceived = childCryStateReceived;
     }
 
     /// <summary>Роль локального устройства.</summary>
@@ -221,9 +231,9 @@ public sealed record MediaSessionSnapshot
     public bool ParentAlarmActive { get; }
 
     /// <summary>
-    /// Сглаженный индикатор уровня принимаемого звука Parent в процентах (0..100).
-    /// У Child ожидается 0: координатор заполняет уровень только для Parent; конструктор
-    /// валидирует лишь диапазон 0..100.
+    /// Сглаженный индикатор уровня звука в процентах (0..100): для Parent — уровень
+    /// принимаемого звука, для Child — локальный уровень захваченного PCM (D8). Конструктор
+    /// валидирует диапазон 0..100; значение заполняется координатором для обеих ролей.
     /// </summary>
     public int AudioLevelPercent { get; }
 
@@ -250,6 +260,12 @@ public sealed record MediaSessionSnapshot
 
     /// <summary>Плач Child подтверждён (по CryState от Child); для Child всегда false.</summary>
     public bool ChildCryConfirmed { get; }
+
+    /// <summary>
+    /// Получено ли хотя бы одно сообщение CryState от Child; false — данных ещё нет (для UI «н/д»).
+    /// Для роли Child всегда false.
+    /// </summary>
+    public bool ChildCryStateReceived { get; }
 
     /// <summary>
     /// Статус ИИ плача Child для индикации на Child (Активен / Окно не набрано / Недоступен /

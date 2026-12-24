@@ -75,6 +75,12 @@ public sealed partial class MonitoringMediaCoordinator : IDisposable, IAsyncDisp
     private static readonly TimeSpan StartupPublicationTimeout = TimeSpan.FromSeconds(5);
 
     /// <summary>
+    /// Верхняя граница доставки Stopping/Failed/Stopped подписчикам: подписчик, не вернувший
+    /// управление, не должен вешать StopAsync/DisposeAsync и reconnect/media-цикл.
+    /// </summary>
+    private static readonly TimeSpan StopPhaseDeliveryTimeout = TimeSpan.FromSeconds(1);
+
+    /// <summary>
     /// Сколько reconnect-loop ждёт восстановления LAN, не расходуя MaxAttempts/backoff (T053):
     /// короткий Wi-Fi flap (10–30 s) не должен приводить к terminal Failed.
     /// </summary>
@@ -94,6 +100,18 @@ public sealed partial class MonitoringMediaCoordinator : IDisposable, IAsyncDisp
     /// Семафор намеренно не освобождается в Dispose: вызовы после Dispose не должны бросать.
     /// </summary>
     private readonly SemaphoreSlim _terminalPublicationGate = new(1, 1);
+
+    /// <summary>
+    /// Последовательная очередь доставки stop/terminal-снимков (Stopping → Stopped/Failed):
+    /// каждый следующий delivery task ждёт завершения предыдущего, поэтому подписчики не
+    /// вызываются параллельно и порядок сохраняется; StopAsync/DisposeAsync ждут не дольше
+    /// <see cref="StopPhaseDeliveryTimeout"/>, а хвост очереди продолжает работу в фоне.
+    /// </summary>
+    private readonly object _stopPhaseDeliverySync = new();
+    private Task _stopPhaseDeliveryTail = Task.CompletedTask;
+
+    /// <summary>true — доставка терминального (Stopped/Failed) снимка уже началась.</summary>
+    private bool _stopPhaseTerminalDeliveryStarted;
 
     private readonly DeviceRole _role;
     private readonly IPeerDiscovery _discovery;
@@ -137,10 +155,13 @@ public sealed partial class MonitoringMediaCoordinator : IDisposable, IAsyncDisp
     private AudioDetectionSettingsSnapshot? _peerConfirmedSettings;
     private bool _childCryActive;
     private bool _childCryConfirmed;
+    private bool _childCryStateReceived;
     private DateTimeOffset? _lastChildCryStateAt;
     private CryAiDiagnosticsState? _childCryStatus;
     private AudioDetectionSettingsSnapshot? _childAppliedSettings;
     private bool _childTransmitGateOpen;
+    private bool _childTransmitPaused;
+    private DateTimeOffset? _lastChildTransmitPausedAt;
     private long _controlStateVersion;
     private long _publishedControlStateVersion;
     private long _lastAudioLevelPublishAtUnixMilliseconds = -1;
@@ -343,11 +364,13 @@ public sealed partial class MonitoringMediaCoordinator : IDisposable, IAsyncDisp
 
             if (_runTask is { IsCompleted: false })
             {
-                if (_stopRequested || _snapshot is { State: MediaSessionState.Stopping })
+                if (_stopRequested
+                    || _snapshot is { State: MediaSessionState.Stopping }
+                    || _snapshot is { IsTerminal: true })
                 {
                     return Result<MediaSessionSnapshot>.Failure(new Error(
                         MediaSessionErrorCodes.InvalidState,
-                        "Media-сеанс останавливается; дождитесь состояния Stopped."));
+                        "Media-сеанс останавливается или завершён; дождитесь состояния Stopped."));
                 }
 
                 if (_startTcs is null)
@@ -364,6 +387,7 @@ public sealed partial class MonitoringMediaCoordinator : IDisposable, IAsyncDisp
             else
             {
                 _stopRequested = false;
+                _stopPhaseTerminalDeliveryStarted = false;
                 _healthMonitor.Reset();
                 _transportState = null;
                 _captureActive = false;
@@ -376,10 +400,12 @@ public sealed partial class MonitoringMediaCoordinator : IDisposable, IAsyncDisp
                 _peerConfirmedSettings = null;
                 _childCryActive = false;
                 _childCryConfirmed = false;
+                _childCryStateReceived = false;
                 _lastChildCryStateAt = null;
                 _childCryStatus = null;
                 _childAppliedSettings = null;
                 _childTransmitGateOpen = false;
+                ResetChildTransmitPauseLocked();
                 _controlStateVersion++;
                 _lastAudioLevelPublishAtUnixMilliseconds = -1;
                 _session = MonitoringSession.Create(Guid.NewGuid().ToString("N"), _role, _timeProvider);
@@ -492,9 +518,13 @@ public sealed partial class MonitoringMediaCoordinator : IDisposable, IAsyncDisp
             {
                 _stopRequested = true;
 
-                if (_session is { } session && !session.IsTerminal && IsStoppableState(session.State))
+                if (_session is { } session && !session.IsTerminal)
                 {
-                    session.BeginStopping();
+                    EnsureSessionRoleStateForStopLocked(session);
+                    if (IsStoppableState(session.State))
+                    {
+                        session.BeginStopping();
+                    }
                 }
 
                 // Остановка снимает live-индикаторы: в Stopping/Stopped не должно оставаться
@@ -505,10 +535,12 @@ public sealed partial class MonitoringMediaCoordinator : IDisposable, IAsyncDisp
                 _peerConfirmedSettings = null;
                 _childCryActive = false;
                 _childCryConfirmed = false;
+                _childCryStateReceived = false;
                 _lastChildCryStateAt = null;
                 _childCryStatus = null;
                 _childAppliedSettings = null;
                 _childTransmitGateOpen = false;
+                ResetChildTransmitPauseLocked();
                 _controlStateVersion++;
                 _lastAudioLevelPublishAtUnixMilliseconds = -1;
                 stoppingSnapshot = SetSnapshotLocked(MediaSessionState.Stopping, null);
@@ -527,9 +559,17 @@ public sealed partial class MonitoringMediaCoordinator : IDisposable, IAsyncDisp
             // и сериализуются live-снимки; по TimeProvider-таймауту gate принудительно
             // открывается, чтобы Stop оставался bounded даже при подписчике, который не вернул
             // управление (нарушение контракта SnapshotChanged).
+            bool gateAcquired;
             try
             {
-                await _terminalPublicationGate.WaitAsync(cancellationToken);
+                using var gateWaitCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                var gateWaitTask = _terminalPublicationGate.WaitAsync(gateWaitCts.Token);
+                gateAcquired = await WaitGateTaskWithTimeoutAsync(
+                    _terminalPublicationGate,
+                    gateWaitTask,
+                    gateWaitCts,
+                    StartupPublicationTimeout,
+                    cancellationToken);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -538,6 +578,8 @@ public sealed partial class MonitoringMediaCoordinator : IDisposable, IAsyncDisp
                 throw;
             }
 
+            var publishStopping = false;
+            Task? stoppingDeliveryTask = null;
             try
             {
                 CancelQuietly(runCts);
@@ -546,23 +588,34 @@ public sealed partial class MonitoringMediaCoordinator : IDisposable, IAsyncDisp
                     await AwaitStartingPublicationOrForceAsync(startingGate, cancellationToken);
                 }
 
-                var publishStopping = false;
                 lock (_sync)
                 {
-                    // RunAsync мог терминально завершиться (например, отменённый setup): stale
+                    // RunAsync мог терминально завершиться (например, отменённый init): stale
                     // Stopping после terminal не публикуем.
                     publishStopping = stoppingSnapshot is not null
                         && _snapshot is { IsTerminal: false };
                 }
 
-                if (publishStopping)
+                if (publishStopping && stoppingHandler is not null)
                 {
-                    stoppingHandler?.Invoke(this, stoppingSnapshot!);
+                    // Ставим Stopping в последовательную очередь до освобождения terminal-гейта,
+                    // чтобы Finalize не мог поставить/доставить Stopped раньше Stopping; сам вызов
+                    // подписчика выполняется вне _terminalPublicationGate.
+                    stoppingDeliveryTask = EnqueueStopPhaseDelivery(stoppingSnapshot!, stoppingHandler);
                 }
             }
             finally
             {
-                _terminalPublicationGate.Release();
+                if (gateAcquired)
+                {
+                    _terminalPublicationGate.Release();
+                }
+            }
+
+            if (stoppingDeliveryTask is not null)
+            {
+                // Доставка вне _terminalPublicationGate: блокирующийся подписчик не вешает Stop.
+                await WaitForStopPhaseDeliveryAsync(stoppingDeliveryTask);
             }
         }
 
@@ -825,6 +878,12 @@ public sealed partial class MonitoringMediaCoordinator : IDisposable, IAsyncDisp
                     return;
                 }
 
+                // M03: SetupFailure установленной сессии (в т.ч. после PublishConnected, когда
+                // доменное состояние уже Connected) — не терминальный отказ: до backoff/повтора
+                // публикуем Degraded и Reconnecting, синхронизируя снимок и доменное состояние.
+                PublishDegraded(outcome.Reason);
+                PublishReconnecting();
+
                 retryIndex++;
                 if (!established && !_reconnectPolicy.CanAttempt(retryIndex))
                 {
@@ -836,20 +895,6 @@ public sealed partial class MonitoringMediaCoordinator : IDisposable, IAsyncDisp
             }
 
             networkLossRetries = 0;
-
-            // Первичный отказ самого аудио-устройства (микрофон/динамик/буфер) — это не сетевой
-            // разрыв: сообщаем typed error, не запуская reconnect-цикл. Сетевые потери (включая
-            // first-frame watchdog «звука нет») уходят в reconnect ниже. Для установленной сессии
-            // такой fast-fail не применяется (D1).
-            if (retryIndex == 0
-                && !established
-                && !outcome.MediaFlowing
-                && outcome.Error is { } mediaError
-                && IsDeviceAudioFailure(mediaError))
-            {
-                await FailStartup(mediaError);
-                return;
-            }
 
             // Сессия установилась (transport Connected) и потеряна — включая случай, когда первый
             // аудиокадр так и не пришёл (first-frame watchdog): это может быть сетевой media path,

@@ -1,4 +1,5 @@
 using Android.Content;
+using Android.Util;
 using BabyMonitor.App.Presentation;
 using BabyMonitor.Application.Updates;
 using BabyMonitor.Infrastructure.Updates;
@@ -18,11 +19,17 @@ internal sealed class UpdateComposition : IAsyncDisposable
     private const int HttpTimeoutSeconds = 20;
     private const string CacheSubdirectory = "updates";
     private const string UserAgentPrefix = "BabyMonitor/";
+    private const string UpdatesPreferencesName = "babymonitor_updates";
+    private const string LastAutoCheckAttemptKey = "last_auto_check_attempt_at_unix_ms";
+    private const string LogTag = "BabyMonitor.Updates";
+    private static readonly TimeSpan AutoCheckAttemptInterval = TimeSpan.FromHours(24);
 
     private readonly HttpClient _httpClient;
     private readonly IUpdateSettingsStore _settings;
     private readonly IAppVersionProvider _versionProvider;
     private readonly UpdateInstallStatusSource _installStatusSource;
+    private readonly ISharedPreferences? _preferences;
+    private readonly TimeProvider _timeProvider;
     private readonly string _installNotCompletedMessage;
     private readonly string _checkFailedMessage;
     private readonly string _installFailedMessage;
@@ -37,6 +44,8 @@ internal sealed class UpdateComposition : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(context);
         var applicationContext = context.ApplicationContext ?? context;
         var timeProvider = TimeProvider.System;
+        _timeProvider = timeProvider;
+        _preferences = applicationContext.GetSharedPreferences(UpdatesPreferencesName, FileCreationMode.Private);
 
         _versionProvider = new AndroidAppVersionProvider(applicationContext);
         _settings = new AndroidUpdateSettingsStore(applicationContext);
@@ -44,12 +53,20 @@ internal sealed class UpdateComposition : IAsyncDisposable
         _installNotCompletedMessage = applicationContext.GetString(Resource.String.update_install_not_completed);
         _checkFailedMessage = applicationContext.GetString(Resource.String.update_check_failed_message);
         _installFailedMessage = applicationContext.GetString(Resource.String.update_install_failed_message);
-        _httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(HttpTimeoutSeconds) };
+        // Ручная проверка каждого redirect-перехода в UpdateHttpPolicy требует отключить
+        // автоматическое следование редиректам HttpClient (I08).
+        _httpClient = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false })
+        {
+            Timeout = TimeSpan.FromSeconds(HttpTimeoutSeconds)
+        };
         _httpClient.DefaultRequestHeaders.UserAgent.ParseAdd(
             UserAgentPrefix + _versionProvider.GetCurrentVersion().VersionName);
 
+        var cacheDirectory = ResolveCacheDirectory(applicationContext);
+        UpdateCacheMaintenance.CleanupStaleApks(cacheDirectory, timeProvider);
+
         var source = new GitHubReleaseUpdateSource(_httpClient, timeProvider);
-        var downloader = new ApkUpdateDownloader(_httpClient, ResolveCacheDirectory(applicationContext), timeProvider);
+        var downloader = new ApkUpdateDownloader(_httpClient, cacheDirectory, timeProvider);
         var installer = new AndroidApkUpdateInstaller(applicationContext);
         Coordinator = new AppUpdateCoordinator(
             source,
@@ -66,8 +83,68 @@ internal sealed class UpdateComposition : IAsyncDisposable
     /// <summary>Включена ли автопроверка (persisted настройка).</summary>
     public bool AutoCheckEnabled => _settings.AutoCheckEnabled;
 
+    /// <summary>
+    /// Проверяет, прошло ли 24 часа с последней попытки автоматической проверки (успешной или
+    /// нет). Throttle хранится в SharedPreferences, поэтому не сбрасывается при пересоздании
+    /// MainActivity и не зависит от числа открытий экрана.
+    /// </summary>
+    public bool IsAutomaticCheckDue()
+    {
+        if (!_settings.AutoCheckEnabled)
+        {
+            return false;
+        }
+
+        long lastAttemptUnixMs;
+        try
+        {
+            lastAttemptUnixMs = _preferences?.GetLong(LastAutoCheckAttemptKey, 0) ?? 0;
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            Log.Warn(LogTag, "Auto check throttle read failed: " + exception.GetType().Name);
+            return true;
+        }
+
+        if (lastAttemptUnixMs <= 0)
+        {
+            return true;
+        }
+
+        try
+        {
+            var lastAttempt = DateTimeOffset.FromUnixTimeMilliseconds(lastAttemptUnixMs);
+            return _timeProvider.GetUtcNow() - lastAttempt >= AutoCheckAttemptInterval;
+        }
+        catch (ArgumentOutOfRangeException exception)
+        {
+            Log.Warn(LogTag, "Auto check throttle timestamp invalid: " + exception.GetType().Name);
+            return true;
+        }
+    }
+
+    /// <summary>Фиксирует момент автоматической проверки для суточного throttle.</summary>
+    public void MarkAutomaticCheckAttempt()
+    {
+        try
+        {
+            var editor = _preferences?.Edit();
+            if (editor is not null)
+            {
+                editor.PutLong(LastAutoCheckAttemptKey, _timeProvider.GetUtcNow().ToUnixTimeMilliseconds());
+                editor.Apply();
+            }
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            Log.Warn(LogTag, "Auto check throttle write failed: " + exception.GetType().Name);
+        }
+    }
+
     /// <summary>Создаёт ViewModel экрана обновлений (per-Activity).</summary>
-    public UpdateViewModel CreateViewModel() =>
+    /// <param name="isMonitoringActiveAsync">Проверка активного сеанса мониторинга перед установкой.</param>
+    public UpdateViewModel CreateViewModel(
+        Func<CancellationToken, Task<bool>>? isMonitoringActiveAsync = null) =>
         new(
             Coordinator,
             _settings,
@@ -75,7 +152,8 @@ internal sealed class UpdateComposition : IAsyncDisposable
             _installStatusSource,
             _installNotCompletedMessage,
             _checkFailedMessage,
-            _installFailedMessage);
+            _installFailedMessage,
+            isMonitoringActiveAsync);
 
     /// <summary>Фоновая автопроверка при запуске (throttle — внутри координатора).</summary>
     /// <param name="cancellationToken">Отмена при завершении Activity.</param>

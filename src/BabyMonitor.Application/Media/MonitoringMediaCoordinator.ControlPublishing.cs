@@ -46,6 +46,7 @@ public sealed partial class MonitoringMediaCoordinator
 
             _childCryActive = signal.Active;
             _childCryConfirmed = signal.Confirmed;
+            _childCryStateReceived = true;
             _lastChildCryStateAt = _timeProvider.GetUtcNow();
             _controlStateVersion++;
         }
@@ -188,6 +189,19 @@ public sealed partial class MonitoringMediaCoordinator
         if (snapshot is not null && IsCurrentLiveSnapshot(snapshot))
         {
             handler?.Invoke(this, snapshot);
+        }
+    }
+
+    /// <summary>
+    /// Отмечает локальную ожидаемую паузу передачи Child (гейт закрыт активным ИИ плача при
+    /// свежих кадрах capture): watch фиксирует свежесть по последнему обработанному кадру.
+    /// </summary>
+    private void UpdateChildTransmitPauseState(bool paused)
+    {
+        lock (_sync)
+        {
+            _childTransmitPaused = paused;
+            _lastChildTransmitPausedAt = paused ? _timeProvider.GetUtcNow() : null;
         }
     }
 
