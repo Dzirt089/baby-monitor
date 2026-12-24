@@ -459,6 +459,31 @@ F09/F42/D13/D14 — Task 24).
   Итоговые проверки: build 0/0, **1606/1606** тестов (Domain 48, Application 891,
   Infrastructure 350, Architecture 317), `git diff --check` чисто, уязвимых пакетов нет.
   Открытыми честно оставлены device-only/owner-gated/Store-пункты (см. отчёт аудита).
+- 2026-12-24 — коммит `66618cb`, push `main`, CI run 51546057511 — success; тег `v0.7.9`,
+  Release run 51547099565 — **failure** на шаге «Verify APK metadata and signing certificate»:
+  «ELF LOAD segment 0x1000 in libonnxruntime.so is not 16 KB aligned». Причина: на Linux-раннере
+  в `ResolvedFileToPublish` попадали host-RID native-ассеты `Microsoft.ML.OnnxRuntime`
+  (`runtimes/linux-x64/native/*.so`, 4 KB ELF) и упаковывались в APK; Android AAR при этом
+  содержит 16 KB-выровненные библиотеки. `v0.7.9` не опубликован (тег оставлен, не двигается).
+- 2026-12-24 — исправление: в `BabyMonitor.App.csproj` добавлен
+  `<PackageReference Include="Microsoft.ML.OnnxRuntime" ExcludeAssets="native" />` — host-RID
+  native-ассеты исключены, Android AAR по-прежнему подключается buildTransitive-targets пакета
+  (в APK остаются `libonnxruntime.so`/`libonnxruntime4j_jni.so` arm64-v8a/x86_64, все 16 KB).
+  Версия поднята до `0.7.10` (versionCode 710), CHANGELOG/README/roadmap/vision/exit report
+  обновлены. Локально на SDK 10.0.400 (установлен во временный каталог): build 0/0,
+  `dotnet format --verify-no-changes` exit 0, тесты 1606/1606, `git diff --check` чисто,
+  локальный APK проходит `zipalign -c -P 16`.
+- 2026-12-24 — коммит `76176f8`, push `main`, CI run 51552875788 — success; тег `v0.7.10`,
+  Release run 51555506962 — **success** (verify + publish signed release). GitHub Release:
+  https://github.com/Dzirt089/baby-monitor/releases/tag/v0.7.10 — `Радионяня 0.7.10`,
+  APK 46 964 711 байт, `app-release.apk.sha256`, `update-manifest.json`
+  (`versionName=0.7.10`, `versionCode=710`, `packageId=io.github.dzirt089.babymonitor`,
+  `apkAssetName=io.github.dzirt089.babymonitor-Signed.apk`). Post-release smoke: SHA-256 APK
+  совпадает с файлом и манифестом (`3305488ed6cc15eb69bc8d01d79944796d10dc6f802ee4e668e95dfdfe48a71e`),
+  `aapt dump badging` — versionCode 710 / versionName 0.7.10, `zipalign -c -P 16` — successful,
+  подпись — `CN=Baby Monitor Release, OU=Release, O=Dzirt089, C=RU` (один signer,
+  SHA-256 `7704f4decb3c05946105b709c5aae5835f8083aaa772126de964542459688792`). Device-проверки
+  v0.7.10 не выполнялись — ожидают владельца.
 
 ## Спека (аудит 2026-12-24)
 
