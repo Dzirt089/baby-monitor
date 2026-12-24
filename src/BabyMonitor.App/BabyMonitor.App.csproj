@@ -14,4 +14,14 @@
     <ProjectReference Include="..\BabyMonitor.Infrastructure\BabyMonitor.Infrastructure.csproj" />
     <ProjectReference Include="..\BabyMonitor.Platform.Android\BabyMonitor.Platform.Android.csproj" />
   </ItemGroup>
+
+  <ItemGroup>
+    <!--
+      OnnxRuntime NuGet содержит native-ассеты для всех RID (linux-x64/win/ios и т.д.), и на
+      Linux-раннере их .so с 4 KB ELF попадали в Android APK (проверка 16 KB падала). Для
+      Android нужен только AAR из runtimes/android/native/onnxruntime.aar — его подключает
+      buildTransitive target пакета; host-RID native-ассеты в APK исключаем.
+    -->
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" ExcludeAssets="native" />
+  </ItemGroup>
 </Project>

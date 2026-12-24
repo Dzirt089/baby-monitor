@@ -1,4 +1,4 @@
-﻿# Changelog
+# Changelog
 
 Все заметные изменения проекта описываются в этом файле.
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
@@ -8,10 +8,15 @@
 
 _Следующая версия._
 
-## [0.7.9] - 2026-12-24
+## [0.7.10] - 2026-12-24
 
 ### Fixed
 
+- **Сборка release APK/AAB:** native-ассеты `Microsoft.ML.OnnxRuntime` для host-RID
+  (linux-x64 и др., 4 KB ELF) исключены из Android-приложения через `ExcludeAssets="native"`;
+  в APK/AAB попадает только Android AAR (OnnxRuntime arm64-v8a/x86_64, 16 KB-выравнивание),
+  поэтому release-проверка `zipalign -P 16` и 16 KB ELF проходит на Linux-раннере
+  (`v0.7.9` не опубликован: release упал на этой проверке).
 - **Аудит 2026-12-24 по золотому стандарту коммерческой продуктовой инженерии** (отчёт
   `docs/operations/audit-2026-12-24-gold-standard-commercial.md`):
   - Child: закрытый гейт передачи по плачу больше не роняет `media flow` в watchdog через
