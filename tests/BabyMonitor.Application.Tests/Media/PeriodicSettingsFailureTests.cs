@@ -8,14 +8,15 @@ using BabyMonitor.Domain.Sessions;
 namespace BabyMonitor.Application.Tests.Media;
 
 /// <summary>
-/// M08: устойчивый отказ периодической отправки Settings Parent не должен молча теряться:
-/// ошибка наблюдается как типизированный отказ попытки (Degraded/Reconnecting), а не
-/// бесконечный молчаливый ретрай.
+/// Фоновая устойчивость (v0.7.11): устойчивый отказ периодической отправки Settings Parent
+/// (исключение адаптера) не завершает попытку. Сессия остаётся MediaFlowing при живом
+/// heartbeat/media, отправка продолжает повторяться, а после восстановления адаптера Settings
+/// доставляются.
 /// </summary>
 public sealed class PeriodicSettingsFailureTests
 {
     [Fact]
-    public async Task Parent_устойчивый_отказ_периодического_SendSettings_наблюдается()
+    public async Task Parent_устойчивый_отказ_периодического_SendSettings_не_рвёт_сессию_и_повторяется_до_восстановления()
     {
         var harness = new FixHarness();
         var transport = new FakeRealtimeTransportSession();
@@ -29,39 +30,40 @@ public sealed class PeriodicSettingsFailureTests
         await FixHarnessHelpers.WaitUntilOrAssertAsync(
             () => transport.GetSentSettings().Count >= 1,
             "исходный Settings отправлен");
+        var initialSettings = transport.GetSentSettings()[0];
         transport.SendSettingsHandler = (_, _) =>
             Task.FromException(new InvalidOperationException("Сбой отправки Settings."));
 
-        // Продвигаем fake-время шагами и ждём событие отказа с реальным таймаутом: фиксированное
-        // число шагов/PumpAsync не гарантирует выполнение продолжений таймеров под нагрузкой.
-        // Шаг синхронизирован с обработкой кадра Parent, чтобы watchdog не сработал раньше
-        // периодической отправки Settings из-за опережения fake-времени.
-        await FixHarnessHelpers.AdvanceUntilOrAssertAsync(
-            harness.Time,
-            () => events.Any(snapshot => snapshot.State is MediaSessionState.Degraded
-                or MediaSessionState.Reconnecting
-                or MediaSessionState.Failed),
-            "Устойчивый отказ периодической отправки Settings наблюдается",
-            async remaining =>
-            {
-                transport.RaiseHeartbeat();
-                var writesBefore = playback.WriteCalls;
-                transport.PushEncodedFrame(new byte[] { 1 });
-                await FixHarnessHelpers.WaitUntilOrAssertAsync(
-                    () => playback.WriteCalls > writesBefore
-                        || coordinator.Snapshot!.State is MediaSessionState.Degraded
-                            or MediaSessionState.Reconnecting
-                            or MediaSessionState.Failed,
-                    "кадр Parent обработан",
-                    timeout: remaining);
-            });
+        // Устойчивый сбой периодической отправки Settings не должен переводить сессию в
+        // Degraded/Reconnecting/Failed: heartbeat и входящие кадры продолжаются.
+        await FixHarnessHelpers.AdvanceWithLiveParentMediaAsync(
+            harness,
+            coordinator,
+            transport,
+            playback,
+            TimeSpan.FromSeconds(4));
 
-        Assert.Contains(
+        Assert.DoesNotContain(
             events,
             snapshot => snapshot.State is MediaSessionState.Degraded
                 or MediaSessionState.Reconnecting
                 or MediaSessionState.Failed);
-        Assert.True(transport.SendSettingsCalls >= 2, "Периодическая отправка Settings была вызвана");
+        Assert.Equal(MediaSessionState.MediaFlowing, coordinator.Snapshot!.State);
+        Assert.True(transport.SendSettingsCalls >= 3, "Периодическая отправка Settings продолжает повторяться");
+
+        // Адаптер выздоровел: следующая попытка доставляет Settings.
+        transport.SendSettingsHandler = null;
+        var deliveredBefore = transport.GetSentSettings().Count;
+        await FixHarnessHelpers.AdvanceWithLiveParentMediaUntilOrAssertAsync(
+            harness,
+            coordinator,
+            transport,
+            playback,
+            () => transport.GetSentSettings().Count > deliveredBefore,
+            "Settings доставлены после восстановления адаптера");
+
+        Assert.Equal(initialSettings, transport.GetSentSettings()[^1]);
+        Assert.Equal(MediaSessionState.MediaFlowing, coordinator.Snapshot!.State);
 
         var stop = await coordinator.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Equal(MediaSessionState.Stopped, stop.Value.State);

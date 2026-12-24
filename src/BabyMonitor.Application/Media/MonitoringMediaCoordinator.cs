@@ -63,10 +63,17 @@ public sealed partial class MonitoringMediaCoordinator : IDisposable, IAsyncDisp
     private static readonly TimeSpan CryTransmitHoldDuration = TimeSpan.FromSeconds(10);
 
     /// <summary>
-    /// Максимальный возраст последнего CryState Child, при котором закрытый гейт передачи
-    /// считается ожидаемой паузой, а не потерей media flow (Child шлёт CryState каждую секунду).
+    /// Максимальный возраст последнего CryState Child для подтверждения attention (M11):
+    /// устаревший сигнал не подтверждает голос/плач; на обнаружение обрыва сессии не влияет.
     /// </summary>
     private static readonly TimeSpan ChildCryStateFreshTimeout = TimeSpan.FromSeconds(3);
+
+    /// <summary>
+    /// Допуск ожидаемой паузы Child на закрытом гейте передачи по ИИ плача (v0.7.11):
+    /// выровнен с heartbeat-таймаутом, чтобы фоновая заминка capture не рвала сессию, но
+    /// реальная остановка захвата всё ещё приводила к срабатыванию watchdog после окна.
+    /// </summary>
+    private static readonly TimeSpan ChildGatePauseFreshTimeout = TimeSpan.FromSeconds(15);
     private const int AudioLevelPublishIntervalMilliseconds = 100;
     private static readonly TimeSpan PeerRetryPause = TimeSpan.FromMilliseconds(250);
     private static readonly TimeSpan PeerCandidateWaitTimeout = TimeSpan.FromMilliseconds(250);

@@ -54,7 +54,8 @@ public sealed class MediaSessionWatchdog : IDisposable
     /// <param name="onAlarm">Вызывается один раз вместе с media-loss отказом в <paramref name="onFailure"/>.</param>
     /// <param name="isMediaStallSuppressed">
     /// Необязательная проверка: true — отсутствие медиапакетов ожидаемо (например, гейт передачи
-    /// Child закрыт по решению ИИ плача, а CryState свежий) и не должно считаться потерей media flow.
+    /// Child закрыт по решению ИИ плача) и не должно считаться потерей media flow; реальную
+    /// потерю обнаруживают heartbeat-таймаут и ParentLossAlarm.
     /// </param>
     /// <exception cref="ArgumentException">Роль Unknown/неизвестна.</exception>
     /// <exception cref="ArgumentNullException">Любой обязательный аргумент равен null.</exception>
@@ -208,7 +209,7 @@ public sealed class MediaSessionWatchdog : IDisposable
             // оценивается как Inactive, а не Stalled. Порог отсчитывается от PublishConnected
             // попытки; на reconnect-попытке он увеличен (D2), чтобы медленный старт Child или
             // пересоздание playback не срывали попытку за 2 с. Если отсутствие кадров ожидаемо
-            // (гейт передачи Child закрыт по плачу и CryState свежий), отказ не поднимается.
+            // (гейт передачи Child закрыт по плачу), отказ не поднимается.
             var mediaTimeout = _isReconnect ? ReconnectFirstFrameTimeout : _healthMonitor.MediaTimeout;
             if (now - _connectedAt >= mediaTimeout && !mediaStallSuppressed)
             {

@@ -353,6 +353,67 @@ internal static class FixHarnessHelpers
         }
     }
 
+    /// <summary>
+    /// Продвигает fake-время Parent, сохраняя heartbeat и поток аудиокадров живыми: иначе
+    /// watchdog сработает по heartbeat/media раньше, чем проявится проверяемое поведение Settings.
+    /// </summary>
+    public static async Task AdvanceWithLiveParentMediaAsync(
+        FixHarness harness,
+        MonitoringMediaCoordinator coordinator,
+        FakeRealtimeTransportSession transport,
+        FakeAudioPlaybackSession playback,
+        TimeSpan duration)
+    {
+        var remaining = duration;
+        var step = TimeSpan.FromMilliseconds(250);
+        while (remaining > TimeSpan.Zero)
+        {
+            var advance = remaining < step ? remaining : step;
+            await PushParentMediaStepAsync(transport, coordinator, playback, null);
+            harness.Time.Advance(advance);
+            remaining -= advance;
+            await PumpAsync();
+        }
+    }
+
+    /// <summary>
+    /// Продвигает fake-время Parent до выполнения условия, поддерживая heartbeat/кадры и не
+    /// зависая на ожидании кадра, если сессия уже деградировала (для точной RED-диагностики).
+    /// </summary>
+    public static async Task AdvanceWithLiveParentMediaUntilOrAssertAsync(
+        FixHarness harness,
+        MonitoringMediaCoordinator coordinator,
+        FakeRealtimeTransportSession transport,
+        FakeAudioPlaybackSession playback,
+        Func<bool> condition,
+        string message)
+    {
+        await AdvanceUntilOrAssertAsync(
+            harness.Time,
+            condition,
+            message,
+            async remaining => await PushParentMediaStepAsync(transport, coordinator, playback, remaining),
+            step: TimeSpan.FromMilliseconds(250));
+    }
+
+    private static async Task PushParentMediaStepAsync(
+        FakeRealtimeTransportSession transport,
+        MonitoringMediaCoordinator coordinator,
+        FakeAudioPlaybackSession playback,
+        TimeSpan? remaining)
+    {
+        transport.RaiseHeartbeat();
+        var writesBefore = playback.WriteCalls;
+        transport.PushEncodedFrame(new byte[] { 1 });
+        await WaitUntilOrAssertAsync(
+            () => playback.WriteCalls > writesBefore
+                || coordinator.Snapshot!.State is MediaSessionState.Degraded
+                    or MediaSessionState.Reconnecting
+                    or MediaSessionState.Failed,
+            "кадр Parent обработан",
+            timeout: remaining);
+    }
+
     /// <summary>Ждёт условие, поддерживая heartbeat живым (без реальных таймеров).</summary>
     public static async Task WaitWithHeartbeatAsync(
         FakeRealtimeTransportSession transport,

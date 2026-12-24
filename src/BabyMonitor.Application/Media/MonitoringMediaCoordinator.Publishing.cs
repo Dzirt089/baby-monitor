@@ -1005,8 +1005,9 @@ public sealed partial class MonitoringMediaCoordinator
         var media = heartbeat.Media;
         if (media is AudioFlowState.Stalled && IsChildCryGatePausedLocked())
         {
-            // Гейт передачи Child закрыт по решению ИИ плача и CryState свежий: отсутствие
-            // пакетов — ожидаемая пауза, а не потеря media flow, health не помечается Stalled.
+            // Гейт передачи Child закрыт по решению ИИ плача: отсутствие пакетов — ожидаемая
+            // пауза, а не потеря media flow, health не помечается Stalled. Живучесть Child
+            // контролирует heartbeat/ParentLossAlarm, а не свежесть CryState.
             media = AudioFlowState.Inactive;
         }
 
@@ -1014,8 +1015,10 @@ public sealed partial class MonitoringMediaCoordinator
     }
 
     /// <summary>
-    /// true — гейт передачи Child сейчас закрыт по ИИ плача (ИИ активен, плач не подтверждён)
-    /// и последний CryState свежий; в этом состоянии отсутствие медиапакетов ожидаемо.
+    /// true — гейт передачи Child сейчас закрыт по ИИ плача (ИИ активен, плач не подтверждён):
+    /// для Parent — по последнему состоянию CryState (без окна свежести, живучесть по heartbeat),
+    /// для Child — с допуском <see cref="ChildGatePauseFreshTimeout"/>; в этом состоянии
+    /// отсутствие медиапакетов ожидаемо.
     /// </summary>
     private bool IsChildCryGatePaused()
     {
@@ -1029,23 +1032,25 @@ public sealed partial class MonitoringMediaCoordinator
     {
         if (_role is DeviceRole.Child)
         {
-            // M01: для Child ожидаемая пауза определяется локальным состоянием гейта передачи.
-            // Свежесть привязана к последнему обработанному кадру: если capture перестал давать
-            // кадры, пауза перестаёт быть ожидаемой и watchdog срабатывает по общим правилам.
+            // M01/v0.7.11: для Child ожидаемая пауза определяется локальным состоянием гейта
+            // передачи; допуск выровнен с heartbeat-таймаутом (ChildGatePauseFreshTimeout = 15 с),
+            // чтобы фоновая заминка capture не рвала сессию, а реальная остановка захвата
+            // приводила к срабатыванию watchdog после окна.
             return _childTransmitPaused
                 && _lastChildTransmitPausedAt is { } lastPausedAt
-                && _timeProvider.GetUtcNow() - lastPausedAt <= ChildCryStateFreshTimeout;
+                && _timeProvider.GetUtcNow() - lastPausedAt <= ChildGatePauseFreshTimeout;
         }
 
-        if (_role is not DeviceRole.Parent
-            || !_childCryActive
-            || _childCryConfirmed
-            || _lastChildCryStateAt is not { } lastCryStateAt)
+        if (_role is not DeviceRole.Parent)
         {
             return false;
         }
 
-        return _timeProvider.GetUtcNow() - lastCryStateAt <= ChildCryStateFreshTimeout;
+        // v0.7.11: для Parent закрытый гейт (Child-ИИ активен, плач не подтверждён) — состояние,
+        // а не свежесть CryState: живучесть Child контролирует heartbeat/ParentLossAlarm, а
+        // состояние сбрасывается при Reconnecting/Stop/Failed. Свежесть CryState остаётся
+        // только для CombineAttention (ChildCryStateFreshTimeout = 3 с).
+        return _childCryActive && !_childCryConfirmed;
     }
 
     /// <summary>Сбрасывает локальное состояние ожидаемой паузы передачи Child.</summary>

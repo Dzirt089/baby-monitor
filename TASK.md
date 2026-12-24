@@ -492,3 +492,49 @@ F09/F42/D13/D14 — Task 24).
 ## План (аудит 2026-12-24)
 
 `docs/superpowers/plans/2026-12-24-gold-standard-commercial-audit.md`
+
+## Фоновая устойчивость сессии: обрыв/тревога при блокировке экрана или сворачивании (2026-12-24)
+
+`Одобрение плана: 2026-12-24, владелец: «Одобряю — приступай» — спека docs/superpowers/specs/2026-12-24-background-session-resilience-design.md и план docs/superpowers/plans/2026-12-24-background-session-resilience.md одобрены (включая коммит/push и выпуск v0.7.11).`
+
+**Цель:** исправить регрессию v0.7.9/v0.7.10: при блокировке экрана/сворачивании приложения
+(не закрытии) у Parent/Child теряется связь и на Parent срабатывает тревога; вернуть стабильную
+фоновую работу.
+
+**Что нельзя:**
+- не менять протокол signaling v2, pairing/криптографию, роли Child/Parent, ApplicationId,
+  signing secrets; не добавлять NuGet-пакеты; не переносить Android-типы в Domain/Application;
+- не логировать/сохранять PCM/Opus, токены, ключи, fingerprint, IP, персональные данные;
+- не ослаблять тесты; device-сценарии не объявлять выполненными без реального прогона.
+
+**Прогресс:**
+- 2026-12-24 — `git pull --ff-only origin main` (0d73106 → 5ee7f9a; v0.7.9 аудит `66618cb`,
+  v0.7.10 `76176f8`). Разведка веером из 4 субагентов (diff v0.7.9, Android lifecycle/фон,
+  путь обрыва/тревоги, документы/тесты аудита). Подтверждено: (1) `ControlSendTimeout = 2 с`
+  + `RunParentSettingsLoopAsync`/начальная отправка Settings теперь валят попытку
+  (`SessionLost`/`failure.TrySetResult`) при фоновой задержке TLS-записи; (2) подавление
+  watchdog на закрытом гейте плача зависит от свежести `CryState`/паузы ≤3 с и снимается при
+  фоновой заминке кадров → `MediaFlowLost` + мгновенная тревога Parent; (3) ошибка
+  heartbeat-ping сразу вызывает `FailSession` + `Abort()` signaling → обрыв у обоих; P01
+  удерживает тревогу до «Понял». Созданы спека и план; код не менялся — ожидается одобрение
+  плана.
+- 2026-12-24 — план одобрен; TDD пулом субагентов: RED (обновлены `PeriodicSettingsFailureTests`,
+  `MediaGatePauseWatchdogTests`, `ParentCryGateMediaTests`; новые `BackgroundResilienceTests`,
+  Infrastructure-тест ошибки ping; 5 Application + 1 Infrastructure падений) → GREEN
+  (`ParentSettingsSender`, не-фатальные ретраи Settings, gate-pause Parent без свежести / Child
+  15 с, не-фатальный ping, отмена control-write без FailSession). Независимое ревью: закрыты
+  2 high (отмена Settings-write в транспорте → OCE без Abort; ограничение зависших отправок
+  4/30 с + наблюдение поздних отказов) и medium (catch в цикле Settings, rate-limited
+  наблюдаемость, catch finally); комментарии/доки актуализированы. `MediaLoops.cs` разгружен
+  вынесением отправки Settings в `ParentSettingsSender.cs` (1129 строк ≤ 1200).
+  Проверки: build Release на ASCII-копии 0 warnings/0 errors; тесты Domain 48, Application 893,
+  Infrastructure 352, Architecture 317 (в репозитории), всего **1610/1610**; format exit 0;
+  `git diff --check` чист. Device-проверки фона — за владельцем (§M).
+
+## Спека (текущая задача)
+
+`docs/superpowers/specs/2026-12-24-background-session-resilience-design.md`
+
+## План (текущая задача)
+
+`docs/superpowers/plans/2026-12-24-background-session-resilience.md`

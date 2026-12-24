@@ -8,6 +8,35 @@
 
 _Следующая версия._
 
+## [0.7.11] - 2026-12-24
+
+### Fixed
+
+- **Фоновая устойчивость сессии (регрессия v0.7.9):** при блокировке экрана или сворачивании
+  приложения (не закрытии) у Parent/Child больше не теряется связь и не срабатывает тревога на
+  Parent на фоновых заминках:
+  - таймаут/ошибка отправки `Settings` Parent → Child (2 с на попытку) больше не завершает
+    попытку — периодический цикл повторяет отправку; число одновременно зависших отправок
+    ограничено (`ParentSettingsSender`, cooldown 30 с), ошибки наблюдаются безопасно (без PII);
+  - подавление media-watchdog на закрытом гейте ИИ плача Child больше не зависит от
+    3-секундной свежести `CryState`: Parent подавляет по состоянию (`Active && !Confirmed`,
+    живучесть — heartbeat 15 с/ParentLossAlarm), Child — окно 15 с; 3 с остались только для
+    подтверждения attention;
+  - ошибка записи heartbeat-ping не вызывает немедленный `FailSession`/`Abort`: потерю
+    control-канала определяет heartbeat-таймаут (15 с, `HeartbeatMissed`);
+  - отмена control-write (таймаут Settings) в транспорте трактуется как отмена без
+    `FailSession`/`Abort` (даже если запись завершилась `IOException` после отмены токена).
+- `MediaLoops.cs` разгружен вынесением отправки Settings в `ParentSettingsSender.cs`
+  (лимит 1200 строк guard-теста соблюдён).
+
+### Verification (2026-12-24)
+
+- Build Release (ASCII-копия, как в CI) — 0 warnings/0 errors; тесты — Domain 48, Application 893,
+  Infrastructure 352, Architecture 317, всего **1610/1610**; `dotnet format --verify-no-changes
+  --no-restore` — exit 0; уязвимых пакетов нет; `git diff --check` чист.
+- Device-проверки фоновой работы (блокировка экрана/сворачивание, Doze, 8h soak) не выполнялись —
+  ожидают владельца (чеклист §M).
+
 ## [0.7.10] - 2026-12-24
 
 ### Fixed

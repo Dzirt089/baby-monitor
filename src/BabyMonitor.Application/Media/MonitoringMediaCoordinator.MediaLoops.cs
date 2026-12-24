@@ -594,7 +594,7 @@ public sealed partial class MonitoringMediaCoordinator
         using var controlPumpCts = new CancellationTokenSource();
         Task? cryAckPumpTask = null;
         Task? settingsLoopTask = null;
-        var settingsSendGate = new SemaphoreSlim(1, 1);
+        ParentSettingsSender? settingsSender = null;
         // mediaCts освобождается в конце метода (после finally): settings-loop завершается до
         // dispose, иначе EnsureSettingsSentAsync мог бы обратиться к уже освобождённому токену
         // (ObjectDisposedException) и подменить исход попытки.
@@ -642,92 +642,19 @@ public sealed partial class MonitoringMediaCoordinator
                 failure,
                 controlPumpCts.Token);
 
-            AudioDetectionSettingsSnapshot? lastSentSettings = null;
-            var lastSentAt = DateTimeOffset.MinValue;
-            Error? settingsSendError = null;
-
-            async ValueTask<bool> EnsureSettingsSentAsync()
-            {
-                await settingsSendGate.WaitAsync(mediaCts.Token).ConfigureAwait(false);
-                try
+            var sender = new ParentSettingsSender(
+                transport,
+                _timeProvider,
+                mediaCts.Token,
+                () =>
                 {
                     GetCurrentSettingsFields(out var preset, out var autoCalibrate, out var cryAiEnabled);
-                    var snapshot = new AudioDetectionSettingsSnapshot(preset, autoCalibrate, cryAiEnabled);
-                    var now = _timeProvider.GetUtcNow();
-                    if (lastSentSettings == snapshot
-                        && (IsPeerSettingsConfirmed(snapshot) || now - lastSentAt < ControlResendInterval))
-                    {
-                        return true;
-                    }
-
-                    using var sendCts = CancellationTokenSource.CreateLinkedTokenSource(mediaCts.Token);
-                    using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(mediaCts.Token);
-                    Task sendTask;
-                    try
-                    {
-                        sendTask = transport.SendSettingsAsync(snapshot, sendCts.Token);
-                    }
-                    catch (OperationCanceledException) when (mediaCts.IsCancellationRequested)
-                    {
-                        throw;
-                    }
-                    catch (RealtimeTransportClosedException)
-                    {
-                        settingsSendError = transport.LastError ?? CreateMediaFlowLostError();
-                        return false;
-                    }
-                    catch (Exception exception)
-                    {
-                        settingsSendError = MapAdapterFailure(exception);
-                        return false;
-                    }
-
-                    var timeoutTask = Task.Delay(ControlSendTimeout, _timeProvider, timeoutCts.Token);
-                    var completedSend = await Task.WhenAny(sendTask, timeoutTask).ConfigureAwait(false);
-                    if (!ReferenceEquals(completedSend, sendTask))
-                    {
-                        if (mediaCts.IsCancellationRequested)
-                        {
-                            throw new OperationCanceledException(mediaCts.Token);
-                        }
-
-                        CancelQuietly(sendCts);
-                        ObserveSettingsSendTask(sendTask);
-                        settingsSendError = new Error(
-                            RealtimeTransportErrorCodes.MediaFlowLost,
-                            "Отправка Settings не завершилась за отведённое время.");
-                        return false;
-                    }
-
-                    timeoutCts.Cancel();
-                    try
-                    {
-                        await sendTask.ConfigureAwait(false);
-                    }
-                    catch (OperationCanceledException) when (mediaCts.IsCancellationRequested)
-                    {
-                        throw;
-                    }
-                    catch (RealtimeTransportClosedException)
-                    {
-                        settingsSendError = transport.LastError ?? CreateMediaFlowLostError();
-                        return false;
-                    }
-                    catch (Exception exception)
-                    {
-                        settingsSendError = MapAdapterFailure(exception);
-                        return false;
-                    }
-
-                    lastSentSettings = snapshot;
-                    lastSentAt = now;
-                    return true;
-                }
-                finally
-                {
-                    settingsSendGate.Release();
-                }
-            }
+                    return new AudioDetectionSettingsSnapshot(preset, autoCalibrate, cryAiEnabled);
+                },
+                IsPeerSettingsConfirmed,
+                NotifyCleanupFailure,
+                ControlResendInterval);
+            settingsSender = sender;
 
             // M04: watchdog стартует до ожидания начальной отправки Settings, чтобы зависший
             // control-await не оставлял попытку без наблюдения failure (first-frame/heartbeat).
@@ -740,18 +667,15 @@ public sealed partial class MonitoringMediaCoordinator
                 connectedAt,
                 isReconnect);
 
-            if (!await EnsureSettingsSentAsync())
-            {
-                return AttemptOutcome.SessionLost(
-                    settingsSendError!,
-                    ReasonFromError(settingsSendError!),
-                    mediaFlowing);
-            }
+            // v0.7.11: таймаут/ошибка начальной отправки Settings не завершает попытку — watchdog
+            // уже стартовал выше и переведёт зависший адаптер из Connected по first-frame/
+            // heartbeat, а периодический цикл повторит отправку.
+            _ = await sender.EnsureSentAsync().ConfigureAwait(false);
 
             // Периодический повтор Settings по таймеру TimeProvider независимо от прихода
             // аудиокадров: закрывает случай, когда поток кадров не идёт (или Settings потерян),
             // пока Child не подтвердит снимок через SettingsAck.
-            settingsLoopTask = RunParentSettingsLoopAsync(EnsureSettingsSentAsync, failure, () => settingsSendError, controlPumpCts.Token);
+            settingsLoopTask = RunParentSettingsLoopAsync(sender.EnsureSentAsync, controlPumpCts.Token);
             var pcmBuffer = new byte[_codec.Format.Frame20MsBytes];
             // Переиспользуемый буфер FEC-восстановления (одна аллокация на попытку, без churn
             // по кадрам); заполняется только при разрыве RTP-нумерации.
@@ -1165,6 +1089,11 @@ public sealed partial class MonitoringMediaCoordinator
                 {
                     // Штатное завершение периодического повтора Settings при остановке попытки.
                 }
+                catch (Exception exception)
+                {
+                    // Непредвиденная ошибка цикла Settings не подменяет исход попытки.
+                    NotifyCleanupFailure(exception);
+                }
             }
 
             if (cryAckPumpTask is not null)
@@ -1179,7 +1108,7 @@ public sealed partial class MonitoringMediaCoordinator
                 }
             }
 
-            settingsSendGate.Dispose();
+            settingsSender?.Dispose();
 
             if (cryDetector is not null)
             {

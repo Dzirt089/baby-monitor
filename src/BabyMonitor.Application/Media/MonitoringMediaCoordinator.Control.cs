@@ -14,12 +14,6 @@ public sealed partial class MonitoringMediaCoordinator
     private static readonly TimeSpan ControlResendInterval = TimeSpan.FromSeconds(1);
 
     /// <summary>
-    /// Верхняя граница одной отправки Settings: зависший адаптер не должен оставлять media-цикл
-    /// (и запуск в Connected) без наблюдения failure.
-    /// </summary>
-    private static readonly TimeSpan ControlSendTimeout = TimeSpan.FromSeconds(2);
-
-    /// <summary>
     /// Граница очереди control-подтверждений (SettingsAck/CryStateAck): ack идемпотентны,
     /// при флуде peer-а старые отбрасываются, очередь не растёт без ограничения.
     /// </summary>
@@ -94,8 +88,6 @@ public sealed partial class MonitoringMediaCoordinator
     /// </summary>
     private async Task RunParentSettingsLoopAsync(
         Func<ValueTask<bool>> ensureSettingsSentAsync,
-        TaskCompletionSource<Error> failure,
-        Func<Error?> getSettingsSendError,
         CancellationToken cancellationToken)
     {
         try
@@ -103,12 +95,24 @@ public sealed partial class MonitoringMediaCoordinator
             while (true)
             {
                 await Task.Delay(ControlResendInterval, _timeProvider, cancellationToken).ConfigureAwait(false);
-                if (!await ensureSettingsSentAsync().ConfigureAwait(false))
+
+                // v0.7.11: неудача отправки Settings не завершает попытку: EnsureSettingsSentAsync
+                // уже ограничивает одну попытку ControlSendTimeout и наблюдает ошибку, а
+                // следующий тик повторит отправку. Реальную потерю связи обнаруживают
+                // transport.StateChanged, heartbeat-таймаут и media watchdog.
+                try
                 {
-                    // M08: устойчивый отказ периодической отправки Settings — типизированный
-                    // отказ попытки, а не молчаливый бесконечный ретрай.
-                    failure.TrySetResult(getSettingsSendError() ?? CreateMediaFlowLostError());
-                    return;
+                    _ = await ensureSettingsSentAsync().ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception exception) when (exception is not OutOfMemoryException)
+                {
+                    // Непредвиденная ошибка попытки не должна ронять задачу цикла и подменять
+                    // исход сессии: наблюдаем её и повторим на следующем тике.
+                    NotifyCleanupFailure(exception);
                 }
             }
         }
@@ -116,15 +120,6 @@ public sealed partial class MonitoringMediaCoordinator
         {
             // Штатное завершение периодического повтора Settings при остановке попытки.
         }
-    }
-
-    private static void ObserveSettingsSendTask(Task task)
-    {
-        _ = task.ContinueWith(
-            static completed => _ = completed.Exception,
-            CancellationToken.None,
-            TaskContinuationOptions.ExecuteSynchronously,
-            TaskScheduler.Default);
     }
 
     private static async Task PumpParentControlAsync(

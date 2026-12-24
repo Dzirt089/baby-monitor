@@ -359,8 +359,10 @@ public sealed class SipsorceryRealtimeTransportSession : IRealtimeTransportSessi
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
-            // Control-канал потерян: media-flow мог не заметить этого сразу, поэтому typed отказ.
-            FailSession(SignalingErrors.MediaFlowLost());
+            // v0.7.11: разовая ошибка записи ping в фоне не рвёт сессию и не закрывает signaling.
+            // Исключение наблюдаем безопасно, а потерю control-канала определяет существующий
+            // порог heartbeatTimeout → HeartbeatMissed.
+            ObserveFailure(exception);
         }
     }
 
@@ -444,6 +446,16 @@ public sealed class SipsorceryRealtimeTransportSession : IRealtimeTransportSessi
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
+        }
+        catch (Exception exception) when (cancellationToken.IsCancellationRequested)
+        {
+            // Отмена вызывающим (например, таймаут отправки Settings) не является отказом сессии:
+            // запись могла завершиться IOException/ObjectDisposedException после отмены токена —
+            // возвращаем контрактную отмену без FailSession/Abort.
+            throw new OperationCanceledException(
+                "Отправка control-сообщения отменена.",
+                exception,
+                cancellationToken);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {

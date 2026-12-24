@@ -591,3 +591,46 @@ Application-константа сохраняет границу слоёв и �
 Application 778, Infrastructure 322, Architecture 261 (всего **1409/1409**); build Release на
 ASCII-копии 0 warnings/0 errors; format exit 0; vuln чисто; `git diff --check` чист.
 Device-проверка About/шаринга — за владельцем (чеклист §L).
+
+---
+
+## 2026-12-24 — Фоновая устойчивость: не рвать связь и не тревожить на фоновых заминках (D18)
+
+**Контекст.** После v0.7.9 (аудит «золотой стандарт») владелец: при блокировке экрана или
+сворачивании приложения (не закрытии) у Parent/Child сразу теряется связь и на Parent срабатывает
+тревога; раньше в фоне всё работало. Разведка 4 субагентов подтвердила три регрессии:
+1) `ControlSendTimeout = 2 с` + `RunParentSettingsLoopAsync`/начальная отправка Settings стали
+фатальными (`SessionLost`/`failure.TrySetResult`) — фоновая задержка TLS-записи рвала сессию;
+2) подавление media-watchdog на закрытом гейте ИИ плача требовало свежести `CryState`/паузы
+≤3 с — фоновая пауза кадров/CryState >3 с давала `MediaFlowLost` и мгновенную тревогу Parent;
+3) ошибка записи heartbeat-ping сразу вызывала `FailSession` + `Abort()` signaling — обрыв у
+обоих; P01 удерживал тревогу до «Понял».
+
+**Решение (одобрено владельцем 2026-12-24).**
+- `ParentSettingsSender` (новый класс Application/Media): одна попытка отправки Settings
+  ограничена 2 с и отменяется по таймауту, но таймаут/ошибка **не фатальны** — периодический
+  цикл повторяет отправку; одновременно зависших отправок не больше 4, при исчерпании редкая
+  проба не чаще 30 с; ошибки наблюдаются rate-limited без PII. Реальная потеря — через
+  `transport.StateChanged`, heartbeat-таймаут и watchdog.
+- `IsChildCryGatePausedLocked`: Parent — по состоянию `_childCryActive && !_childCryConfirmed`
+  (живучесть — heartbeat/ParentLossAlarm), Child — окно `ChildGatePauseFreshTimeout = 15 с`;
+  `ChildCryStateFreshTimeout = 3 с` оставлен только для `CombineAttention`.
+- `SendHeartbeatPingAsync`: ошибка записи ping не вызывает `FailSession`; потерю определяет
+  `heartbeatTimeout` (15 с → `HeartbeatMissed`). `SendControlFrameAsync` при отменённом
+  вызывающим токене трактует любую ошибку записи как `OperationCanceledException` без
+  `FailSession`/`Abort`.
+- Протокол signaling v2 не менялся; новых пакетов нет; `MediaLoops.cs` разгружен
+  (≤1200 строк guard'а).
+
+**Почему:** фоновая задержка планировщика/Wi‑Fi — штатное явление; обрыв и тревога должны
+определяться устойчивой потерей (heartbeat 15 с, watchdog), а не одиночной задержкой записи.
+
+**Что теперь нельзя:** делать таймаут/ошибку отправки Settings фатальной; привязывать
+подавление media-stall на закрытом гейте к 3-секундной свежести; вызывать `FailSession` из
+ошибки записи heartbeat-ping; трактовать отмену control-write как отказ канала.
+
+**Как реализовали:** спека `docs/superpowers/specs/2026-12-24-background-session-resilience-design.md`,
+план `docs/superpowers/plans/2026-12-24-background-session-resilience.md`; тесты — Domain 48,
+Application 893, Infrastructure 352, Architecture 317 (**1610/1610**); build Release на
+ASCII-копии 0 warnings/0 errors; format exit 0; `git diff --check` чист.
+Device-проверка фоновой работы (блокировка/сворачивание/Doze) — за владельцем (чеклист §M).

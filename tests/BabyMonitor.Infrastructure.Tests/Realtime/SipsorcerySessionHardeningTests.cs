@@ -14,8 +14,9 @@ namespace BabyMonitor.Infrastructure.Tests.Realtime;
 /// <summary>
 /// Тесты устойчивости SipsorceryRealtimeTransportSession: отказ сессии закрывает signaling и
 /// отменяет зависшие control-отправки, heartbeat-таймаут не зависит от _sendLock, ошибки
-/// подписчиков изолированы, Close доводит очистку при сбое Dispose, Bye маппится в SessionClosed,
-/// а pump завершается до освобождения ресурсов.
+/// подписчиков изолированы, ошибка записи heartbeat ping не фатальна до heartbeat-таймаута,
+/// Close доводит очистку при сбое Dispose, Bye маппится в SessionClosed, а pump завершается до
+/// освобождения ресурсов.
 /// </summary>
 public sealed class SipsorcerySessionHardeningTests
 {
@@ -288,6 +289,131 @@ public sealed class SipsorcerySessionHardeningTests
 
         await closed.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(0, stream.ActiveWrites);
+    }
+
+    [Fact]
+    public async Task Ошибка_записи_heartbeat_ping_не_рвёт_сессию_до_heartbeat_таймаута()
+    {
+        using var keys = new FakePairingKeyStore();
+        var pingAttempts = 0;
+        var firstPingAttempted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var twoPingsAttempted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stream = new ScriptedStream
+        {
+            OnWrite = context =>
+            {
+                if (context.Buffer.Length > 0 && context.Buffer.Span[0] == (byte)SignalingFrameType.Ping)
+                {
+                    var attempt = Interlocked.Increment(ref pingAttempts);
+                    if (attempt == 1)
+                    {
+                        firstPingAttempted.TrySetResult();
+                    }
+
+                    if (attempt >= 2)
+                    {
+                        twoPingsAttempted.TrySetResult();
+                    }
+
+                    return ValueTask.FromException(new InvalidOperationException("Сбой записи heartbeat ping."));
+                }
+
+                return ValueTask.CompletedTask;
+            }
+        };
+        var connection = CreateConnection(stream, keys);
+        var options = new SipsorceryTransportOptions(
+            mediaConnectTimeout: TimeSpan.FromSeconds(5),
+            rtpBindAddress: IPAddress.Loopback,
+            signalingOptions: new SignalingOptions(TimeSpan.FromSeconds(5)),
+            heartbeatInterval: TimeSpan.FromMilliseconds(50),
+            heartbeatTimeout: TimeSpan.FromSeconds(2));
+        var session = new SipsorceryRealtimeTransportSession(
+            connection,
+            SipsorceryMediaHandshake.CreatePeerConnection(options),
+            options);
+        await using var _ = session;
+        var failed = new TaskCompletionSource<Error?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.StateChanged += (_, args) =>
+        {
+            if (args.State is RealtimeTransportState.Failed)
+            {
+                failed.TrySetResult(args.Error);
+            }
+        };
+
+        await firstPingAttempted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var next = await Task.WhenAny(
+            twoPingsAttempted.Task,
+            failed.Task,
+            Task.Delay(TimeSpan.FromSeconds(5)));
+        Assert.False(
+            ReferenceEquals(next, failed.Task),
+            "Ошибка записи ping немедленно вызвала FailSession вместо ожидания heartbeat-таймаута.");
+        Assert.True(
+            ReferenceEquals(next, twoPingsAttempted.Task),
+            "Heartbeat-pump не продолжил попытки ping после ошибки записи.");
+
+        // Ошибка записи ping не должна немедленно вызывать FailSession/закрывать signaling:
+        // heartbeat-pump продолжает работу, а исход определяет порог heartbeatTimeout.
+        Assert.Equal(RealtimeTransportState.Connected, session.State);
+        Assert.False(connection.IsClosed, "Ошибка записи ping не должна аварийно закрывать signaling.");
+        Assert.False(failed.Task.IsCompleted, "FailSession не должен срабатывать на ошибке записи ping.");
+
+        var error = await failed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.NotNull(error);
+        Assert.Equal(RealtimeTransportErrorCodes.HeartbeatMissed, error!.Code);
+        Assert.Equal(RealtimeTransportState.Failed, session.State);
+        Assert.Equal(RealtimeTransportErrorCodes.HeartbeatMissed, session.LastError!.Code);
+        Assert.True(connection.IsClosed, "По heartbeat-таймауту FailSession штатно прерывает signaling.");
+    }
+
+    [Fact]
+    public async Task Отмена_отправки_Settings_не_переводит_сессию_в_Failed()
+    {
+        using var keys = new FakePairingKeyStore();
+        var writeStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stream = new ScriptedStream
+        {
+            OnWrite = async context =>
+            {
+                if (context.Buffer.Length > 0 && context.Buffer.Span[0] == (byte)SignalingFrameType.Settings)
+                {
+                    writeStarted.TrySetResult();
+                    // Отмена токена операции: запись может завершиться IOException, как реальный
+                    // SslStream после отмены, а не OperationCanceledException.
+                    try
+                    {
+                        await Task.Delay(Timeout.Infinite, context.CancellationToken).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw new IOException("Запись прервана отменой.");
+                    }
+                }
+            }
+        };
+        var connection = CreateConnection(stream, keys);
+        var options = NoHeartbeatOptions();
+        var session = new SipsorceryRealtimeTransportSession(
+            connection,
+            SipsorceryMediaHandshake.CreatePeerConnection(options),
+            options);
+        await using var _ = session;
+
+        using var sendCts = new CancellationTokenSource();
+        var sendTask = session.SendSettingsAsync(
+            new AudioDetectionSettingsSnapshot(AudioSensitivityPreset.Normal, autoCalibrate: false, cryAiEnabled: true),
+            sendCts.Token);
+        await writeStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        await sendCts.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            async () => await sendTask.WaitAsync(TimeSpan.FromSeconds(2)));
+        Assert.Equal(RealtimeTransportState.Connected, session.State);
+        Assert.False(connection.IsClosed, "Отмена Settings-write не должна вызывать FailSession/Abort.");
     }
 
     private static SipsorceryTransportOptions NoHeartbeatOptions() => new(
