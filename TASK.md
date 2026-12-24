@@ -395,6 +395,16 @@ F09/F42/D13/D14 — Task 24).
   catch `ActivityNotFoundException or SecurityException`), сужен catch буфера; зафиксированы low
   (дубли строк, хрупкие guard-проверки — оставлены осознанно). Релиз v0.7.8 (708): CHANGELOG
   `[0.7.8] - 2026-12-23`, README/roadmap/DECISIONS D17/чеклист §L обновлены.
+- 2026-12-23 — проверки: build Release на ASCII-копии 0 warnings/0 errors; тесты Domain 48,
+  Application 778, Infrastructure 322, Architecture 261 (в репозитории; manifest-тесты — на
+  ASCII-копии), всего **1409/1409**; format exit 0; vuln чисто; `git diff --check` чист.
+  Коммит `dd2259f`, push `main`, CI run 51503952694 — success. Тег `v0.7.8` запушен; первый
+  Release run 51504713274 упал на тайминг-флейке `TlsSignalingServerAcceptTests` (HandshakeTimeout
+  500 мс на нагруженном раннере) → тест стабилизирован (2 с, коммит `38f8749`, CI 51505486971 —
+  success), Release workflow перезапущен: verify + publish success, GitHub Release опубликован
+  (APK 46.8 МБ, `app-release.apk.sha256`, `update-manifest.json`)
+  https://github.com/Dzirt089/baby-monitor/releases/tag/v0.7.8. Device-проверки About/шаринга и
+  D16 — за владельцем (чеклист §J–§L).
 
 ## Спека (текущая задача)
 
