@@ -39,10 +39,9 @@ public sealed partial class MonitoringMediaCoordinator
         return dspAttention && confirmed;
     }
 
-    private static async Task PumpChildSettingsAcksAsync(
+    private async Task PumpChildSettingsAcksAsync(
         IRealtimeTransportSession transport,
         ChannelReader<AudioDetectionSettingsSnapshot> reader,
-        TaskCompletionSource<Error> failure,
         CancellationToken cancellationToken)
     {
         try
@@ -57,21 +56,41 @@ public sealed partial class MonitoringMediaCoordinator
                 {
                     throw;
                 }
-                catch (RealtimeTransportClosedException)
+                catch (Exception exception)
                 {
-                    failure.TrySetResult(transport.LastError ?? CreateMediaFlowLostError());
-                    return;
-                }
-                catch (Exception)
-                {
-                    failure.TrySetResult(CreateMediaFlowLostError());
-                    return;
+                    // Ошибка отправки SettingsAck не обрывает сессию Child: Parent повторит
+                    // Settings до получения подтверждения. Наблюдатель очистки получает тип
+                    // исключения для безопасного лога без PII; pump продолжает работу.
+                    NotifyCleanupFailure(exception);
                 }
             }
         }
         catch (OperationCanceledException)
         {
             // Штатное завершение pump-а при остановке попытки.
+        }
+    }
+
+    /// <summary>
+    /// Периодически повторяет отправку Settings Parent → Child по <see cref="TimeProvider"/>
+    /// независимо от потока аудиокадров, пока снимок не подтверждён SettingsAck; при изменении
+    /// снимка настройки уходят немедленно. Останавливается по cancellation token попытки.
+    /// </summary>
+    private async Task RunParentSettingsLoopAsync(
+        Func<ValueTask<bool>> ensureSettingsSentAsync,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            while (true)
+            {
+                await Task.Delay(ControlResendInterval, _timeProvider, cancellationToken).ConfigureAwait(false);
+                await ensureSettingsSentAsync().ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Штатное завершение периодического повтора Settings при остановке попытки.
         }
     }
 

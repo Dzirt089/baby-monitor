@@ -494,15 +494,31 @@ internal sealed class FakeRealtimeTransportSession : IRealtimeTransportSession
         return Task.CompletedTask;
     }
 
+    /// <summary>
+    /// Исключение, которым завершается следующий <see cref="SendSettingsAckAsync"/>: используется
+    /// для проверки, что ошибка отправки подтверждения не рвёт сессию Child.
+    /// </summary>
+    public Exception? SettingsAckException { get; set; }
+
     public Task SendSettingsAckAsync(
         AudioDetectionSettingsSnapshot settings,
         CancellationToken cancellationToken)
     {
+        Exception? failure;
         lock (_sync)
         {
             EnsureOpen();
             SendSettingsAckCalls++;
-            _sentSettingsAcks.Add(settings);
+            failure = SettingsAckException;
+            if (failure is null)
+            {
+                _sentSettingsAcks.Add(settings);
+            }
+        }
+
+        if (failure is not null)
+        {
+            return Task.FromException(failure);
         }
 
         return Task.CompletedTask;
@@ -802,6 +818,13 @@ internal sealed class FakeAudioCapture : IAudioCapture
     /// <summary>Исключение платформенного адаптера, возникающее при каждом ReadAsync.</summary>
     public Exception? ReadException { get; set; }
 
+    /// <summary>
+    /// Необязательный хук, вызываемый при успешном старте capture до возврата результата:
+    /// позволяет смоделировать событие transport (например, ранний Settings), пришедшее до
+    /// старта media-цикла Child.
+    /// </summary>
+    public Action? OnStarted { get; set; }
+
     public Task<Result<IAudioCaptureSession>> StartAsync(
         AudioCaptureOptions options,
         CancellationToken cancellationToken)
@@ -817,6 +840,7 @@ internal sealed class FakeAudioCapture : IAudioCapture
 
         LastSession = new FakeAudioCaptureSession(options.Format) { ReadException = ReadException };
         Sessions.Add(LastSession);
+        OnStarted?.Invoke();
         return Task.FromResult(Result<IAudioCaptureSession>.Success(LastSession));
     }
 }
@@ -1132,6 +1156,7 @@ internal sealed class FakeCryClassifier : ICryClassifier
     private readonly object _sync = new();
     private readonly Queue<Result<float>> _results = new();
     private readonly List<int> _sampleLengths = new();
+    private readonly List<float> _callMaxAbs = new();
     private float _probability = 0.9f;
 
     public bool IsAvailable { get; set; } = true;
@@ -1154,6 +1179,21 @@ internal sealed class FakeCryClassifier : ICryClassifier
         }
     }
 
+    /// <summary>
+    /// Максимальная абсолютная амплитуда (в единицах −1…1) переданного классификатору окна по
+    /// каждому вызову: позволяет проверить, что Child подаёт в детектор сырой PCM до усиления.
+    /// </summary>
+    public IReadOnlyList<float> CallMaxAbs
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _callMaxAbs.ToArray();
+            }
+        }
+    }
+
     public void SetProbability(float probability) => _probability = probability;
 
     public void Enqueue(Result<float> result)
@@ -1166,10 +1206,21 @@ internal sealed class FakeCryClassifier : ICryClassifier
 
     public Result<float> ClassifyCry(ReadOnlySpan<float> samples16k)
     {
+        var maxAbs = 0f;
+        foreach (var sample in samples16k)
+        {
+            var abs = Math.Abs(sample);
+            if (abs > maxAbs)
+            {
+                maxAbs = abs;
+            }
+        }
+
         lock (_sync)
         {
             CallCount++;
             _sampleLengths.Add(samples16k.Length);
+            _callMaxAbs.Add(maxAbs);
             if (AlwaysFail)
             {
                 return Result<float>.Failure(new Error("audio.cry.inference_failed", "Ошибка инференса."));

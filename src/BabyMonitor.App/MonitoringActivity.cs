@@ -63,6 +63,7 @@ public sealed class MonitoringActivity : PermissionActivity
     private TextView? _audioLevelLabel;
     private TextView? _stateBadge;
     private StateBadge? _renderedStateBadge;
+    private TextView? _childIndicator;
     private ProgressBar? _audioLevel;
     private LevelRingView? _audioLevelRing;
     private View? _sensitivitySection;
@@ -92,6 +93,7 @@ public sealed class MonitoringActivity : PermissionActivity
     private string? _lastErrorText;
     private string? _lastNoticeText;
     private string? _lastAudioLevelLabelText;
+    private string? _lastChildIndicatorText;
     private string? _lastSensitivityText;
     private int _lastAudioLevelPercent = -1;
     private bool _screenDimmed;
@@ -139,6 +141,7 @@ public sealed class MonitoringActivity : PermissionActivity
         _audioLevelSection = FindViewById<View>(Resource.Id.monitoring_audio_level_section);
         _audioLevelLabel = FindViewById<TextView>(Resource.Id.monitoring_audio_level_label);
         _stateBadge = FindViewById<TextView>(Resource.Id.monitoring_state_badge);
+        _childIndicator = FindViewById<TextView>(Resource.Id.monitoring_child_indicator);
         _audioLevel = FindViewById<ProgressBar>(Resource.Id.monitoring_audio_level);
         _audioLevelRing = FindViewById<LevelRingView>(Resource.Id.monitoring_audio_level_ring);
         _start = FindViewById<Button>(Resource.Id.monitoring_start);
@@ -946,6 +949,7 @@ public sealed class MonitoringActivity : PermissionActivity
         }
 
         RenderStateBadge(media);
+        RenderChildIndicator(media);
 
         if (_start is not null)
         {
@@ -1025,6 +1029,91 @@ public sealed class MonitoringActivity : PermissionActivity
             System.Globalization.CultureInfo.CurrentCulture,
             GetString(Resource.String.cd_monitoring_state_badge),
             text);
+    }
+
+    /// <summary>
+    /// Индикация Child: статус ИИ плача, принятые настройки и состояние гейта передачи. Видна
+    /// только роли Child при активной media-сессии; для Parent и вне сессии скрыта. Текст и
+    /// contentDescription обновляются только при изменении, без обновлений на каждый Render.
+    /// </summary>
+    private void RenderChildIndicator(MediaSessionSnapshot? media)
+    {
+        if (_childIndicator is null)
+        {
+            return;
+        }
+
+        if (_role is not DeviceRole.Child || media is null || !media.IsRunning)
+        {
+            _childIndicator.Visibility = ViewStates.Gone;
+            _lastChildIndicatorText = null;
+            return;
+        }
+
+        var cryStatusText = GetString(MapChildCryStatus(media.ChildCryStatus));
+        var cryAiText = string.Format(
+            System.Globalization.CultureInfo.InvariantCulture,
+            GetString(Resource.String.monitoring_child_cry_ai_format),
+            cryStatusText);
+        var settingsText = FormatChildAppliedSettings(media.ChildAppliedSettings);
+        var transmitText = string.Format(
+            System.Globalization.CultureInfo.InvariantCulture,
+            GetString(Resource.String.monitoring_child_transmit_format),
+            GetString(media.ChildTransmitGateOpen
+                ? Resource.String.monitoring_child_transmit_open
+                : Resource.String.monitoring_child_transmit_closed));
+        var text = string.Format(
+            System.Globalization.CultureInfo.InvariantCulture,
+            GetString(Resource.String.monitoring_child_indicator_format),
+            cryAiText,
+            settingsText,
+            transmitText);
+        _childIndicator.Visibility = ViewStates.Visible;
+        var changed = !string.Equals(_lastChildIndicatorText, text, StringComparison.Ordinal);
+        SetTextIfChanged(_childIndicator, text, ref _lastChildIndicatorText);
+        if (changed)
+        {
+            _childIndicator.ContentDescription = string.Format(
+                System.Globalization.CultureInfo.InvariantCulture,
+                GetString(Resource.String.cd_monitoring_child_indicator),
+                text);
+        }
+    }
+
+    private string FormatChildAppliedSettings(AudioDetectionSettingsSnapshot? settings)
+    {
+        if (settings is null)
+        {
+            return GetString(Resource.String.monitoring_child_settings_unknown);
+        }
+
+        return string.Format(
+            System.Globalization.CultureInfo.InvariantCulture,
+            GetString(Resource.String.monitoring_child_settings_format),
+            GetString(MapSensitivityLabel(settings.Sensitivity)),
+            GetString(settings.AutoCalibrate
+                ? Resource.String.monitoring_child_settings_on
+                : Resource.String.monitoring_child_settings_off),
+            GetString(settings.CryAiEnabled
+                ? Resource.String.monitoring_child_settings_on
+                : Resource.String.monitoring_child_settings_off));
+    }
+
+    private static int MapChildCryStatus(CryAiDiagnosticsState? status)
+    {
+        if (status is not { } state)
+        {
+            return Resource.String.monitoring_child_cry_ai_unknown;
+        }
+
+        return state switch
+        {
+            CryAiDiagnosticsState.Active => Resource.String.monitoring_child_cry_ai_active,
+            CryAiDiagnosticsState.WarmingUp => Resource.String.monitoring_child_cry_ai_warming_up,
+            CryAiDiagnosticsState.Unavailable => Resource.String.monitoring_child_cry_ai_unavailable,
+            CryAiDiagnosticsState.Off => Resource.String.monitoring_child_cry_ai_off,
+            _ => Resource.String.monitoring_child_cry_ai_unknown
+        };
     }
 
     /// <summary>

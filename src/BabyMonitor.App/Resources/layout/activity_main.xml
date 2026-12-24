@@ -142,12 +142,11 @@
             android:text="@string/main_tutorial_button" />
 
         <Button
-            android:id="@+id/updates_button"
+            android:id="@+id/about_button"
             style="@style/Widget.BabyMonitor.Button.Text"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
-            android:contentDescription="@string/cd_updates_button"
-            android:text="@string/updates_button" />
+            android:text="@string/about_button" />
     </LinearLayout>
 </ScrollView>

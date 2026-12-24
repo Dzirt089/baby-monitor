@@ -58,6 +58,15 @@ public sealed partial class MonitoringMediaCoordinator : IDisposable, IAsyncDisp
 
     private static readonly TimeSpan AlarmWatchdogPeriod = TimeSpan.FromMilliseconds(500);
     private static readonly TimeSpan LiveSnapshotRefreshPeriod = TimeSpan.FromSeconds(1);
+
+    /// <summary>Сколько гейт передачи Child удерживается открытым после последнего подтверждения плача.</summary>
+    private static readonly TimeSpan CryTransmitHoldDuration = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// Максимальный возраст последнего CryState Child, при котором закрытый гейт передачи
+    /// считается ожидаемой паузой, а не потерей media flow (Child шлёт CryState каждую секунду).
+    /// </summary>
+    private static readonly TimeSpan ChildCryStateFreshTimeout = TimeSpan.FromSeconds(3);
     private const int AudioLevelPublishIntervalMilliseconds = 100;
     private static readonly TimeSpan PeerRetryPause = TimeSpan.FromMilliseconds(250);
     private static readonly TimeSpan PeerCandidateWaitTimeout = TimeSpan.FromMilliseconds(250);
@@ -128,6 +137,10 @@ public sealed partial class MonitoringMediaCoordinator : IDisposable, IAsyncDisp
     private AudioDetectionSettingsSnapshot? _peerConfirmedSettings;
     private bool _childCryActive;
     private bool _childCryConfirmed;
+    private DateTimeOffset? _lastChildCryStateAt;
+    private CryAiDiagnosticsState? _childCryStatus;
+    private AudioDetectionSettingsSnapshot? _childAppliedSettings;
+    private bool _childTransmitGateOpen;
     private long _controlStateVersion;
     private long _publishedControlStateVersion;
     private long _lastAudioLevelPublishAtUnixMilliseconds = -1;
@@ -363,6 +376,10 @@ public sealed partial class MonitoringMediaCoordinator : IDisposable, IAsyncDisp
                 _peerConfirmedSettings = null;
                 _childCryActive = false;
                 _childCryConfirmed = false;
+                _lastChildCryStateAt = null;
+                _childCryStatus = null;
+                _childAppliedSettings = null;
+                _childTransmitGateOpen = false;
                 _controlStateVersion++;
                 _lastAudioLevelPublishAtUnixMilliseconds = -1;
                 _session = MonitoringSession.Create(Guid.NewGuid().ToString("N"), _role, _timeProvider);
@@ -488,6 +505,10 @@ public sealed partial class MonitoringMediaCoordinator : IDisposable, IAsyncDisp
                 _peerConfirmedSettings = null;
                 _childCryActive = false;
                 _childCryConfirmed = false;
+                _lastChildCryStateAt = null;
+                _childCryStatus = null;
+                _childAppliedSettings = null;
+                _childTransmitGateOpen = false;
                 _controlStateVersion++;
                 _lastAudioLevelPublishAtUnixMilliseconds = -1;
                 stoppingSnapshot = SetSnapshotLocked(MediaSessionState.Stopping, null);

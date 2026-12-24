@@ -77,6 +77,21 @@
     <string name="monitoring_state_loud">Громкий звук</string>
     <string name="monitoring_state_cry">Плач</string>
     <string name="cd_monitoring_state_badge">Состояние звука: {0}</string>
+    <string name="monitoring_child_indicator_format">{0} · {1} · {2}</string>
+    <string name="cd_monitoring_child_indicator">Индикация ребёнка: {0}</string>
+    <string name="monitoring_child_cry_ai_format">ИИ плача: {0}</string>
+    <string name="monitoring_child_cry_ai_active">активен</string>
+    <string name="monitoring_child_cry_ai_warming_up">окно не набрано</string>
+    <string name="monitoring_child_cry_ai_unavailable">недоступен</string>
+    <string name="monitoring_child_cry_ai_off">выключен</string>
+    <string name="monitoring_child_cry_ai_unknown">н/д</string>
+    <string name="monitoring_child_settings_format">Настройки: чувствительность {0}, шум {1}, ИИ {2}</string>
+    <string name="monitoring_child_settings_unknown">Настройки: н/д</string>
+    <string name="monitoring_child_settings_on">вкл</string>
+    <string name="monitoring_child_settings_off">выкл</string>
+    <string name="monitoring_child_transmit_format">Передача: {0}</string>
+    <string name="monitoring_child_transmit_open">открыта</string>
+    <string name="monitoring_child_transmit_closed">по плачу</string>
     <string name="cd_monitoring_start">Запустить мониторинг</string>
     <string name="cd_monitoring_stop">Остановить мониторинг</string>
     <string name="monitoring_progress_cd">Идёт операция мониторинга</string>
@@ -213,9 +228,19 @@
     <string name="diagnostics_copy_label">Диагностика радионяни</string>
     <string name="diagnostics_copied">Диагностика скопирована</string>
     <string name="diagnostics_copy_unavailable">Не удалось скопировать диагностику.</string>
+    <!-- О программе и шаринг ссылки на последний релиз -->
+    <string name="about_label">О программе</string>
+    <string name="about_button">О программе</string>
+    <string name="about_version_format">Версия приложения: {0}</string>
+    <string name="about_description">Локальная радионяня для двух телефонов в одной Wi-Fi-сети. Без аккаунта и облака, звук не записывается.</string>
+    <string name="about_updates_button">Обновления</string>
+    <string name="about_share_button">Поделиться ссылкой на последний релиз</string>
+    <string name="about_share_text_format">Радионяня — последний релиз: {0}</string>
+    <string name="about_share_subject">Радионяня — последний релиз</string>
+    <string name="about_share_chooser">Поделиться ссылкой</string>
+    <string name="about_link_copied">Ссылка скопирована в буфер обмена</string>
+    <string name="about_link_text">Страница последнего релиза: {0}</string>
     <!-- 009: app auto-update (GitHub Releases) -->
-    <string name="updates_button">Обновления</string>
-    <string name="cd_updates_button">Открыть экран обновлений</string>
     <string name="update_label">Обновления</string>
     <string name="update_title">Обновления</string>
     <string name="update_current_version_format">Текущая версия: {0}</string>

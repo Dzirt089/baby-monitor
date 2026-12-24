@@ -189,6 +189,7 @@ public sealed class ThemeResourcesTests
             ("UpdateActivity.cs", "activity_update.xml"),
             ("DiagnosticsActivity.cs", "activity_diagnostics.xml"),
             ("TutorialActivity.cs", "activity_tutorial.xml"),
+            ("AboutActivity.cs", "activity_about.xml"),
         };
 
         var violations = new List<string>();

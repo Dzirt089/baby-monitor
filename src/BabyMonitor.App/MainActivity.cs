@@ -17,10 +17,10 @@ namespace BabyMonitor.App;
 
 /// <summary>
 /// Экран выбора роли. Роль выбирается явно и передаётся в PairingActivity (006 phase 2);
-/// скрытого default нет, сопряжение предшествует мониторингу. Здесь же — кнопка «Обновления» (009)
-/// и фоновая автопроверка обновлений при запуске: не блокирует UI, работает по любой сети и
-/// суточный throttle проверяет Application-координатор, пользователю при найденном обновлении
-/// показывается диалог.
+/// скрытого default нет, сопряжение предшествует мониторингу. Здесь же — кнопка «О программе»
+/// (обновления перенесены в окно About) и фоновая автопроверка обновлений при запуске: не
+/// блокирует UI, работает по любой сети и суточный throttle проверяет Application-координатор,
+/// пользователю при найденном обновлении показывается диалог.
 /// </summary>
 [Activity(Label = "@string/app_name", MainLauncher = true, Exported = true)]
 public sealed class MainActivity : PermissionActivity
@@ -54,7 +54,7 @@ public sealed class MainActivity : PermissionActivity
 
         FindViewById<View>(Resource.Id.role_child)!.Click += (_, _) => OpenPairing(DeviceRole.Child);
         FindViewById<View>(Resource.Id.role_parent)!.Click += (_, _) => OpenPairing(DeviceRole.Parent);
-        FindViewById<Button>(Resource.Id.updates_button)!.Click += (_, _) => OpenUpdates();
+        FindViewById<Button>(Resource.Id.about_button)!.Click += (_, _) => OpenAbout();
         FindViewById<Button>(Resource.Id.main_help_button)!.Click += (_, _) => OpenTutorial();
         FindViewById<Button>(Resource.Id.main_tutorial_button)!.Click += (_, _) => OpenTutorial();
 
@@ -118,7 +118,12 @@ public sealed class MainActivity : PermissionActivity
         StartActivity(intent);
     }
 
-    private void OpenUpdates(bool checkImmediately = false)
+    private void OpenAbout()
+    {
+        StartActivity(new Intent(this, typeof(AboutActivity)));
+    }
+
+    private void OpenUpdateScreen(bool checkImmediately = false)
     {
         var intent = new Intent(this, typeof(UpdateActivity));
         if (checkImmediately)
@@ -271,7 +276,7 @@ public sealed class MainActivity : PermissionActivity
             update.Manifest.VersionName));
         builder.SetPositiveButton(
             GetString(Resource.String.update_available_now),
-            (_, _) => OpenUpdates(checkImmediately: true));
+            (_, _) => OpenUpdateScreen(checkImmediately: true));
         builder.SetNegativeButton(GetString(Resource.String.update_available_later), (_, _) => { });
         builder.Show();
     }

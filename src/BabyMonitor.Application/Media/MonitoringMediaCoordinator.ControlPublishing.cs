@@ -1,3 +1,6 @@
+using BabyMonitor.Application.Abstractions.Audio;
+using BabyMonitor.Domain.Devices;
+
 namespace BabyMonitor.Application.Media;
 
 public sealed partial class MonitoringMediaCoordinator
@@ -43,10 +46,110 @@ public sealed partial class MonitoringMediaCoordinator
 
             _childCryActive = signal.Active;
             _childCryConfirmed = signal.Confirmed;
+            _lastChildCryStateAt = _timeProvider.GetUtcNow();
             _controlStateVersion++;
         }
 
         TryPublishControlStateSnapshot();
+    }
+
+    /// <summary>
+    /// Записывает принятый Child-ом снимок настроек и публикует обновление снимка. Вызывается
+    /// до фактического применения процессору в медиа-цикле, чтобы индикация Child и сравнение
+    /// настроек были актуальны сразу после получения Settings.
+    /// </summary>
+    private void UpdateChildAppliedSettings(AudioDetectionSettingsSnapshot settings)
+    {
+        lock (_sync)
+        {
+            if (_disposed
+                || _stopRequested
+                || _role is not DeviceRole.Child
+                || _session is null
+                || _snapshot is not { IsTerminal: false })
+            {
+                return;
+            }
+
+            var changed = !Equals(_childAppliedSettings, settings);
+            _childAppliedSettings = settings;
+            if (_childCryStatus is null)
+            {
+                // Начальная оценка статуса до первого тика медиа-цикла, чтобы индикация не
+                // оставалась пустой между получением Settings и стартом обработки кадров.
+                _childCryStatus = !settings.CryAiEnabled
+                    ? CryAiDiagnosticsState.Off
+                    : _cryClassifier is null || !_cryClassifier.IsAvailable
+                        ? CryAiDiagnosticsState.Unavailable
+                        : CryAiDiagnosticsState.WarmingUp;
+                changed = true;
+            }
+
+            if (changed)
+            {
+                _controlStateVersion++;
+            }
+            else
+            {
+                return;
+            }
+        }
+
+        TryPublishControlStateSnapshot();
+    }
+
+    /// <summary>
+    /// Записывает Child-видимые состояния ИИ плача и гейта передачи и публикует снимок при
+    /// изменении. Вызывается из медиа-цикла Child после обработки кадра/смены настроек.
+    /// </summary>
+    private void UpdateChildTransmitControlState(CryAiDiagnosticsState status, bool gateOpen)
+    {
+        lock (_sync)
+        {
+            if (_disposed
+                || _stopRequested
+                || _role is not DeviceRole.Child
+                || _session is null
+                || _snapshot is not { IsTerminal: false })
+            {
+                return;
+            }
+
+            if (_childCryStatus == status && _childTransmitGateOpen == gateOpen)
+            {
+                return;
+            }
+
+            _childCryStatus = status;
+            _childTransmitGateOpen = gateOpen;
+            _controlStateVersion++;
+        }
+
+        TryPublishControlStateSnapshot();
+    }
+
+    /// <summary>
+    /// Статус ИИ плача Child по настройкам и текущему детектору: выключенный тумблер даёт Off,
+    /// отсутствующий/недоступный классификатор — Unavailable, неполное окно — WarmingUp, иначе
+    /// Active.
+    /// </summary>
+    private static CryAiDiagnosticsState DetermineChildCryState(
+        CryDetector? cryDetector,
+        AudioDetectionSettingsSnapshot settings)
+    {
+        if (!settings.CryAiEnabled)
+        {
+            return CryAiDiagnosticsState.Off;
+        }
+
+        if (cryDetector is null || !cryDetector.IsAvailable)
+        {
+            return CryAiDiagnosticsState.Unavailable;
+        }
+
+        return cryDetector.IsReady
+            ? CryAiDiagnosticsState.Active
+            : CryAiDiagnosticsState.WarmingUp;
     }
 
     private void TryPublishControlStateSnapshot()

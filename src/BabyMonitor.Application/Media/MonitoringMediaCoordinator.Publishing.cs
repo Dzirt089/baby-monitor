@@ -65,7 +65,8 @@ public sealed partial class MonitoringMediaCoordinator
             connectedAt,
             isReconnect,
             onFailure: error => failure.TrySetResult(error),
-            onAlarm: () => ActivateMediaAlarm(attemptGeneration));
+            onAlarm: () => ActivateMediaAlarm(attemptGeneration),
+            isMediaStallSuppressed: IsChildCryGatePaused);
         watchdog.Start(mediaFlowing, heartbeatSeen, attemptGeneration);
         return watchdog;
     }
@@ -346,6 +347,10 @@ public sealed partial class MonitoringMediaCoordinator
                 _peerConfirmedSettings = null;
                 _childCryActive = false;
                 _childCryConfirmed = false;
+                _lastChildCryStateAt = null;
+                _childCryStatus = null;
+                _childAppliedSettings = null;
+                _childTransmitGateOpen = false;
                 _controlStateVersion++;
                 _lastAudioLevelPublishAtUnixMilliseconds = -1;
 
@@ -485,6 +490,10 @@ public sealed partial class MonitoringMediaCoordinator
                 _peerConfirmedSettings = null;
                 _childCryActive = false;
                 _childCryConfirmed = false;
+                _lastChildCryStateAt = null;
+                _childCryStatus = null;
+                _childAppliedSettings = null;
+                _childTransmitGateOpen = false;
                 _controlStateVersion++;
                 _lastAudioLevelPublishAtUnixMilliseconds = -1;
             }
@@ -554,7 +563,10 @@ public sealed partial class MonitoringMediaCoordinator
             _attentionActive,
             _peerConfirmedSettings,
             _childCryActive,
-            _childCryConfirmed);
+            _childCryConfirmed,
+            _childCryStatus,
+            _childAppliedSettings,
+            _childTransmitGateOpen);
     }
 
     /// <summary>
@@ -747,7 +759,40 @@ public sealed partial class MonitoringMediaCoordinator
                 _ => transportControl
             };
 
-        return new SessionHealth(control, heartbeat.Media, _captureActive, _playbackActive);
+        var media = heartbeat.Media;
+        if (media is AudioFlowState.Stalled && IsChildCryGatePausedLocked())
+        {
+            // Гейт передачи Child закрыт по решению ИИ плача и CryState свежий: отсутствие
+            // пакетов — ожидаемая пауза, а не потеря media flow, health не помечается Stalled.
+            media = AudioFlowState.Inactive;
+        }
+
+        return new SessionHealth(control, media, _captureActive, _playbackActive);
+    }
+
+    /// <summary>
+    /// true — гейт передачи Child сейчас закрыт по ИИ плача (ИИ активен, плач не подтверждён)
+    /// и последний CryState свежий; в этом состоянии отсутствие медиапакетов ожидаемо.
+    /// </summary>
+    private bool IsChildCryGatePaused()
+    {
+        lock (_sync)
+        {
+            return IsChildCryGatePausedLocked();
+        }
+    }
+
+    private bool IsChildCryGatePausedLocked()
+    {
+        if (_role is not DeviceRole.Parent
+            || !_childCryActive
+            || _childCryConfirmed
+            || _lastChildCryStateAt is not { } lastCryStateAt)
+        {
+            return false;
+        }
+
+        return _timeProvider.GetUtcNow() - lastCryStateAt <= ChildCryStateFreshTimeout;
     }
 
     private void UpdateTransportState(RealtimeTransportState state)

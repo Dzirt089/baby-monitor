@@ -144,6 +144,17 @@
                 android:visibility="gone" />
         </LinearLayout>
 
+        <!-- Индикация Child: ИИ плача, принятые настройки и гейт передачи. Видна только роли Child при активной сессии. -->
+        <TextView
+            android:id="@+id/monitoring_child_indicator"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:accessibilityLiveRegion="polite"
+            android:lineSpacingMultiplier="1.1"
+            android:textAppearance="@style/TextAppearance.BabyMonitor.Body"
+            android:visibility="gone" />
+
         <!-- D13: чувствительность детектора громкости Parent. Секция видна только роли Parent. -->
         <LinearLayout
             android:id="@+id/monitoring_sensitivity_section"

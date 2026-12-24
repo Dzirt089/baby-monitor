@@ -501,3 +501,93 @@ Android-раннеры без отдельного решения владель
 **Как реализовали:** спека `docs/superpowers/specs/2026-12-22-parent-settings-child-delivery-design.md`,
 план `docs/superpowers/plans/2026-12-22-parent-settings-child-delivery.md`; тесты — 1350/1350;
 device-проверка доставки/усиления/гейта/ИИ — за владельцем (чеклист §F–§I).
+
+---
+
+## 2026-12-23 — Настройки Parent на Child: исправление доставки, гейт передачи по плачу, шумоподавитель, индикация Child (D16)
+
+**Контекст.** После v0.7.7 на устройствах настройки Parent по-прежнему не действовали. Разведка
+4 субагентов подтвердила дефекты: подписка Child на `SettingsReceived` — только после
+`PublishConnected`/`capture.StartAsync` (ранние `Settings` теряются); повтор `Settings` привязан
+к декодированным PCM-кадрам (без потока кадров повтора нет); ветка паузы Child не применяет
+настройки; захват/передача не гейтятся; `CryDetector` Child получает обработанный кадр; на Child
+нет индикации; ошибка `SettingsAck` завершает сессию; шумовой гейт слаб; v0.7.7 не проверялась
+на устройствах.
+
+**Решение (одобрено владельцем 2026-12-23, ответы на вопросы).**
+- **Доставка:** Parent повторяет `Settings` отдельным циклом по `TimeProvider` (1 с) независимо
+  от кадров до `SettingsAck`; Child подписывается на `SettingsReceived` до старта media-цикла;
+  настройки применяются в начале каждой итерации Child-цикла (включая ветку паузы); ошибка
+  `SettingsAck` не завершает сессию; `ChildAppliedSettings` публикуется после применения.
+- **Гейт передачи по плачу:** `CryTransmitGate(TimeProvider, hold=10 с)`: при включённом и
+  доступном ИИ передача закрыта до `Confirmed`, открыта при `Confirmed` и hold после него;
+  при выключенном ИИ/недоступном классификаторе — всегда открыта (безопасный fallback).
+  Микрофон слушает всегда (иначе детектор слеп), гейтится только кодирование/отправка.
+- **Сырой PCM:** `CryDetector` Child получает кадр до gain/шумоподавления.
+- **Parent:** пока Child-ИИ активен (`ChildCryActive && !ChildCryConfirmed`) и `CryState` свежий
+  (≤3 с), медиа-стол не тревожит; при пропаже `CryState` — обычная логика потери медиа/тревоги.
+- **Шумоподавитель:** адаптивный подавитель с мягким коленом: EMA фона (спад 0.25, рост 0.02,
+  clamp −60…−20 dBFS), порог `min(фон + 6 дБ, −30 dBFS)`, MinGain 0.03, плавные attack 0.4 /
+  release 0.6; при `AutoCalibrate=false` подавления нет (только preset gain).
+- **Индикация Child:** Child-only поля снимка `ChildCryStatus`, `ChildAppliedSettings`,
+  `ChildTransmitGateOpen`; строка на экране Child «ИИ плача: … · Настройки: … · Передача: …»
+  (строки в `strings.xml`, live-region, светлая/ночная тема).
+- Протокол signaling v2 не менялся; новых NuGet-пакетов нет.
+
+**Почему:** без ранней подписки и таймерного повтора настройки не доходили до Child; без гейта
+передачи Parent слышал весь шум; реальный подавитель и сырой PCM в детекторе делают настройки
+и ИИ плача осмысленными; без индикации Child владелец не видел состояние.
+
+**Что теперь нельзя:** гейтить захват микрофона Child по плачу (детектор должен слышать);
+включать гейт передачи при недоступном классификаторе/выключенном ИИ; возвращать отправку
+`Settings` на кадровый путь; трактовать закрытый гейт как потерю медиа без окна свежести
+`CryState`.
+
+**Как реализовали:** спека `docs/superpowers/specs/2026-12-23-parent-settings-delivery-fix-design.md`,
+план `docs/superpowers/plans/2026-12-23-parent-settings-delivery-fix.md`; тесты Application
+776/776, Infrastructure 322/322, Domain 48/48, Architecture 250/250 (в репозитории), build
+Release на ASCII-копии 0 warnings/0 errors, format exit 0, vuln чисто, `git diff --check` чист;
+device-проверки — за владельцем (чеклист §J–§K), коммит/пуш/релиз — по отдельному указанию.
+
+---
+
+## 2026-12-23 — Окно «О программе», шаринг ссылки на последний релиз, выпуск v0.7.8 (D17)
+
+**Контекст.** Владелец: убрать с главного экрана кнопку обновлений и информацию о программе,
+перенести в отдельное окно «О программе», добавить туда шаринг ссылки на скачивание и установку
+последнего релиза GitHub, выпустить релиз и проследить CI/CD; коммит и push обязательны.
+В текущем UI отдельного экрана «Настройки» и окна «О программе» не было; единственная точка входа
+обновлений — `updates_button` на главном экране; версия показывалась на `UpdateActivity` и в
+«Диагностике». Шаринга в проекте не было.
+
+**Решение (одобрено владельцем 2026-12-23).**
+- Новый экран `AboutActivity` (`Exported=false`, ActionBar up, `ScrollView` + `bg_card`,
+  `EdgeToEdgeInsets.Apply`): название, версия из `PackageManager`, описание, кнопка «Обновления»
+  → `UpdateActivity`, кнопка «Поделиться ссылкой на последний релиз» — `Intent.ActionSend` +
+  `Intent.CreateChooser` с `AppUpdateLinks.LatestReleasePageUrl`
+  (`https://github.com/Dzirt089/baby-monitor/releases/latest`); если обработчик ACTION_SEND
+  отсутствует/недоступен — копирование ссылки в буфер обмена и Toast.
+- Главный экран: `updates_button` удалена, добавлена `about_button` «О программе»; фоновая
+  автопроверка и диалог «Доступно обновление» остаются (диалог по-прежнему открывает
+  `UpdateActivity` через `OpenUpdateScreen(checkImmediately: true)`).
+- Ссылка вынесена в Application-константу `AppUpdateLinks.LatestReleasePageUrl`; в App/строках
+  URL не хардкодится.
+- Guard-тесты: `AboutScreenGuardTests`, `AppUpdateLinksTests`; обновлены `ThemeResourcesTests`
+  (список экранов), `ScreenRedesignTests` (About в inner-экранах с up/bg_card), удалены
+  неиспользуемые строки `updates_button`/`cd_updates_button`.
+- Релиз v0.7.8 (versionCode 708) включает изменения D16 (доставка настроек, гейт по плачу,
+  шумоподавитель, индикация Child) и D17; коммит, push в `main`, CI, тег `v0.7.8`, Release
+  workflow с проверкой ассетов.
+
+**Почему:** «О программе» — отдельное информационное окно, не смешанное с основным сценарием
+выбора роли; ShareSheet даёт пользователю ссылку на установку без ручного поиска релиза;
+Application-константа сохраняет границу слоёв и единый источник URL.
+
+**Что теперь нельзя:** хардкодить URL релиза в App/строках (только `AppUpdateLinks`); возвращать
+`updates_button` на главный экран; терять fallback на буфер при недоступном шаринге.
+
+**Как реализовали:** спека `docs/superpowers/specs/2026-12-23-about-screen-and-release-design.md`,
+план `docs/superpowers/plans/2026-12-23-about-screen-and-release.md`; тесты — Domain 48,
+Application 778, Infrastructure 322, Architecture 261 (всего **1409/1409**); build Release на
+ASCII-копии 0 warnings/0 errors; format exit 0; vuln чисто; `git diff --check` чист.
+Device-проверка About/шаринга — за владельцем (чеклист §L).

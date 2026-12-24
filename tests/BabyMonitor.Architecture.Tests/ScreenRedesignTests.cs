@@ -25,6 +25,7 @@ public sealed class ScreenRedesignTests
         ["activity_monitoring.xml"] = ("@+id/monitoring_back", "@string/monitoring_back"),
         ["activity_diagnostics.xml"] = ("@+id/diagnostics_back", "@string/diagnostics_back"),
         ["activity_update.xml"] = ("@+id/update_back", "@string/update_back"),
+        ["activity_about.xml"] = ("@+id/about_back", "@string/about_back"),
     };
 
     private static readonly string[] InnerScreenLayouts =
@@ -33,6 +34,7 @@ public sealed class ScreenRedesignTests
         "activity_monitoring.xml",
         "activity_diagnostics.xml",
         "activity_update.xml",
+        "activity_about.xml",
     ];
 
     private static readonly string[] InnerScreensWithUp =
@@ -42,6 +44,7 @@ public sealed class ScreenRedesignTests
         "DiagnosticsActivity.cs",
         "UpdateActivity.cs",
         "TutorialActivity.cs",
+        "AboutActivity.cs",
     ];
 
     [Fact]

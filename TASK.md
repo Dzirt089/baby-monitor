@@ -294,10 +294,112 @@ F09/F42/D13/D14 — Task 24).
   Device-проверки (доставка, усиление/гейт, ИИ на реальном плаче, бейдж) не выполнялись —
   ждут владельца (§F–§J).
 
-## Спека (текущая задача)
+## Спека (задача 2026-12-22)
 
 `docs/superpowers/specs/2026-12-22-parent-settings-child-delivery-design.md`
 
-## План (текущая задача)
+## План (задача 2026-12-22)
 
 `docs/superpowers/plans/2026-12-22-parent-settings-child-delivery.md`
+
+## Настройки Parent не работают после v0.7.7: доставка, гейт передачи по плачу, шумоподавитель, индикация Child (2026-12-23)
+
+`Одобрение плана: 2026-12-23, владелец: «Одобряю — приступай» — спека docs/superpowers/specs/2026-12-23-parent-settings-delivery-fix-design.md и план docs/superpowers/plans/2026-12-23-parent-settings-delivery-fix.md одобрены.`
+
+**Цель:** найти вероятные причины, почему настройки Parent («чувствительность микрофона»,
+«подстраиваться под фоновый шум», «распознавать плач (ИИ)») не действуют после v0.7.7, и
+исправить: надёжная доставка и применение настроек, гейт передачи звука Child по
+подтверждённому плачу (микрофон слушает всегда), реальный шумовой подавитель, строка индикации
+ИИ плача и принятых настроек на Child.
+
+**Что нельзя:**
+- не менять: протокол signaling v2 (текущих типов/кодека достаточно), pairing-криптографию,
+  роли Child/Parent, ApplicationId/versionCode/подпись, signing secrets;
+- не добавлять NuGet-пакеты; не переносить Android-типы в Domain/Application;
+- не логировать/сохранять PCM/Opus, токены, ключи, полные fingerprints, IP, персональные данные;
+- не ослаблять существующие тесты; device-сценарии не объявлять выполненными без реального прогона;
+- коммит/пуш/тег/релиз — только по отдельному указанию владельца.
+
+**Прогресс:**
+- 2026-12-23 — git: `main` на `4e2bd66` (v0.7.7), совпадает с `origin/main`, новых коммитов нет.
+  Разведка веером из 4 субагентов (конвейер Parent, конвейер Child, signaling/контракт,
+  история/регрессии) подтвердила: гонка подписки Child на `SettingsReceived` до старта pump;
+  повтор `Settings` привязан к PCM-кадрам (throttle 1 с); ветка паузы Child не применяет
+  настройки; захват/передача не гейтятся (Child шлёт всё); `CryDetector` получает обработанный
+  кадр; на Child нет индикации ИИ/настроек; ошибка `SettingsAck` убивает сессию; шумовой гейт
+  слаб; v0.7.7 не проверялась на устройствах (§J пуст).
+- 2026-12-23 — ответы владельца: объём — доставка + гейт передачи по плачу + реальный шумовой
+  подавитель; на Child — строка индикации; «выключать микрофон» = гейт передачи по плачу
+  (микрофон слушает для детектора, передача только при подтверждённом плаче с hold). Созданы
+  спека и план; код не менялся — ожидается одобрение плана.
+- 2026-12-23 — план одобрен; TDD-волна субагентами: RED-тесты (10 новых файлов тестов:
+  `CryTransmitGateTests`, `ParentSettingsDeliveryFixTests`, `ChildSettingsPauseBranchTests`,
+  `ChildCryGateCoordinatorTests`, `ParentCryGateMediaTests`, `ChildNoiseSuppressorTests`,
+  `ChildSnapshotFieldsTests`, `ChildIndicatorGuardTests` и др.) → GREEN Application (таймерный
+  повтор `Settings`, ранняя подписка Child, применение в ветке паузы, ошибка `SettingsAck` не
+  рвёт сессию, `CryTransmitGate`, сырой PCM в детектор, шумоподавитель soft-knee, Child-поля
+  снимка, окно свежести `CryState`) → GREEN UI/App (строка индикации Child в `MonitoringActivity`,
+  layout, `strings.xml`). Независимое ревью: закрыты blocker/high/medium — гонка `mediaCts` при
+  завершении Parent-попытки, снятие отправки `Settings` с кадрового пути, `ChildAppliedSettings`
+  после фактического применения, `MarkMediaFrame` только при отправке, усилены проверки тестов
+  подавителя, добавлен тест остановки во время цикла `Settings`. Флейк `ChildSettingsPauseBranchTests`
+  (гонка ожидания `Connected` при ветке паузы) и таймаут харнесса 3→10 с исправлены.
+  Проверки: build Release на ASCII-копии — 0 warnings/0 errors; тесты — Domain 48, Infrastructure
+  322, Application 776, Architecture 250 (в репозитории с `.git`), всего **1396/1396**;
+  `dotnet format --verify-no-changes --no-restore` — exit 0; уязвимых пакетов нет;
+  `git diff --check` чист. Device-проверки (доставка, гейт, шумоподавитель, индикация) не
+  выполнялись — ждут владельца (§J–§K). Коммит/пуш/релиз не выполнялись.
+
+**Открытые вопросы:**
+- коммит/пуш/релиз новой версии — отдельным указанием владельца;
+- device-проверки (доставка, гейт, шумоподавитель, индикация) — после сборки, на устройствах владельца.
+
+## Спека (задача 2026-12-23, доставка настроек)
+
+`docs/superpowers/specs/2026-12-23-parent-settings-delivery-fix-design.md`
+
+## План (задача 2026-12-23, доставка настроек)
+
+`docs/superpowers/plans/2026-12-23-parent-settings-delivery-fix.md`
+
+## Окно «О программе»: перенос обновлений, шаринг ссылки на релиз, выпуск v0.7.8 (2026-12-23)
+
+`Одобрение плана: 2026-12-23, владелец: «Одобряю — приступай» — спека docs/superpowers/specs/2026-12-23-about-screen-and-release-design.md и план docs/superpowers/plans/2026-12-23-about-screen-and-release.md одобрены (включая коммит, push main и выпуск v0.7.8).`
+
+**Цель:** убрать с главного экрана кнопку обновлений и информацию о программе, перенести их в
+отдельное окно «О программе», добавить туда шаринг ссылки на последний релиз GitHub
+(`https://github.com/Dzirt089/baby-monitor/releases/latest`), выпустить релиз v0.7.8 с коммитом,
+пушем и контролем CI/CD.
+
+**Что нельзя:**
+- не менять: pairing-криптографию, роли Child/Parent, ApplicationId, signing secrets, протокол
+  signaling v2, логику загрузки/установки обновлений;
+- не добавлять NuGet-пакеты; не переносить Android-типы в Domain/Application;
+- не логировать/сохранять PCM/Opus, токены, ключи, full fingerprints, IP, персональные данные;
+- не ослаблять существующие тесты; обновления перенести, а не удалить;
+- device-сценарии не объявлять выполненными без реального прогона.
+
+**Прогресс:**
+- 2026-12-23 — разведка 2 субагентами (UI/экраны и guard-тесты; версия/релиз/CI/CD). Текущее
+  состояние: отдельного экрана «Настройки» и окна «О программе» нет; кнопка обновления —
+  `updates_button` на главном экране (`MainActivity.cs:57,121-131`); «информация о программе»
+  (название/версия) — на `UpdateActivity`/`DiagnosticsActivity`. В рабочей копии —
+  незакоммиченные изменения D16 (доставка настроек/гейт/шумоподавитель/индикация Child,
+  1396/1396 тестов) и CHANGELOG `[Unreleased]`. Созданы спека и план; код не менялся —
+  ожидается одобрение плана.
+- 2026-12-23 — план одобрен; TDD пулом субагентов: RED (`AppUpdateLinksTests`,
+  `AboutScreenGuardTests`, правки `ScreenRedesignTests`/`ThemeResourcesTests`; 15 ожидаемых
+  падений) → GREEN (`AppUpdateLinks.LatestReleasePageUrl`, `AboutActivity` + `activity_about.xml`,
+  строки `about_*`, `activity_main`: `updates_button` → `about_button`, `MainActivity.OpenAbout`).
+  Независимое ревью: medium по fallback шаринга закрыт (проверка `ResolveActivity` до chooser,
+  catch `ActivityNotFoundException or SecurityException`), сужен catch буфера; зафиксированы low
+  (дубли строк, хрупкие guard-проверки — оставлены осознанно). Релиз v0.7.8 (708): CHANGELOG
+  `[0.7.8] - 2026-12-23`, README/roadmap/DECISIONS D17/чеклист §L обновлены.
+
+## Спека (текущая задача)
+
+`docs/superpowers/specs/2026-12-23-about-screen-and-release-design.md`
+
+## План (текущая задача)
+
+`docs/superpowers/plans/2026-12-23-about-screen-and-release.md`

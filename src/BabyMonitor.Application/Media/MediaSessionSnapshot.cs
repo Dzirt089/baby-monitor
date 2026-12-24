@@ -39,9 +39,18 @@ public sealed record MediaSessionSnapshot
     /// </param>
     /// <param name="childCryActive">ИИ-гейт плача Child активен; true допустим только для Parent.</param>
     /// <param name="childCryConfirmed">Плач Child подтверждён; true допустим только для Parent.</param>
+    /// <param name="childCryStatus">
+    /// Статус ИИ плача Child для индикации на Child; допустим только для роли Child.
+    /// </param>
+    /// <param name="childAppliedSettings">
+    /// Принятые Child-ом настройки определения звука; допустимы только для роли Child.
+    /// </param>
+    /// <param name="childTransmitGateOpen">
+    /// Гейт передачи Child открыт (передача по плачу); true допустим только для роли Child.
+    /// </param>
     /// <exception cref="ArgumentException">
     /// Некорректная роль, ошибка не по состоянию, неверный формат fingerprint, тревога Parent,
-    /// диагностика ИИ плача или новые Parent-only поля у Child.
+    /// диагностика ИИ плача, Parent-only поля у Child или Child-only поля у Parent.
     /// </exception>
     /// <exception cref="ArgumentOutOfRangeException">Уровень звука вне диапазона 0..100.</exception>
     /// <exception cref="ArgumentNullException">Для состояния Failed не передана ошибка.</exception>
@@ -59,7 +68,10 @@ public sealed record MediaSessionSnapshot
         bool attentionActive = false,
         AudioDetectionSettingsSnapshot? peerConfirmedSettings = null,
         bool childCryActive = false,
-        bool childCryConfirmed = false)
+        bool childCryConfirmed = false,
+        CryAiDiagnosticsState? childCryStatus = null,
+        AudioDetectionSettingsSnapshot? childAppliedSettings = null,
+        bool childTransmitGateOpen = false)
     {
         if (role is not (DeviceRole.Child or DeviceRole.Parent))
         {
@@ -141,6 +153,27 @@ public sealed record MediaSessionSnapshot
                 nameof(childCryConfirmed));
         }
 
+        if (childCryStatus is not null && role is not DeviceRole.Child)
+        {
+            throw new ArgumentException(
+                "Статус ИИ плача Child допустим только для роли Child.",
+                nameof(childCryStatus));
+        }
+
+        if (childAppliedSettings is not null && role is not DeviceRole.Child)
+        {
+            throw new ArgumentException(
+                "Принятые настройки Child допустимы только для роли Child.",
+                nameof(childAppliedSettings));
+        }
+
+        if (childTransmitGateOpen && role is not DeviceRole.Child)
+        {
+            throw new ArgumentException(
+                "Состояние гейта передачи Child допустимо только для роли Child.",
+                nameof(childTransmitGateOpen));
+        }
+
         Role = role;
         State = state;
         Error = error;
@@ -155,6 +188,9 @@ public sealed record MediaSessionSnapshot
         PeerConfirmedSettings = peerConfirmedSettings;
         ChildCryActive = childCryActive;
         ChildCryConfirmed = childCryConfirmed;
+        ChildCryStatus = childCryStatus;
+        ChildAppliedSettings = childAppliedSettings;
+        ChildTransmitGateOpen = childTransmitGateOpen;
     }
 
     /// <summary>Роль локального устройства.</summary>
@@ -214,6 +250,23 @@ public sealed record MediaSessionSnapshot
 
     /// <summary>Плач Child подтверждён (по CryState от Child); для Child всегда false.</summary>
     public bool ChildCryConfirmed { get; }
+
+    /// <summary>
+    /// Статус ИИ плача Child для индикации на Child (Активен / Окно не набрано / Недоступен /
+    /// Выключен); null — данных ещё нет либо снимок не относится к Child.
+    /// </summary>
+    public CryAiDiagnosticsState? ChildCryStatus { get; }
+
+    /// <summary>
+    /// Снимок настроек, фактически принятых Child-ом; null — настроек ещё нет либо снимок
+    /// не относится к Child.
+    /// </summary>
+    public AudioDetectionSettingsSnapshot? ChildAppliedSettings { get; }
+
+    /// <summary>
+    /// Гейт передачи Child открыт (передача идёт по подтверждённому плачу); для Parent всегда false.
+    /// </summary>
+    public bool ChildTransmitGateOpen { get; }
 
     /// <summary>Сеанс активен (запуск, работа или остановка).</summary>
     public bool IsRunning => State is MediaSessionState.Starting or MediaSessionState.Advertising

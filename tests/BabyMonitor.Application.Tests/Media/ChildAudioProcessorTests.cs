@@ -6,8 +6,8 @@ namespace BabyMonitor.Application.Tests.Media;
 
 /// <summary>
 /// Контракт чистого <see cref="ChildAudioProcessor"/>: усиление PCM по пресету чувствительности,
-/// клиппинг к диапазону short, адаптивный гейт (EMA фона 0.02 в границах −60…−20 dBFS, порог
-/// фон + 6 дБ, ослабление 0.2), смена настроек на лету и отказ на некорректный вход.
+/// клиппинг к диапазону short, адаптивный шумовой подавитель с мягким коленом (soft-knee,
+/// MinGain 0.03, плавные attack/release), смена настроек на лету и отказ на некорректный вход.
 /// </summary>
 public sealed class ChildAudioProcessorTests
 {
@@ -113,50 +113,64 @@ public sealed class ChildAudioProcessorTests
     }
 
     [Fact]
-    public void Адаптивный_гейт_ослабляет_кадр_ниже_фона_плюс_6_дБ_в_0_2()
+    public void Шумовой_подавитель_ослабляет_тихий_кадр_после_установки_фона()
     {
         var processor = CreateProcessor(AudioSensitivityPreset.Normal, autoCalibrate: true);
-        CalibrateBackground(processor, amplitude: 100);
+        CalibrateBackground(processor, amplitude: 100, frames: 80);
         var probe = CreateConstantFrame(100);
 
         processor.ProcessFrame(probe);
 
-        AssertAllSamplesInRange(probe, 20d, tolerance: 1d);
+        // Подавитель сводит стационарный тихий сигнал к MinGain 0.03: выход ≈ 3 при входе 100.
+        AssertAllSamplesInRange(probe, 3d, tolerance: 1d);
     }
 
     [Fact]
     public void Адаптивный_гейт_пропускает_кадр_громче_фона_плюс_6_дБ()
     {
         var processor = CreateProcessor(AudioSensitivityPreset.Normal, autoCalibrate: true);
-        CalibrateBackground(processor, amplitude: 100);
-        var probe = CreateConstantFrame(2000);
+        CalibrateBackground(processor, amplitude: 100, frames: 80);
 
+        // Атака подавителя плавная, но уже первый громкий кадр не должен глушиться глубоко.
+        var firstLoud = CreateConstantFrame(2000);
+        processor.ProcessFrame(firstLoud);
+        AssertAllSamplesInRange(firstLoud, 1224d, tolerance: 60d);
+
+        for (var index = 0; index < 19; index++)
+        {
+            processor.ProcessFrame(CreateConstantFrame(2000));
+        }
+
+        var probe = CreateConstantFrame(2000);
         processor.ProcessFrame(probe);
 
-        AssertAllSamplesInRange(probe, 2000d, tolerance: 1d);
+        AssertAllSamplesInRange(probe, 2000d, tolerance: 20d);
     }
 
     [Fact]
     public void Серия_громких_кадров_не_поднимает_оценку_фона_и_не_ослабляется_гейтом()
     {
         var processor = CreateProcessor(AudioSensitivityPreset.Normal, autoCalibrate: true);
-        CalibrateBackground(processor, amplitude: 100);
+        CalibrateBackground(processor, amplitude: 100, frames: 80);
 
-        // 3277 ≈ −20 dBFS: громкий кадр не должен обучать EMA фона (иначе за 20 кадров фон
-        // поднялся бы с −50.3 до ≈ −40.2 dBFS и порог гейта вырос бы до ≈ −34.2 dBFS).
+        // 3277 ≈ −20 dBFS: громкие кадры не должны поднимать оценку фона и глушиться.
+        // Плавная атака подавителя: огибающая растёт, но ни один кадр не глушится ниже 60%.
+        var previousLevel = 0;
         for (var index = 0; index < 20; index++)
         {
             var loudFrame = CreateConstantFrame(3277);
             processor.ProcessFrame(loudFrame);
-            AssertAllSamplesInRange(loudFrame, 3277d, tolerance: 1d);
+            var level = ReadSample(loudFrame, 0);
+            Assert.True(level >= previousLevel, "Огибающая подавителя не должна падать на серии громких кадров.");
+            Assert.InRange(level, 1966, 3277 + 30);
+            previousLevel = level;
         }
 
-        // 260 ≈ −42 dBFS: выше исходного порога −50.3 + 6 = −44.3 dBFS и должен пройти без
-        // ослабления; при ошибочном обучении на громких кадрах он был бы ослаблен до ≈ 52.
+        // 260 ≈ −42 dBFS: выше исходного фона + 6 дБ и должен пройти без ослабления.
         var probe = CreateConstantFrame(260);
         processor.ProcessFrame(probe);
 
-        AssertAllSamplesInRange(probe, 260d, tolerance: 2d);
+        AssertAllSamplesInRange(probe, 260d, tolerance: 30d);
     }
 
     [Fact]
@@ -190,11 +204,11 @@ public sealed class ChildAudioProcessorTests
     public void UpdateSettings_на_лету_переключает_гейт_и_усиление()
     {
         var processor = CreateProcessor(AudioSensitivityPreset.Normal, autoCalibrate: true);
-        CalibrateBackground(processor, amplitude: 100);
+        CalibrateBackground(processor, amplitude: 100, frames: 80);
 
         var gated = CreateConstantFrame(100);
         processor.ProcessFrame(gated);
-        AssertAllSamplesInRange(gated, 20d, tolerance: 1d);
+        AssertAllSamplesInRange(gated, 3d, tolerance: 1d);
 
         processor.UpdateSettings(new AudioDetectionSettingsSnapshot(AudioSensitivityPreset.Normal, false, true));
         var ungated = CreateConstantFrame(100);
@@ -216,8 +230,8 @@ public sealed class ChildAudioProcessorTests
         AssertAllSamplesInRange(before, 100d, tolerance: 1d);
 
         processor.UpdateSettings(new AudioDetectionSettingsSnapshot(AudioSensitivityPreset.Normal, true, true));
-        // Первые кадры после включения инициализируют оценку фона независимо от порядка проверок.
-        for (var index = 0; index < 2; index++)
+        // После включения оценка фона и сглаживание подавителя устанавливаются за несколько кадров.
+        for (var index = 0; index < 80; index++)
         {
             var warmup = CreateConstantFrame(100);
             processor.ProcessFrame(warmup);
@@ -226,22 +240,28 @@ public sealed class ChildAudioProcessorTests
         var probe = CreateConstantFrame(100);
         processor.ProcessFrame(probe);
 
-        AssertAllSamplesInRange(probe, 20d, tolerance: 1d);
+        AssertAllSamplesInRange(probe, 3d, tolerance: 1d);
     }
 
     [Fact]
     public void Адаптивный_гейт_и_усиление_VeryHigh_применяются_вместе()
     {
         var processor = CreateProcessor(AudioSensitivityPreset.VeryHigh, autoCalibrate: true);
-        CalibrateBackground(processor, amplitude: 100);
+        CalibrateBackground(processor, amplitude: 100, frames: 80);
 
         var quiet = CreateConstantFrame(100);
         processor.ProcessFrame(quiet);
-        AssertAllSamplesInRange(quiet, 40d, tolerance: 1d);
+        // 100 × VeryHigh(2.0) × MinGain(0.03) = 6.
+        AssertAllSamplesInRange(quiet, 6d, tolerance: 1d);
+
+        for (var index = 0; index < 20; index++)
+        {
+            processor.ProcessFrame(CreateConstantFrame(2000));
+        }
 
         var loud = CreateConstantFrame(2000);
         processor.ProcessFrame(loud);
-        AssertAllSamplesInRange(loud, 4000d, tolerance: 2d);
+        AssertAllSamplesInRange(loud, 4000d, tolerance: 40d);
     }
 
     [Fact]
@@ -262,18 +282,20 @@ public sealed class ChildAudioProcessorTests
     {
         var processor = CreateProcessor(AudioSensitivityPreset.Normal, autoCalibrate: true);
         processor.ProcessFrame(CreateConstantFrame(20000));
-        for (var index = 0; index < 8; index++)
-        {
-            processor.ProcessFrame(CreateConstantFrame(100));
-        }
+        CalibrateBackground(processor, amplitude: 100, frames: 80);
 
         var quiet = CreateConstantFrame(100);
         processor.ProcessFrame(quiet);
-        AssertAllSamplesInRange(quiet, 20d, tolerance: 1d);
+        AssertAllSamplesInRange(quiet, 3d, tolerance: 1d);
+
+        for (var index = 0; index < 20; index++)
+        {
+            processor.ProcessFrame(CreateConstantFrame(2000));
+        }
 
         var cry = CreateConstantFrame(2000);
         processor.ProcessFrame(cry);
-        AssertAllSamplesInRange(cry, 2000d, tolerance: 1d);
+        AssertAllSamplesInRange(cry, 2000d, tolerance: 20d);
     }
 
     private static ChildAudioProcessor CreateProcessor(AudioSensitivityPreset preset, bool autoCalibrate)

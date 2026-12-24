@@ -34,6 +34,7 @@ public sealed class MediaSessionWatchdog : IDisposable
     private readonly bool _isReconnect;
     private readonly Action<Error> _onFailure;
     private readonly Action _onAlarm;
+    private readonly Func<bool>? _isMediaStallSuppressed;
 
     private bool[]? _mediaFlowing;
     private bool[]? _heartbeatSeen;
@@ -51,6 +52,10 @@ public sealed class MediaSessionWatchdog : IDisposable
     /// <param name="isReconnect">Попытка является reconnect-попыткой (первый кадр ждётся дольше, D2).</param>
     /// <param name="onFailure">Получает типизированную ошибку срабатывания; вызывается не более одного раза за попытку.</param>
     /// <param name="onAlarm">Вызывается один раз вместе с media-loss отказом в <paramref name="onFailure"/>.</param>
+    /// <param name="isMediaStallSuppressed">
+    /// Необязательная проверка: true — отсутствие медиапакетов ожидаемо (например, гейт передачи
+    /// Child закрыт по решению ИИ плача, а CryState свежий) и не должно считаться потерей media flow.
+    /// </param>
     /// <exception cref="ArgumentException">Роль Unknown/неизвестна.</exception>
     /// <exception cref="ArgumentNullException">Любой обязательный аргумент равен null.</exception>
     public MediaSessionWatchdog(
@@ -60,7 +65,8 @@ public sealed class MediaSessionWatchdog : IDisposable
         DateTimeOffset connectedAt,
         bool isReconnect,
         Action<Error> onFailure,
-        Action onAlarm)
+        Action onAlarm,
+        Func<bool>? isMediaStallSuppressed = null)
     {
         if (role is not (DeviceRole.Child or DeviceRole.Parent))
         {
@@ -79,6 +85,7 @@ public sealed class MediaSessionWatchdog : IDisposable
         _isReconnect = isReconnect;
         _onFailure = onFailure;
         _onAlarm = onAlarm;
+        _isMediaStallSuppressed = isMediaStallSuppressed;
     }
 
     /// <summary>Порог ожидания первого аудиокадра на reconnect-попытке (D2): 8 с.</summary>
@@ -192,6 +199,7 @@ public sealed class MediaSessionWatchdog : IDisposable
             Fail(CreateHeartbeatMissedError(), activateAlarm: false);
         }
 
+        var mediaStallSuppressed = _isMediaStallSuppressed?.Invoke() ?? false;
         if (!Volatile.Read(ref mediaFlowing[0]))
         {
             // Первый аудиокадр ещё не пришёл: если media path не подтвердился за порог, это
@@ -199,9 +207,10 @@ public sealed class MediaSessionWatchdog : IDisposable
             // отдельная от SessionHealthMonitor, потому что при полном отсутствии кадров media
             // оценивается как Inactive, а не Stalled. Порог отсчитывается от PublishConnected
             // попытки; на reconnect-попытке он увеличен (D2), чтобы медленный старт Child или
-            // пересоздание playback не срывали попытку за 2 с.
+            // пересоздание playback не срывали попытку за 2 с. Если отсутствие кадров ожидаемо
+            // (гейт передачи Child закрыт по плачу и CryState свежий), отказ не поднимается.
             var mediaTimeout = _isReconnect ? ReconnectFirstFrameTimeout : _healthMonitor.MediaTimeout;
-            if (now - _connectedAt >= mediaTimeout)
+            if (now - _connectedAt >= mediaTimeout && !mediaStallSuppressed)
             {
                 Fail(
                     new Error(
@@ -213,7 +222,7 @@ public sealed class MediaSessionWatchdog : IDisposable
             return;
         }
 
-        if (health.Media is AudioFlowState.Stalled)
+        if (health.Media is AudioFlowState.Stalled && !mediaStallSuppressed)
         {
             Fail(
                 new Error(

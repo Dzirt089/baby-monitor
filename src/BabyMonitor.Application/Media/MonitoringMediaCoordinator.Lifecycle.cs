@@ -51,6 +51,10 @@ public sealed partial class MonitoringMediaCoordinator
             _peerConfirmedSettings = null;
             _childCryActive = false;
             _childCryConfirmed = false;
+            _lastChildCryStateAt = null;
+            _childCryStatus = null;
+            _childAppliedSettings = null;
+            _childTransmitGateOpen = false;
             _controlStateVersion++;
             _lastAudioLevelPublishAtUnixMilliseconds = -1;
 

@@ -3141,22 +3141,47 @@ public sealed class MonitoringMediaCoordinatorTests
             crySettings: crySettings);
         await StartFlowingParentAsync(harness, coordinator, transport);
         await WaitUntilAsync(() => transport.GetSentSettings().Count >= 1, "исходный Settings отправлен");
+        transport.RaiseSettingsAckReceived(transport.GetSentSettings()[^1]);
+
+        // Прокрутка фейкового времени должна поддерживать heartbeat и медиа-поток, иначе
+        // watchdog переведёт сессию в Reconnecting до срабатывания таймера Settings.
+        async Task AdvanceKeepingAliveAsync(Func<bool> condition, string description)
+        {
+            var deadline = DateTime.UtcNow + TestTimeout;
+            while (!condition())
+            {
+                if (DateTime.UtcNow > deadline)
+                {
+                    throw new TimeoutException("Не дождались: " + description);
+                }
+
+                transport.RaiseHeartbeat();
+                transport.PushEncodedFrame(new byte[] { 2 });
+                harness.Time.Advance(TimeSpan.FromMilliseconds(50));
+                await Task.Delay(5);
+            }
+        }
 
         detectionSettings.Current = AudioSensitivityPresets.CreateOptions(
             AudioSensitivityPreset.Low,
             autoCalibrate: false);
-        transport.PushEncodedFrame(new byte[] { 2 });
-        await WaitUntilAsync(() => transport.GetSentSettings().Count >= 2, "Settings после смены пресета");
+        await AdvanceKeepingAliveAsync(
+            () => transport.GetSentSettings().Count >= 2,
+            "Settings после смены пресета");
+        transport.RaiseSettingsAckReceived(transport.GetSentSettings()[^1]);
 
         detectionSettings.Current = AudioSensitivityPresets.CreateOptions(
             AudioSensitivityPreset.Low,
             autoCalibrate: true);
-        transport.PushEncodedFrame(new byte[] { 2 });
-        await WaitUntilAsync(() => transport.GetSentSettings().Count >= 3, "Settings после смены AutoCalibrate");
+        await AdvanceKeepingAliveAsync(
+            () => transport.GetSentSettings().Count >= 3,
+            "Settings после смены AutoCalibrate");
+        transport.RaiseSettingsAckReceived(transport.GetSentSettings()[^1]);
 
         crySettings.CryAiEnabled = false;
-        transport.PushEncodedFrame(new byte[] { 2 });
-        await WaitUntilAsync(() => transport.GetSentSettings().Count >= 4, "Settings после смены CryAiEnabled");
+        await AdvanceKeepingAliveAsync(
+            () => transport.GetSentSettings().Count >= 4,
+            "Settings после смены CryAiEnabled");
 
         Assert.Equal(
             new[]

@@ -1,3 +1,4 @@
+using System.Threading.Channels;
 using BabyMonitor.Application.Abstractions.Audio;
 using BabyMonitor.Application.Abstractions.Discovery;
 using BabyMonitor.Application.Abstractions.Realtime;
@@ -23,6 +24,18 @@ public sealed partial class MonitoringMediaCoordinator
         IAudioCaptureSession? capture = null;
         var heartbeatSeen = new bool[1];
         EventHandler? heartbeatHandler = null;
+        // Раннее состояние настроек Child создаётся до PublishConnected/capture.StartAsync:
+        // Settings, пришедший в окне старта, не теряется и подтверждается сразу.
+        var childRuntimeSettings = new ChildRuntimeSettings();
+        var childSettingsAckChannel = Channel.CreateUnbounded<AudioDetectionSettingsSnapshot>(
+            new UnboundedChannelOptions
+            {
+                SingleReader = true,
+                SingleWriter = false
+            });
+        using var childControlPumpCts = new CancellationTokenSource();
+        EventHandler<AudioDetectionSettingsSnapshot>? childSettingsHandler = null;
+        Task? childSettingsAckPumpTask = null;
         var setupTimedOut = new bool[1];
         using CancellationTokenSource? setupTimeoutCts = initial
             ? null
@@ -86,6 +99,18 @@ public sealed partial class MonitoringMediaCoordinator
             _healthMonitor.Reset();
             heartbeatHandler = (_, _) => OnHeartbeat(heartbeatSeen);
             transport.HeartbeatReceived += heartbeatHandler;
+            // Подписка на SettingsReceived и pump подтверждений до capture.StartAsync/PublishConnected:
+            // ранний Settings не теряется, применяется к runtimeSettings и подтверждается SettingsAck.
+            childSettingsHandler = (_, settings) =>
+            {
+                childRuntimeSettings.Update(settings);
+                childSettingsAckChannel.Writer.TryWrite(settings);
+            };
+            transport.SettingsReceived += childSettingsHandler;
+            childSettingsAckPumpTask = PumpChildSettingsAcksAsync(
+                transport,
+                childSettingsAckChannel.Reader,
+                childControlPumpCts.Token);
             UpdateTransportState(transport.State);
             var connectedAt = PublishConnected();
 
@@ -107,6 +132,7 @@ public sealed partial class MonitoringMediaCoordinator
             var childMediaLoop = RunChildMediaLoopAsync(
                 transport,
                 capture,
+                childRuntimeSettings,
                 runToken,
                 ct,
                 heartbeatSeen,
@@ -140,6 +166,25 @@ public sealed partial class MonitoringMediaCoordinator
             if (transport is not null && heartbeatHandler is not null)
             {
                 transport.HeartbeatReceived -= heartbeatHandler;
+            }
+
+            if (transport is not null && childSettingsHandler is not null)
+            {
+                transport.SettingsReceived -= childSettingsHandler;
+            }
+
+            childSettingsAckChannel.Writer.TryComplete();
+            CancelQuietly(childControlPumpCts);
+            if (childSettingsAckPumpTask is not null)
+            {
+                try
+                {
+                    await childSettingsAckPumpTask;
+                }
+                catch (OperationCanceledException)
+                {
+                    // Штатное завершение pump-а подтверждений при остановке попытки.
+                }
             }
 
             await ReleaseTransportAsync(transport);
