@@ -63,7 +63,6 @@ public sealed partial class MonitoringMediaCoordinator
             _childCryActive = false;
             _childCryConfirmed = false;
             _childCryStateReceived = false;
-            _lastChildCryStateAt = null;
             _childCryStatus = null;
             _childAppliedSettings = null;
             _childTransmitGateOpen = false;

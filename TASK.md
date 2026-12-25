@@ -531,10 +531,43 @@ F09/F42/D13/D14 — Task 24).
   Infrastructure 352, Architecture 317 (в репозитории), всего **1610/1610**; format exit 0;
   `git diff --check` чист. Device-проверки фона — за владельцем (§M).
 
-## Спека (текущая задача)
+## Спека (предыдущая задача 2026-12-24)
 
 `docs/superpowers/specs/2026-12-24-background-session-resilience-design.md`
 
-## План (текущая задача)
+## План (предыдущая задача 2026-12-24)
 
 `docs/superpowers/plans/2026-12-24-background-session-resilience.md`
+
+## Исправление регрессий: ducking в паре и обрыв Parent при ИИ плаче в фоне (2026-12-25)
+
+`Одобрение плана: 2026-12-25, владелец: «Одобряю, приступай к реализации по плану» — спека docs/superpowers/specs/2026-12-25-fix-ducking-parent-resilience-design.md и план docs/superpowers/plans/2026-12-25-fix-ducking-parent-resilience.md одобрены.`
+`Одобрение релиза: 2026-12-25, владелец: «Сделай коммит и запушь все изменения в main. Выпусти новую версию. Проверь CI\CD, чтобы все успешно прошло. Иначе исправляй и повторяй снова» — релиз v0.7.12 (versionCode 712) разрешён.`
+
+**Цель:** исправить обе регрессии после v0.7.11: вернуть ducking чужих плееров при подаче звука от радионяни в паре Child+Parent и не рвать связь у Parent в фоне при включённом ИИ плаче; добавить регрессионные тесты.
+
+**Что нельзя:**
+- не менять протокол signaling v2, pairing-криптографию, роли Child/Parent, ApplicationId/versionCode/подпись, signing secrets;
+- не добавлять NuGet-пакеты; не переносить Android-типы в Domain/Application;
+- не логировать/сохранять PCM/Opus, токены, ключи, fingerprint, IP, персональные данные;
+- не ослаблять существующие тесты; device-сценарии не объявлять выполненными без реального прогона;
+- не создавать commit, branch, tag или PR без отдельного указания владельца.
+
+**Прогресс:**
+- 2026-12-25 — `git pull --ff-only origin main` (5ee7f9a → 2df829b, v0.7.11). Разбор причин: A — `CombineAttention` подавляет attention при включённом ИИ плаче/неподтверждённом `CryState`/устаревании 3 с, плюс hold-окно `CryTransmitGate` и несброс `AttentionActive` после звонка; B — фатальный `CryStateAck`, фатальный `SendControlFrameAsync`, зависание общего `_sendLock`/pong в control-pump. Созданы спека `docs/superpowers/specs/2026-12-25-fix-ducking-parent-resilience-design.md` и план `docs/superpowers/plans/2026-12-25-fix-ducking-parent-resilience.md`; код не менялся — ожидается одобрение плана.
+- 2026-12-25 — Tasks 1–5 выполнены в рабочем дереве (без коммитов/тегов): Parent attention/ducking считается по фактической громкости PCM (`CombineAttention` и зависимость от `CryDetector`/`CryState` удалены; `CryDetector` Parent — только диагностика; `CryTransmitGate` на Child сохранён); `PlaybackFocusState.UpdateCallState(false)` сбрасывает `AttentionActive`, сохраняя `AttentionDesired`; ошибка/таймаут `CryStateAck` не завершает сессию Parent; `ControlWriteTimeout = 5 с`, нефатальная control-запись при живом соединении и неблокирующий pong в `GetPumpTasks` (I12–I20). Проверки: build Release 0 warnings/0 errors; тесты — Domain 48, Application 898, Infrastructure 364, Architecture 317, всего **1627/1627**; `git diff --check` чист. Обновлены CHANGELOG `[Unreleased]`, DECISIONS (D19), чеклист §N, TASK.md. Device-проверки ducking/hold и фоновой работы Parent не выполнялись — ожидают владельца (§N); версия/тег/релиз не менялись, коммит/branch/PR не создавались.
+- 2026-12-25 — финальная волна по итогам независимого ревью: legacy audio focus API 24–25 (`_attentionFocusHeld` в `PlaybackFocusState`, `EndAttention().AbandonFocus` после окончания звонка), устранены дубли `ObserveFailure` фоновых ping/pong и незакрытый таймер `ControlWriteTimeout` на успешном пути, сброс `_pongPending` при отмене pong-задачи, уточнены ожидания/проверки тестов и потокобезопасность `SendCryStateAckHandler`, обновлена документация `_sendLock` и остаточного риска. Проверки: build Release 0 warnings/0 errors; тесты — Domain 48, Application 900, Infrastructure 366, Architecture 317, всего **1631/1631**; `git diff --check` чист.
+- 2026-12-25 — повторное независимое ревью после исправлений: Important 1/1 и Minor 8/8 закрыты, новых Critical/Important нет; итог merge-ready, release требует device-прогона §N и незапущенных `dotnet format`/vuln-scan. Итоговый самостоятельный прогон: build Release 0 warnings/0 errors; тесты 1631/1631; `git diff --check` чист.
+- 2026-12-25 — релиз v0.7.12 (versionCode 712): обновлены Directory.Build.props, CHANGELOG `[0.7.12] - 2026-12-25`, README и roadmap; далее коммит/push main, тег v0.7.12 и контроль CI/CD.
+
+**Открытые вопросы:**
+- device-проверка ducking и фонового режима на устройствах владельца (§N);
+- коммит/пуш/тег/релиз — только по отдельному указанию владельца.
+
+## Спека (текущая задача)
+
+`docs/superpowers/specs/2026-12-25-fix-ducking-parent-resilience-design.md`
+
+## План (текущая задача)
+
+`docs/superpowers/plans/2026-12-25-fix-ducking-parent-resilience.md`

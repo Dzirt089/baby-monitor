@@ -588,8 +588,29 @@ internal sealed class FakeRealtimeTransportSession : IRealtimeTransportSession
         return Task.CompletedTask;
     }
 
-    /// <summary>Необязательная реализация отправки CryStateAck (например, блокирующая pump).</summary>
-    public Func<CrySignal, CancellationToken, Task>? SendCryStateAckHandler { get; set; }
+    private Func<CrySignal, CancellationToken, Task>? _sendCryStateAckHandler;
+
+    /// <summary>
+    /// Необязательная реализация отправки CryStateAck (например, блокирующая pump). Чтение и
+    /// запись синхронизированы с pump: тесты меняют handler из теста и изнутри самого handler.
+    /// </summary>
+    public Func<CrySignal, CancellationToken, Task>? SendCryStateAckHandler
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _sendCryStateAckHandler;
+            }
+        }
+        set
+        {
+            lock (_sync)
+            {
+                _sendCryStateAckHandler = value;
+            }
+        }
+    }
 
     public Task SendCryStateAckAsync(CrySignal signal, CancellationToken cancellationToken)
     {
@@ -598,7 +619,7 @@ internal sealed class FakeRealtimeTransportSession : IRealtimeTransportSession
         {
             EnsureOpen();
             SendCryStateAckCalls++;
-            handler = SendCryStateAckHandler;
+            handler = _sendCryStateAckHandler;
             if (handler is null)
             {
                 _sentCryStateAcks.Add(signal);

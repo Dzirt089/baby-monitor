@@ -7,13 +7,13 @@ using BabyMonitor.Domain.Sessions;
 namespace BabyMonitor.Application.Tests.Media;
 
 /// <summary>
-/// M11: CombineAttention учитывает свежесть Child-сигнала (CryState): устаревший
-/// ChildCryConfirmed не должен навсегда подтверждать/подавлять attention Parent.
+/// Свежесть Child-сигнала (CryState) не управляет attention Parent: внимание определяется
+/// фактической громкостью декодированного PCM, устаревший CryState не снимает attention.
 /// </summary>
 public sealed class ChildCryStateFreshnessTests
 {
     [Fact]
-    public async Task Parent_устаревший_Child_CryState_не_подтверждает_attention()
+    public async Task Parent_устаревший_Child_CryState_не_снимает_attention_по_громкому_PCM()
     {
         var harness = new FixHarness();
         var transport = new FakeRealtimeTransportSession();
@@ -30,18 +30,17 @@ public sealed class ChildCryStateFreshnessTests
         var playback = harness.Playback.LastSession!;
 
         // Прогреваем ИИ-детектор Parent: окно 0.975 с набирается ~50 кадрами по 20 мс.
-        var expectedReceived = 0;
+        var expectedWrites = playback.WriteCalls;
         for (var round = 0; round < 8; round++)
         {
             for (var index = 0; index < 10; index++)
             {
                 transport.PushEncodedFrame(new byte[] { 1 });
-                expectedReceived++;
             }
 
-            var target = expectedReceived;
+            expectedWrites += 10;
             await FixHarnessHelpers.WaitUntilOrAssertAsync(
-                () => (coordinator.Snapshot!.Telemetry?.ReceivedFrames ?? 0) >= target,
+                () => playback.WriteCalls >= expectedWrites,
                 "кадры Parent обработаны");
             await FixHarnessHelpers.AdvanceTimeAsync(harness.Time, TimeSpan.FromMilliseconds(300));
             transport.RaiseHeartbeat();
@@ -55,28 +54,49 @@ public sealed class ChildCryStateFreshnessTests
             () => coordinator.Snapshot!.CryAiDiagnostics?.State == CryAiDiagnosticsState.Active,
             "ИИ-детектор Parent активен");
 
+        var writesBeforeCryState = playback.WriteCalls;
         transport.RaiseCryStateReceived(new CrySignal(Active: true, Confirmed: true));
         transport.PushEncodedFrame(new byte[] { 1 });
         await FixHarnessHelpers.WaitUntilOrAssertAsync(
-            () => coordinator.Snapshot!.AttentionActive,
-            "свежий Child-сигнал подтверждает attention");
+            () => playback.WriteCalls > writesBeforeCryState
+                && coordinator.Snapshot!.AttentionActive
+                && playback.GetAttentionChanges().Count > 0
+                && playback.GetAttentionChanges()[^1],
+            "громкий PCM включает attention");
 
-        // Child-сигнал перестал приходить; media/heartbeat продолжают идти > ChildCryStateFreshTimeout.
-        await FixHarnessHelpers.AdvanceUntilOrAssertAsync(
-            harness.Time,
-            () => !coordinator.Snapshot!.AttentionActive,
-            "устаревший Child CryState не должен подтверждать attention",
-            async remaining =>
-            {
-                transport.RaiseHeartbeat();
-                var writesBefore = playback.WriteCalls;
-                transport.PushEncodedFrame(new byte[] { 1 });
-                await FixHarnessHelpers.WaitUntilOrAssertAsync(
-                    () => playback.WriteCalls > writesBefore,
-                    "кадр Parent обработан",
-                    timeout: remaining);
-            },
-            step: TimeSpan.FromMilliseconds(500));
+        // Child-сигнал перестал приходить; media/heartbeat продолжают идти > 3 с.
+        await FixHarnessHelpers.AdvanceWithLiveParentMediaAsync(
+            harness,
+            coordinator,
+            transport,
+            playback,
+            TimeSpan.FromSeconds(4));
+
+        transport.RaiseHeartbeat();
+        var writesBefore = playback.WriteCalls;
+        for (var index = 0; index < 10; index++)
+        {
+            transport.PushEncodedFrame(new byte[] { 1 });
+        }
+
+        await FixHarnessHelpers.WaitUntilOrAssertAsync(
+            () => playback.WriteCalls >= writesBefore + 10,
+            "новые громкие кадры обработаны");
+        await FixHarnessHelpers.AdvanceTimeAsync(harness.Time, TimeSpan.FromMilliseconds(300));
+        await FixHarnessHelpers.WaitUntilOrAssertAsync(
+            () => coordinator.Snapshot!.AttentionActive
+                && playback.GetAttentionChanges().Count > 0
+                && playback.GetAttentionChanges()[^1],
+            "устаревший Child CryState не снимает attention по громкому PCM");
+
+        Assert.True(coordinator.Snapshot!.AttentionActive);
+        var attentionChanges = playback.GetAttentionChanges();
+        var firstTrueIndex = attentionChanges.ToList().IndexOf(true);
+        Assert.True(firstTrueIndex >= 0, "attention по громкому PCM должен включиться");
+        Assert.DoesNotContain(
+            attentionChanges.Skip(firstTrueIndex + 1),
+            change => !change);
+        Assert.True(attentionChanges[^1]);
 
         var stop = await coordinator.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Equal(MediaSessionState.Stopped, stop.Value.State);

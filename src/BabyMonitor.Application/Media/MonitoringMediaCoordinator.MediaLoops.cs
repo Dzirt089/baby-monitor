@@ -639,7 +639,6 @@ public sealed partial class MonitoringMediaCoordinator
             cryAckPumpTask = PumpParentControlAsync(
                 transport,
                 cryAckChannel.Reader,
-                failure,
                 controlPumpCts.Token);
 
             var sender = new ParentSettingsSender(
@@ -892,10 +891,12 @@ public sealed partial class MonitoringMediaCoordinator
 
                             // D14: ИИ-детектор плача получает каждый декодированный кадр PCM (только RAM)
                             // и анализирует окно в собственной фоновой задаче, не в аудио-цикле 20 мс.
+                            // На Parent результат используется только для диагностики CryAiDiagnostics.
                             cryDetector?.PushFrame(pcm.AsSpan(0, length));
 
-                            var dspAttention = levelDetector.Process(pcm.AsSpan(0, length));
-                            var attention = CombineAttention(dspAttention, cryDetector);
+                            // Attention/ducking определяется фактической громкостью декодированного PCM;
+                            // ИИ-гейт передачи по подтверждённому плачу остаётся на Child.
+                            var attention = levelDetector.Process(pcm.AsSpan(0, length));
                             if (attention != attentionActive)
                             {
                                 attentionActive = attention;

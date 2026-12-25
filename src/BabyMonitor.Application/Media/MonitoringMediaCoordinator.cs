@@ -63,12 +63,6 @@ public sealed partial class MonitoringMediaCoordinator : IDisposable, IAsyncDisp
     private static readonly TimeSpan CryTransmitHoldDuration = TimeSpan.FromSeconds(10);
 
     /// <summary>
-    /// Максимальный возраст последнего CryState Child для подтверждения attention (M11):
-    /// устаревший сигнал не подтверждает голос/плач; на обнаружение обрыва сессии не влияет.
-    /// </summary>
-    private static readonly TimeSpan ChildCryStateFreshTimeout = TimeSpan.FromSeconds(3);
-
-    /// <summary>
     /// Допуск ожидаемой паузы Child на закрытом гейте передачи по ИИ плача (v0.7.11):
     /// выровнен с heartbeat-таймаутом, чтобы фоновая заминка capture не рвала сессию, но
     /// реальная остановка захвата всё ещё приводила к срабатыванию watchdog после окна.
@@ -163,7 +157,6 @@ public sealed partial class MonitoringMediaCoordinator : IDisposable, IAsyncDisp
     private bool _childCryActive;
     private bool _childCryConfirmed;
     private bool _childCryStateReceived;
-    private DateTimeOffset? _lastChildCryStateAt;
     private CryAiDiagnosticsState? _childCryStatus;
     private AudioDetectionSettingsSnapshot? _childAppliedSettings;
     private bool _childTransmitGateOpen;
@@ -223,9 +216,9 @@ public sealed partial class MonitoringMediaCoordinator : IDisposable, IAsyncDisp
     /// <param name="cryClassifier">
     /// Необязательный локальный нейроклассификатор плача Parent (D14). Если задан, координатор на
     /// каждой попытке Parent создаёт <see cref="CryDetector"/>, подаёт ему PCM после декодирования
-    /// и при готовом/доступном ИИ комбинирует DSP-attention с подтверждением плача; при ошибке
-    /// загрузки/инференса автоматически остаётся DSP-fallback. null — поведение прежнее (DSP-only).
-    /// Владение: координатор освобождает классификатор в <see cref="DisposeAsync"/>.
+    /// и публикует диагностику CryAiDiagnostics; на attention/ducking Parent не влияет (attention
+    /// определяется громкостью PCM, ИИ-гейт передачи остаётся на Child). null — диагностика ИИ
+    /// недоступна. Владение: координатор освобождает классификатор в <see cref="DisposeAsync"/>.
     /// </param>
     /// <param name="crySettings">
     /// Необязательный источник тумблера «Распознавать плач (ИИ)» (D14). null — ИИ считается
@@ -408,7 +401,6 @@ public sealed partial class MonitoringMediaCoordinator : IDisposable, IAsyncDisp
                 _childCryActive = false;
                 _childCryConfirmed = false;
                 _childCryStateReceived = false;
-                _lastChildCryStateAt = null;
                 _childCryStatus = null;
                 _childAppliedSettings = null;
                 _childTransmitGateOpen = false;
@@ -543,7 +535,6 @@ public sealed partial class MonitoringMediaCoordinator : IDisposable, IAsyncDisp
                 _childCryActive = false;
                 _childCryConfirmed = false;
                 _childCryStateReceived = false;
-                _lastChildCryStateAt = null;
                 _childCryStatus = null;
                 _childAppliedSettings = null;
                 _childTransmitGateOpen = false;

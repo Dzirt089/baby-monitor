@@ -2766,7 +2766,7 @@ public sealed class MonitoringMediaCoordinatorTests
     }
 
     [Fact]
-    public async Task Parent_ИИ_отклоняет_громкий_ТВ_и_не_дукает()
+    public async Task Parent_громкий_PCM_включает_attention_даже_если_ИИ_не_подтвердил_плач()
     {
         var harness = new Harness();
         var transport = new FakeRealtimeTransportSession();
@@ -2775,6 +2775,7 @@ public sealed class MonitoringMediaCoordinatorTests
         var classifier = new FakeCryClassifier();
         classifier.SetProbability(0.05f);
         var crySettings = new FakeCryDetectionSettings();
+        harness.Codec.DecodedPayloadFill = [0x55];
         await using var coordinator = harness.Create(
             DeviceRole.Parent,
             cryClassifier: classifier,
@@ -2787,7 +2788,7 @@ public sealed class MonitoringMediaCoordinatorTests
             transport.PushEncodedFrame(new byte[] { 1 });
         }
 
-        // Даём ИИ набрать окно и подтвердить, что это не плач.
+        // Даём ИИ набрать окно и подтвердить, что это не плач; громкий PCM всё равно duck-ит.
         for (var round = 0; round < 3; round++)
         {
             await AdvanceTimeAsync(harness.Time, TimeSpan.FromMilliseconds(300));
@@ -2797,10 +2798,17 @@ public sealed class MonitoringMediaCoordinatorTests
 
         await WaitUntilAsync(
             () => classifier.CallCount >= 2
+                && coordinator.Snapshot!.CryAiDiagnostics is
+                {
+                    State: CryAiDiagnosticsState.Active,
+                    CryConfirmed: false,
+                }
                 && playback.GetAttentionChanges().Count > 0
-                && !playback.GetAttentionChanges()[^1],
-            "ИИ отклонил громкий ТВ: attention выключен");
-        Assert.False(playback.GetAttentionChanges()[^1]);
+                && playback.GetAttentionChanges()[^1]
+                && coordinator.Snapshot.AttentionActive,
+            "громкий PCM включает attention даже если ИИ не подтвердил плач");
+        Assert.True(coordinator.Snapshot!.AttentionActive);
+        Assert.True(playback.GetAttentionChanges()[^1]);
     }
 
     [Fact]
@@ -3514,7 +3522,7 @@ public sealed class MonitoringMediaCoordinatorTests
     }
 
     [Fact]
-    public async Task Parent_CombineAttention_при_подтверждённом_плаче_Child_включает_attention_без_своего_классификатора()
+    public async Task Parent_громкий_PCM_включает_attention_при_подтверждённом_плаче_Child_и_без_классификатора()
     {
         var harness = new Harness();
         var transport = new FakeRealtimeTransportSession();
@@ -3542,14 +3550,14 @@ public sealed class MonitoringMediaCoordinatorTests
             () => coordinator.Snapshot!.AttentionActive
                 && playback.GetAttentionChanges().Count > 0
                 && playback.GetAttentionChanges()[^1],
-            "CombineAttention включил attention по подтверждению Child");
+            "громкий PCM включает attention при подтверждённом плаче Child и без классификатора");
 
         Assert.True(coordinator.Snapshot!.AttentionActive);
         Assert.True(playback.GetAttentionChanges()[^1]);
     }
 
     [Fact]
-    public async Task Parent_CombineAttention_при_неподтверждённом_плаче_Child_подавляет_attention()
+    public async Task Parent_громкий_PCM_при_неподтверждённом_CryState_Child_включает_attention()
     {
         var harness = new Harness();
         var transport = new FakeRealtimeTransportSession();
@@ -3573,15 +3581,19 @@ public sealed class MonitoringMediaCoordinatorTests
             coordinator,
             transport,
             AudioLevelOptions.DefaultAttackFrames + 2);
+        await WaitUntilAsync(
+            () => coordinator.Snapshot!.AttentionActive
+                && playback.GetAttentionChanges().Contains(true),
+            "громкий PCM включает attention при неподтверждённом CryState Child");
 
-        Assert.False(coordinator.Snapshot!.AttentionActive);
-        Assert.True(
-            playback.GetAttentionChanges().All(active => !active),
-            "При активном неподтверждённом плаче Child attention не должен включаться.");
+        Assert.True(coordinator.Snapshot!.AttentionActive);
+        Assert.Contains(true, playback.GetAttentionChanges());
+        Assert.True(coordinator.Snapshot.ChildCryActive);
+        Assert.False(coordinator.Snapshot.ChildCryConfirmed);
     }
 
     [Fact]
-    public async Task Parent_CombineAttention_при_недоступном_классификаторе_использует_подтверждение_Child()
+    public async Task Parent_при_недоступном_классификаторе_громкий_PCM_включает_attention()
     {
         var harness = new Harness();
         var transport = new FakeRealtimeTransportSession();
@@ -3622,14 +3634,14 @@ public sealed class MonitoringMediaCoordinatorTests
             "классификатор Parent недоступен");
         await WaitUntilAsync(
             () => coordinator.Snapshot!.AttentionActive,
-            "CombineAttention опирается на подтверждение Child при недоступном классификаторе Parent");
+            "громкий PCM включает attention при недоступном классификаторе Parent");
 
         Assert.Equal(CryAiDiagnosticsState.Unavailable, coordinator.Snapshot!.CryAiDiagnostics!.State);
         Assert.True(coordinator.Snapshot.AttentionActive);
     }
 
     [Fact]
-    public async Task Parent_CombineAttention_при_выключенном_CryAiEnabled_использует_DSP_fallback()
+    public async Task Parent_при_выключенном_CryAiEnabled_громкий_PCM_включает_attention()
     {
         var harness = new Harness();
         var transport = new FakeRealtimeTransportSession();
@@ -3657,10 +3669,68 @@ public sealed class MonitoringMediaCoordinatorTests
             () => coordinator.Snapshot!.AttentionActive
                 && playback.GetAttentionChanges().Count > 0
                 && playback.GetAttentionChanges()[^1],
-            "DSP fallback включает attention при выключенном ИИ");
+            "громкий PCM включает attention при выключенном ИИ");
 
         Assert.Equal(CryAiDiagnosticsState.Off, coordinator.Snapshot!.CryAiDiagnostics!.State);
         Assert.True(coordinator.Snapshot.AttentionActive);
+    }
+
+    [Fact]
+    public async Task Parent_тихий_PCM_при_подтверждённом_плаче_ИИ_и_Child_не_включает_attention()
+    {
+        var harness = new Harness();
+        var transport = new FakeRealtimeTransportSession();
+        harness.Transport.ConnectHandler = _ =>
+            Task.FromResult(Result<IRealtimeTransportSession>.Success(transport));
+        var classifier = new FakeCryClassifier();
+        classifier.SetProbability(0.95f);
+        harness.Codec.DecodedPayloadFill = [0x00];
+        await using var coordinator = harness.Create(
+            DeviceRole.Parent,
+            cryClassifier: classifier,
+            crySettings: new FakeCryDetectionSettings { CryAiEnabled = true });
+        await StartFlowingParentAsync(harness, coordinator, transport);
+
+        transport.RaiseCryStateReceived(new CrySignal(true, true));
+        transport.PushEncodedFrame(new byte[] { 2 });
+        await WaitUntilAsync(
+            () => coordinator.Snapshot is { ChildCryActive: true, ChildCryConfirmed: true },
+            "Child подтвердил плач");
+
+        // Наполняем окно ИИ и даём классификатору подтвердить плач при тихом PCM.
+        for (var index = 0; index < 50; index++)
+        {
+            transport.PushEncodedFrame(new byte[] { 1 });
+        }
+
+        for (var round = 0; round < 3; round++)
+        {
+            await AdvanceTimeAsync(harness.Time, TimeSpan.FromMilliseconds(300));
+            transport.PushEncodedFrame(new byte[] { 1 });
+        }
+
+        await WaitUntilAsync(
+            () => classifier.CallCount >= 2
+                && coordinator.Snapshot!.CryAiDiagnostics is
+                {
+                    State: CryAiDiagnosticsState.Active,
+                    CryConfirmed: true,
+                },
+            "плач подтверждён ИИ");
+
+        // 20 тихих кадров при подтверждённом плаче ИИ и Child не включают attention.
+        var playback = harness.Playback.LastSession!;
+        var writesBefore = playback.WriteCalls;
+        for (var index = 0; index < 20; index++)
+        {
+            transport.PushEncodedFrame(new byte[] { 1 });
+        }
+
+        await WaitUntilAsync(
+            () => playback.WriteCalls >= writesBefore + 20,
+            "тихие кадры обработаны");
+        Assert.False(coordinator.Snapshot!.AttentionActive);
+        Assert.DoesNotContain(true, playback.GetAttentionChanges());
     }
 
     [Fact]

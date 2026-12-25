@@ -36,10 +36,14 @@ public sealed class SipsorceryRealtimeTransportSession : IRealtimeTransportSessi
     private readonly TimeProvider _timeProvider;
     private readonly TimeSpan _heartbeatInterval;
     private readonly TimeSpan _heartbeatTimeout;
+    private readonly TimeSpan _controlWriteTimeout;
     private readonly Task _sendPumpTask;
     private readonly Task _controlPumpTask;
     private readonly Task _heartbeatPumpTask;
     private Task? _pendingPingTask;
+    private Task? _pendingPongTask;
+    private byte[]? _pendingPongPayload;
+    private bool _pongPending;
     private long _lastPongTimestamp;
     private int _state = (int)RealtimeTransportState.Connected;
     private int _closing;
@@ -63,6 +67,7 @@ public sealed class SipsorceryRealtimeTransportSession : IRealtimeTransportSessi
         _timeProvider = options.Signaling.TimeProvider;
         _heartbeatInterval = options.HeartbeatInterval;
         _heartbeatTimeout = options.HeartbeatTimeout;
+        _controlWriteTimeout = options.ControlWriteTimeout;
         _lastPongTimestamp = _timeProvider.GetTimestamp();
         _lifetimeToken = _lifetimeCts.Token;
 
@@ -246,9 +251,7 @@ public sealed class SipsorceryRealtimeTransportSession : IRealtimeTransportSessi
                 switch (message.Kind)
                 {
                     case SignalingMessageKind.Ping:
-                        await _signalingConnection
-                            .SendPongAsync(message.ControlPayload, _lifetimeCts.Token)
-                            .ConfigureAwait(false);
+                        SchedulePong(message.ControlPayload);
                         break;
                     case SignalingMessageKind.Pong:
                         OnPongReceived();
@@ -349,9 +352,9 @@ public sealed class SipsorceryRealtimeTransportSession : IRealtimeTransportSessi
         try
         {
             // Пустой control payload: ping не содержит данных/SDP/секретов, pong эхом возвращает его.
-            await _signalingConnection
-                .SendPingAsync(ReadOnlyMemory<byte>.Empty, _lifetimeToken)
-                .ConfigureAwait(false);
+            await SendControlFrameAsync(
+                token => _signalingConnection.SendPingAsync(ReadOnlyMemory<byte>.Empty, token),
+                _lifetimeToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -359,10 +362,78 @@ public sealed class SipsorceryRealtimeTransportSession : IRealtimeTransportSessi
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
-            // v0.7.11: разовая ошибка записи ping в фоне не рвёт сессию и не закрывает signaling.
-            // Исключение наблюдаем безопасно, а потерю control-канала определяет существующий
-            // порог heartbeatTimeout → HeartbeatMissed.
-            ObserveFailure(exception);
+            // Разовая ошибка записи ping в фоне не рвёт сессию и не закрывает signaling.
+            // Исключение уже наблюдается в SendControlFrameAsync; потерю control-канала определяет
+            // существующий порог heartbeatTimeout → HeartbeatMissed.
+        }
+    }
+
+    private void SchedulePong(ReadOnlyMemory<byte> payload)
+    {
+        lock (_sync)
+        {
+            if (Volatile.Read(ref _closing) != 0 || _lifetimeToken.IsCancellationRequested)
+            {
+                return;
+            }
+
+            // Храним последний payload: новые Ping во время записи обновляют его для
+            // следующей отправки, а цикл чтения не ждёт завершения записи pong.
+            _pendingPongPayload = payload.ToArray();
+            _pongPending = true;
+            if (_pendingPongTask is null || _pendingPongTask.IsCompleted)
+            {
+                var task = SendPendingPongsAsync();
+                if (!task.IsCompleted)
+                {
+                    _pendingPongTask = task;
+                }
+            }
+        }
+    }
+
+    private async Task SendPendingPongsAsync()
+    {
+        while (!_lifetimeToken.IsCancellationRequested)
+        {
+            byte[] payload;
+            lock (_sync)
+            {
+                if (!_pongPending)
+                {
+                    _pendingPongTask = null;
+                    _pendingPongPayload = null;
+                    return;
+                }
+
+                payload = _pendingPongPayload!;
+                _pongPending = false;
+            }
+
+            try
+            {
+                await SendControlFrameAsync(
+                    token => _signalingConnection.SendPongAsync(payload, token),
+                    _lifetimeToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (_lifetimeToken.IsCancellationRequested)
+            {
+                // Lifetime отменён при закрытии/отказе: фоновый pong завершается штатно.
+                break;
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                // Ошибка записи pong при живом соединении не рвёт сессию; исключение уже
+                // наблюдается в SendControlFrameAsync, а потерю control-канала определяет
+                // heartbeat-таймаут.
+            }
+        }
+
+        lock (_sync)
+        {
+            _pendingPongTask = null;
+            _pendingPongPayload = null;
+            _pongPending = false;
         }
     }
 
@@ -434,38 +505,154 @@ public sealed class SipsorceryRealtimeTransportSession : IRealtimeTransportSessi
         }
     }
 
-    private async Task SendControlFrameAsync(
+    /// <summary>
+    /// Отправляет один control-кадр с ограничением <see cref="SipsorceryTransportOptions.ControlWriteTimeout"/>;
+    /// транзиентная ошибка при живом соединении наблюдаема, закрытый канал сохраняет контракт Failed/closed.
+    /// </summary>
+    internal async Task SendControlFrameAsync(
         Func<CancellationToken, Task> send,
         CancellationToken cancellationToken)
     {
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetimeToken);
+        Task sendTask;
         try
         {
-            await send(linkedCts.Token).ConfigureAwait(false);
+            sendTask = send(linkedCts.Token);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            throw TranslateSendFailure(exception, cancellationToken);
+        }
+
+        var timeoutTask = Task.Delay(_controlWriteTimeout, _timeProvider, linkedCts.Token);
+        var completed = await Task.WhenAny(sendTask, timeoutTask).ConfigureAwait(false);
+        if (!ReferenceEquals(completed, timeoutTask) || !timeoutTask.IsCompletedSuccessfully)
+        {
+            try
+            {
+                await AwaitSendTaskAsync(sendTask, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                await CancelTimeoutTaskAsync(linkedCts, timeoutTask).ConfigureAwait(false);
+            }
+
+            return;
+        }
+
+        // Если запись успела завершиться успешно одновременно с таймером, кадр уже записан:
+        // не подменяем результат на TimeoutException.
+        if (sendTask.IsCompletedSuccessfully)
+        {
+            return;
+        }
+
+        // Таймаут записи при живом соединении не является отказом сессии: отменяем операцию
+        // и дожидаемся send-задачи, чтобы освободить _sendLock signaling-соединения.
+        linkedCts.Cancel();
+        Exception? sendException = null;
+        try
+        {
+            await sendTask.ConfigureAwait(false);
+            return;
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            // Ошибка отменённой записи наблюдаема, но не должна маскировать таймаут.
+            sendException = exception;
+        }
+
+        if (cancellationToken.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(
+                "Отправка control-сообщения отменена.",
+                sendException,
+                cancellationToken);
+        }
+
+        if (State is not RealtimeTransportState.Connected || _signalingConnection.IsClosed)
+        {
+            FailSession(SignalingErrors.MediaFlowLost());
+            throw sendException is null
+                ? new RealtimeTransportClosedException(
+                    "Control-сообщение не отправлено: signaling-канал потерян.")
+                : new RealtimeTransportClosedException(
+                    "Control-сообщение не отправлено: signaling-канал потерян.",
+                    sendException);
+        }
+
+        var timeoutException = new TimeoutException(
+            $"Отправка control-сообщения превысила таймаут {_controlWriteTimeout}.",
+            sendException);
+        ObserveFailure(timeoutException);
+        throw timeoutException;
+    }
+
+    private static async Task CancelTimeoutTaskAsync(
+        CancellationTokenSource linkedCts,
+        Task timeoutTask)
+    {
+        if (timeoutTask.IsCompleted)
+        {
+            return;
+        }
+
+        linkedCts.Cancel();
+        try
+        {
+            await timeoutTask.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // Отмена таймера после завершения записи — штатное освобождение ожидания.
+        }
+    }
+
+    private async Task AwaitSendTaskAsync(Task sendTask, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await sendTask.ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
-        catch (Exception exception) when (cancellationToken.IsCancellationRequested)
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            throw TranslateSendFailure(exception, cancellationToken);
+        }
+    }
+
+    private Exception TranslateSendFailure(Exception exception, CancellationToken cancellationToken)
+    {
+        if (cancellationToken.IsCancellationRequested)
         {
             // Отмена вызывающим (например, таймаут отправки Settings) не является отказом сессии:
             // запись могла завершиться IOException/ObjectDisposedException после отмены токена —
             // возвращаем контрактную отмену без FailSession/Abort.
-            throw new OperationCanceledException(
-                "Отправка control-сообщения отменена.",
-                exception,
-                cancellationToken);
+            return exception is OperationCanceledException
+                ? exception
+                : new OperationCanceledException(
+                    "Отправка control-сообщения отменена.",
+                    exception,
+                    cancellationToken);
         }
-        catch (Exception exception) when (exception is not OutOfMemoryException)
+
+        if (State is not RealtimeTransportState.Connected || _signalingConnection.IsClosed)
         {
-            // Обрыв/отмена signaling-канала (включая отказ сессии) при отправке control-сообщения:
-            // переводим сессию в Failed и пробрасываем контрактное исключение закрытой сессии.
+            // Обрыв/закрытие signaling-канала (включая отказ сессии) сохраняет контракт
+            // FailSession + RealtimeTransportClosedException.
             FailSession(SignalingErrors.MediaFlowLost());
-            throw new RealtimeTransportClosedException(
+            return new RealtimeTransportClosedException(
                 "Control-сообщение не отправлено: signaling-канал потерян.",
                 exception);
         }
+
+        // Транзиентная ошибка записи при живом соединении: сессия остаётся Connected,
+        // ошибка наблюдаема, вызывающий получает исходное исключение без FailSession/Abort.
+        ObserveFailure(exception);
+        return exception;
     }
 
     private void OnRtpPacketReceived(IPEndPoint remoteEndPoint, SDPMediaTypesEnum mediaType, RTPPacket rtpPacket)
@@ -603,7 +790,7 @@ public sealed class SipsorceryRealtimeTransportSession : IRealtimeTransportSessi
 
     private List<Task> GetPumpTasks()
     {
-        var pumps = new List<Task>(4)
+        var pumps = new List<Task>(5)
         {
             _sendPumpTask,
             _controlPumpTask,
@@ -612,6 +799,14 @@ public sealed class SipsorceryRealtimeTransportSession : IRealtimeTransportSessi
         if (Volatile.Read(ref _pendingPingTask) is { } pendingPing)
         {
             pumps.Add(pendingPing);
+        }
+
+        lock (_sync)
+        {
+            if (_pendingPongTask is { } pendingPong)
+            {
+                pumps.Add(pendingPong);
+            }
         }
 
         return pumps;

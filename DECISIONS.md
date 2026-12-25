@@ -634,3 +634,58 @@ Device-проверка About/шаринга — за владельцем (че
 Application 893, Infrastructure 352, Architecture 317 (**1610/1610**); build Release на
 ASCII-копии 0 warnings/0 errors; format exit 0; `git diff --check` чист.
 Device-проверка фоновой работы (блокировка/сворачивание/Doze) — за владельцем (чеклист §M).
+
+---
+
+## 2026-12-25 — Ducking по фактическому PCM и устойчивость control-write Parent (D19)
+
+**Контекст.** После v0.7.11 владелец сообщил о двух регрессиях: (A) при подключённой паре
+Child+Parent и включённых аудиокниге/звонке перестал приглушаться звук другого плеера при
+подаче звука от радионяни; (B) при включённом ИИ плаче на заблокированном экране или
+свёрнутой радионяне рвётся связь именно у Parent. Причины: `CombineAttention` подавлял
+attention при включённом ИИ плаче, неподтверждённом/устаревшем `CryState` Child и в hold-окне
+`CryTransmitGate`; `PlaybackFocusState.UpdateCallState(false)` не сбрасывал `AttentionActive`;
+ошибка `CryStateAck` и любой не-отменённый сбой control-записи завершали сессию (`FailSession`),
+а зависшая запись держала общий `_sendLock` и блокировала чтение pong/heartbeat.
+
+**Решение (одобрено владельцем 2026-12-25).**
+- Attention/ducking Parent считается только по фактической громкости декодированного PCM
+  (`AudioLevelDetector.Process` → `SetAttention`); `CombineAttention`, `ChildCryStateFreshTimeout`
+  и `_lastChildCryStateAt` удалены. `CryDetector` Parent остаётся для диагностики
+  `CryAiDiagnostics` и бейджа «Плач»; `CryTransmitGate` на Child остаётся фильтром передачи
+  (при выключенном/недоступном ИИ передача открыта). Поля `_childCryActive/_childCryConfirmed/
+  _childCryStateReceived` сохранены для снимка/UI и `IsChildCryGatePausedLocked`.
+- `PlaybackFocusState.UpdateCallState(false)` при окончании звонка сбрасывает `AttentionActive`,
+  сохраняя `AttentionDesired`; writer loop повторно запрашивает duck-focus, но attention без
+  громкого PCM не включается. Удержание focus для API 24–25 отслеживается отдельным флагом
+  `_attentionFocusHeld` (сбрасывается в `EndAttention`/`Reset` и не сбрасывается окончанием
+  звонка), поэтому legacy-focus освобождается и после звонка.
+- `PumpParentControlAsync` не завершает попытку по ошибке/таймауту `CryStateAck`: исключение
+  наблюдается через `NotifyCleanupFailure`, pump продолжает работу.
+- `SipsorceryTransportOptions.ControlWriteTimeout` (по умолчанию 5 с, > 0, не связан с
+  `HeartbeatTimeout`) ограничивает одну control-запись; при живом соединении транзиентная
+  ошибка/таймаут наблюдаются и пробрасываются вызывающему без `FailSession`/`Abort`; после
+  таймаута ожидается завершение отменённой send-задачи, после чего освобождается `_sendLock`
+  (при кооперативной отмене потока; если поток игнорирует `CancellationToken`, вызов/`Stop`/
+  `DisposeAsync` могут ждать до `Abort`/heartbeat-таймаута — остаточный риск); отмена вызывающим —
+  `OperationCanceledException`; закрытый канал/не `Connected` по-прежнему даёт
+  `FailSession(MediaFlowLost)`/`RealtimeTransportClosedException`. `SendHeartbeatPingAsync`
+  использует тот же путь. Pong отправляется одной фоновой задачей с последним payload
+  (`GetPumpTasks`), не блокируя цикл чтения control-канала.
+- Протокол signaling v2, формат кадров, роли и pairing не менялись; новых NuGet-пакетов нет.
+
+**Почему:** громкий PCM — достоверный признак того, что пользователь слышит звук, который нужно
+приглушить (ИИ-гейт уже отфильтровал передачу на Child); фоновая заминка control-записи —
+штатное явление, и обрыв/тревога должны определяться устойчивой потерей (heartbeat 15 с,
+watchdog, закрытие соединения), а не одиночной задержкой записи.
+
+**Что теперь нельзя:** возвращать зависимость attention/ducking от `CryDetector`/`CryState`
+Parent; завершать сессию Parent из ошибки/таймаута `CryStateAck` или control-записи при живом
+соединении; отправлять pong синхронно внутри цикла чтения; убирать таймаут control-записи или
+освобождение `_sendLock` после него; менять протокол v2/роли/pairing под эти исправления.
+
+**Как реализовали:** спека `docs/superpowers/specs/2026-12-25-fix-ducking-parent-resilience-design.md`,
+план `docs/superpowers/plans/2026-12-25-fix-ducking-parent-resilience.md`; тесты — Domain 48,
+Application 900, Infrastructure 366, Architecture 317 (**1631/1631**); build Release 0
+warnings/0 errors; `git diff --check` чист. Device-проверка ducking/hold и фоновой работы
+Parent — за владельцем (чеклист §N); коммит/тег не создавались.

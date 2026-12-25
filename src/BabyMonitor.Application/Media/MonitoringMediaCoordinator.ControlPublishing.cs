@@ -47,7 +47,6 @@ public sealed partial class MonitoringMediaCoordinator
             _childCryActive = signal.Active;
             _childCryConfirmed = signal.Confirmed;
             _childCryStateReceived = true;
-            _lastChildCryStateAt = _timeProvider.GetUtcNow();
             _controlStateVersion++;
         }
 

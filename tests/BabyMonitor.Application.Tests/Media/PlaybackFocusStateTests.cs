@@ -180,6 +180,54 @@ public sealed class PlaybackFocusStateTests
     }
 
     [Fact]
+    public void Окончание_звонка_сбрасывает_AttentionActive_но_сохраняет_желание_attention()
+    {
+        var state = new PlaybackFocusState();
+        state.BeginAttention();
+        state.OnAttentionFocusGranted();
+        state.UpdateCallState(true);
+
+        Assert.True(state.UpdateCallState(false));
+        Assert.True(state.AttentionDesired);
+        Assert.False(state.AttentionActive);
+        Assert.True(state.CanOutput);
+    }
+
+    [Fact]
+    public void После_окончания_звонка_EndAttention_всё_равно_просит_abandon_удержанного_focus()
+    {
+        var state = new PlaybackFocusState();
+        state.BeginAttention();
+        state.OnAttentionFocusGranted();
+        state.UpdateCallState(true);
+
+        Assert.True(state.UpdateCallState(false));
+        var end = state.EndAttention();
+
+        Assert.True(end.AbandonFocus);
+        Assert.True(end.ResumeOutput);
+        Assert.False(state.AttentionDesired);
+        Assert.False(state.AttentionActive);
+    }
+
+    [Fact]
+    public void EndAttention_без_grant_и_после_Reset_не_просит_abandon()
+    {
+        var noGrant = new PlaybackFocusState();
+        noGrant.BeginAttention();
+        Assert.False(noGrant.EndAttention().AbandonFocus);
+
+        var reset = new PlaybackFocusState();
+        reset.BeginAttention();
+        reset.OnAttentionFocusGranted();
+        reset.Reset();
+        var end = reset.EndAttention();
+
+        Assert.False(end.AbandonFocus);
+        Assert.True(end.ResumeOutput);
+    }
+
+    [Fact]
     public void UpdateCallState_false_без_активного_звонка_не_сбрасывает_внешний_focusLost()
     {
         var state = new PlaybackFocusState();

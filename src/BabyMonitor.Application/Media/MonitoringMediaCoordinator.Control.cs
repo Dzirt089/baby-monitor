@@ -19,36 +19,6 @@ public sealed partial class MonitoringMediaCoordinator
     /// </summary>
     private const int ControlAckQueueCapacity = 64;
 
-    private bool CombineAttention(bool dspAttention, CryDetector? cryDetector)
-    {
-        if (!(_crySettings?.CryAiEnabled ?? true))
-        {
-            return dspAttention;
-        }
-
-        var parentReady = cryDetector is { IsReady: true, IsAvailable: true };
-        bool childActive;
-        bool childConfirmed;
-        lock (_sync)
-        {
-            // M11: устаревший Child-сигнал (CryState перестал приходить) не подтверждает и не
-            // подавляет attention — действует только свежий снимок.
-            var fresh = _lastChildCryStateAt is { } lastCryStateAt
-                && _timeProvider.GetUtcNow() - lastCryStateAt <= ChildCryStateFreshTimeout;
-            childActive = fresh && _childCryActive;
-            childConfirmed = fresh && _childCryConfirmed;
-        }
-
-        if (!parentReady && !childActive)
-        {
-            return dspAttention;
-        }
-
-        var confirmed = (parentReady && cryDetector!.IsCryConfirmed)
-            || (childActive && childConfirmed);
-        return dspAttention && confirmed;
-    }
-
     private async Task PumpChildSettingsAcksAsync(
         IRealtimeTransportSession transport,
         ChannelReader<AudioDetectionSettingsSnapshot> reader,
@@ -122,10 +92,9 @@ public sealed partial class MonitoringMediaCoordinator
         }
     }
 
-    private static async Task PumpParentControlAsync(
+    private async Task PumpParentControlAsync(
         IRealtimeTransportSession transport,
         ChannelReader<CrySignal> reader,
-        TaskCompletionSource<Error> failure,
         CancellationToken cancellationToken)
     {
         try
@@ -140,15 +109,13 @@ public sealed partial class MonitoringMediaCoordinator
                 {
                     throw;
                 }
-                catch (RealtimeTransportClosedException)
+                catch (Exception exception) when (exception is not OutOfMemoryException)
                 {
-                    failure.TrySetResult(transport.LastError ?? CreateMediaFlowLostError());
-                    return;
-                }
-                catch (Exception)
-                {
-                    failure.TrySetResult(CreateMediaFlowLostError());
-                    return;
+                    // Ошибка/таймаут отправки CryStateAck не завершает сессию Parent: следующий
+                    // CryState повторит подтверждение. Реальную потерю связи обнаруживают
+                    // transport.StateChanged, heartbeat-таймаут и media watchdog; наблюдатель
+                    // очистки получает исключение для безопасного лога без PII.
+                    NotifyCleanupFailure(exception);
                 }
             }
         }

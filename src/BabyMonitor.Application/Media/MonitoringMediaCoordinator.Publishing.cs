@@ -349,7 +349,6 @@ public sealed partial class MonitoringMediaCoordinator
                 _childCryActive = false;
                 _childCryConfirmed = false;
                 _childCryStateReceived = false;
-                _lastChildCryStateAt = null;
                 _childCryStatus = null;
                 _childAppliedSettings = null;
                 _childTransmitGateOpen = false;
@@ -504,7 +503,6 @@ public sealed partial class MonitoringMediaCoordinator
                 _childCryActive = false;
                 _childCryConfirmed = false;
                 _childCryStateReceived = false;
-                _lastChildCryStateAt = null;
                 _childCryStatus = null;
                 _childAppliedSettings = null;
                 _childTransmitGateOpen = false;
@@ -584,7 +582,6 @@ public sealed partial class MonitoringMediaCoordinator
                 _childCryActive = false;
                 _childCryConfirmed = false;
                 _childCryStateReceived = false;
-                _lastChildCryStateAt = null;
                 _childCryStatus = null;
                 _childAppliedSettings = null;
                 _childTransmitGateOpen = false;
@@ -1048,8 +1045,7 @@ public sealed partial class MonitoringMediaCoordinator
 
         // v0.7.11: для Parent закрытый гейт (Child-ИИ активен, плач не подтверждён) — состояние,
         // а не свежесть CryState: живучесть Child контролирует heartbeat/ParentLossAlarm, а
-        // состояние сбрасывается при Reconnecting/Stop/Failed. Свежесть CryState остаётся
-        // только для CombineAttention (ChildCryStateFreshTimeout = 3 с).
+        // состояние сбрасывается при Reconnecting/Stop/Failed.
         return _childCryActive && !_childCryConfirmed;
     }
 

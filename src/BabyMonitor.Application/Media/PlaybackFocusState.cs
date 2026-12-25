@@ -11,6 +11,10 @@ public sealed class PlaybackFocusState
 {
     private int _attentionDesired;
     private int _attentionActive;
+    // Удержание focus отдельно от AttentionActive: окончание звонка сбрасывает AttentionActive
+    // для повторного запроса, но уже выданный focus всё ещё нужно освободить в EndAttention
+    // (на API 24-25 у Android-сессии нет объекта _focusRequest для проверки).
+    private int _attentionFocusHeld;
     private int _focusLost;
     private int _duckActive;
     private int _callPaused;
@@ -45,8 +49,9 @@ public sealed class PlaybackFocusState
     {
         Volatile.Write(ref _attentionDesired, 0);
         Volatile.Write(ref _duckActive, 0);
-        var wasActive = Interlocked.Exchange(ref _attentionActive, 0) == 1;
-        return new AttentionEndResult(wasActive, CanOutput);
+        Interlocked.Exchange(ref _attentionActive, 0);
+        var focusHeld = Interlocked.Exchange(ref _attentionFocusHeld, 0) == 1;
+        return new AttentionEndResult(focusHeld, CanOutput);
     }
 
     /// <summary>Внешний Loss/LossTransient: ставит вывод на паузу и снимает активность attention.</summary>
@@ -70,6 +75,7 @@ public sealed class PlaybackFocusState
     public void OnAttentionFocusGranted()
     {
         Volatile.Write(ref _attentionActive, 1);
+        Volatile.Write(ref _attentionFocusHeld, 1);
         Volatile.Write(ref _focusLost, 0);
     }
 
@@ -90,6 +96,7 @@ public sealed class PlaybackFocusState
         if (Interlocked.Exchange(ref _callPaused, 0) == 1)
         {
             Volatile.Write(ref _focusLost, 0);
+            Volatile.Write(ref _attentionActive, 0);
             return true;
         }
 
@@ -101,6 +108,7 @@ public sealed class PlaybackFocusState
     {
         Volatile.Write(ref _attentionDesired, 0);
         Volatile.Write(ref _attentionActive, 0);
+        Volatile.Write(ref _attentionFocusHeld, 0);
         Volatile.Write(ref _focusLost, 0);
         Volatile.Write(ref _duckActive, 0);
         Volatile.Write(ref _callPaused, 0);
@@ -108,6 +116,6 @@ public sealed class PlaybackFocusState
 }
 
 /// <summary>Результат завершения attention: нужно ли освобождать focus и можно ли возобновить вывод.</summary>
-/// <param name="AbandonFocus">Был активен запрошенный attention-focus.</param>
+/// <param name="AbandonFocus">Attention-focus удерживался с момента grant и требует освобождения.</param>
 /// <param name="ResumeOutput">Вывод можно возобновлять (не потерян внешний фокус и не идёт звонок).</param>
 public readonly record struct AttentionEndResult(bool AbandonFocus, bool ResumeOutput);

@@ -5,8 +5,8 @@ using BabyMonitor.Infrastructure.Signaling;
 namespace BabyMonitor.Infrastructure.Tests.Realtime;
 
 /// <summary>
-/// Contract/валидация настроек media-адаптера: значения heartbeat по умолчанию, границы и связь
-/// HeartbeatInterval &lt; HeartbeatTimeout (без real-time ожиданий).
+/// Contract/валидация настроек media-адаптера: значения heartbeat и control write timeout
+/// по умолчанию, границы и связь HeartbeatInterval &lt; HeartbeatTimeout (без real-time ожиданий).
 /// </summary>
 public sealed class SipsorceryTransportOptionsTests
 {
@@ -60,6 +60,32 @@ public sealed class SipsorceryTransportOptionsTests
             () => new SipsorceryTransportOptions(
                 heartbeatInterval: TimeSpan.FromSeconds(6),
                 heartbeatTimeout: TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public void ControlWriteTimeout_по_умолчанию_5_секунд()
+    {
+        var options = new SipsorceryTransportOptions();
+
+        Assert.Equal(TimeSpan.FromSeconds(5), options.ControlWriteTimeout);
+    }
+
+    [Fact]
+    public void ControlWriteTimeout_можно_переопределить()
+    {
+        var options = new SipsorceryTransportOptions(
+            controlWriteTimeout: TimeSpan.FromMilliseconds(250));
+
+        Assert.Equal(TimeSpan.FromMilliseconds(250), options.ControlWriteTimeout);
+    }
+
+    [Fact]
+    public void Таймаут_control_записи_должен_быть_больше_нуля()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(
+            () => new SipsorceryTransportOptions(controlWriteTimeout: TimeSpan.Zero));
+        Assert.Throws<ArgumentOutOfRangeException>(
+            () => new SipsorceryTransportOptions(controlWriteTimeout: TimeSpan.FromMilliseconds(-1)));
     }
 
     [Fact]

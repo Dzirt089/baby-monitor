@@ -4,9 +4,47 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 версионирование — [SemVer](https://semver.org/lang/ru/).
 
-## [Unreleased]
+## [0.7.12] - 2026-12-25
 
-_Следующая версия._
+### Fixed
+
+- **Ducking в паре Child+Parent (регрессия v0.7.11):** attention Parent снова определяется
+  фактической громкостью декодированного PCM (`AudioLevelDetector.Process`), а не подтверждением
+  ИИ/свежестью `CryState` Child: `CombineAttention` и зависимость attention от
+  `CryDetector.IsCryConfirmed`/`_lastChildCryStateAt` удалены. При включённом ИИ плача громкий
+  звук от радионяни (плач, речь, ТВ, шум) снова duck-ит другой плеер, в том числе в hold-окне
+  `CryTransmitGate`; тихий PCM attention не включает. `CryDetector` Parent остаётся для
+  диагностики `CryAiDiagnostics` и бейджа «Плач», гейт передачи по ИИ-плачу остаётся на Child.
+  `PlaybackFocusState.UpdateCallState(false)` при завершении звонка сбрасывает `AttentionActive`
+  (сохраняя `AttentionDesired`), поэтому после звонка focus запрашивается повторно. Для API 24–25
+  удержание focus отслеживается отдельно (`_attentionFocusHeld`), поэтому `EndAttention` освобождает
+  legacy-focus и после окончания звонка.
+- **Живучесть Parent в фоне при включённом ИИ плаче:** ошибка/таймаут отправки `CryStateAck`
+  больше не завершает сессию Parent (`PumpParentControlAsync` наблюдает исключение через
+  `NotifyCleanupFailure` и продолжает pump). В транспорте `SipsorceryTransportOptions.ControlWriteTimeout`
+  (по умолчанию 5 с) ограничивает одну control-запись; транзиентная ошибка/таймаут при живом
+  соединении наблюдаются и пробрасываются вызывающему без `FailSession`/`Abort`; после таймаута
+  `_sendLock` освобождается после завершения отменённой send-задачи при кооперативной отмене потока
+  (если поток игнорирует `CancellationToken`, `Stop`/`DisposeAsync` могут ждать до `Abort`/heartbeat-таймаута);
+  закрытый канал по-прежнему даёт `Failed`/`MediaFlowLost`.
+  Отправка pong вынесена из цикла чтения в одну отслеживаемую фоновую задачу (`GetPumpTasks`),
+  поэтому зависшая control-запись не блокирует обработку входящих pong/heartbeat. Протокол
+  signaling v2, роли и pairing не менялись.
+- Tests: новые/обновлённые регрессионные сценарии — Application: `Parent_громкий_PCM_...`,
+  `Parent_тихий_PCM_...`, `Parent_устаревший_Child_CryState_не_снимает_attention_по_громкому_PCM`,
+  `Окончание_звонка_сбрасывает_AttentionActive_но_сохраняет_желание_attention`,
+  `После_окончания_звонка_EndAttention_всё_равно_просит_abandon_удержанного_focus`,
+  `EndAttention_без_grant_и_после_Reset_не_просит_abandon`, 3 теста в
+  `BackgroundResilienceTests` (ошибка/зависание `CryStateAck`, закрытый гейт); Infrastructure:
+  `ControlWriteTimeout` default/custom/отказ, `I12`–`I22` в `SipsorcerySessionHardeningTests`.
+
+### Verification (2026-12-25)
+
+- Build Release — 0 warnings/0 errors; тесты — Domain 48, Application 900, Infrastructure 366,
+  Architecture 317, всего **1631/1631**; `git diff --check` чист.
+- Device-проверки ducking/hold и фоновой работы Parent (блокировка экрана/сворачивание,
+  реальный плеер/звонок) не выполнялись — ожидают владельца (чеклист §N).
+- Релиз v0.7.12 (versionCode 712) от 2026-12-25; тег v0.7.12.
 
 ## [0.7.11] - 2026-12-24
 
