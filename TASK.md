@@ -615,12 +615,20 @@ F09/F42/D13/D14 — Task 24).
 - 2026-12-26 — финальные проверки в ASCII-копии: build Release 0 warnings/0 errors; тесты —
   Domain 48, Architecture 317, Infrastructure 366, Application 909, всего **1640/1640**;
   `dotnet format --verify-no-changes --no-restore` exit 0; уязвимых пакетов нет; `git diff --check`
-  чист; `MediaLoops.cs` 1167 строк. Device-проверки не выполнялись — ожидают владельца (§O).
-  Коммит/пуш/релиз не выполнялись.
+  чист;   `MediaLoops.cs` 1167 строк. Device-проверки не выполнялись — ожидают владельца (§O).
+  На этом этапе коммит/пуш/релиз не выполнялись.
+- 2026-12-26 — релиз v0.7.13 (versionCode 713) выпущен: коммит `b11c1b1` (`release: v0.7.13 —
+  устойчивость Parent в фоне при ИИ плаче (тишина keepalive, CryState pump, CryDetector,
+  wake lock)`), push `main`; CI run `51992688607` — success; тег `v0.7.13` + push; Release run
+  `51993393897` — success; GitHub Release https://github.com/Dzirt089/baby-monitor/releases/tag/v0.7.13
+  — `Радионяня 0.7.13`, APK `io.github.dzirt089.babymonitor-Signed.apk` 46 972 903 байт, SHA-256
+  `86d8093c805b44da991a51ac6a3f152c40342cd135b473ae4660ef6ee5f99757` (совпадает с
+  `app-release.apk.sha256` и `update-manifest.json`), `update-manifest.json` (`versionName=0.7.13`,
+  `versionCode=713`); `releases/latest/download/update-manifest.json` отдаёт 0.7.13/713.
+  Device-проверки v0.7.13 не выполнялись — ожидают владельца (§O).
 
 **Открытые вопросы:**
-- device-проверка после сборки — за владельцем (Parent сейчас не подключён по adb);
-- коммит/пуш/тег/релиз — только по отдельному указанию владельца.
+- device-проверка v0.7.13 (Parent + ИИ плача, §O) — за владельцем (Parent сейчас не подключён по adb).
 
 ## Спека (текущая задача)
 
