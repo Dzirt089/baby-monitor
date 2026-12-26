@@ -8,8 +8,10 @@ namespace BabyMonitor.Application.Media;
 /// Фоновый детектор плача Parent (D14): копит последние 0.975 с PCM16 48 кГц в кольцевом буфере,
 /// раз в <c>analysisInterval</c> (по умолчанию 200 мс) ресемплирует окно в 16 кГц и вызывает
 /// <see cref="ICryClassifier"/>, а результат пропускает через <see cref="CryAttentionPolicy"/> с
-/// порогами пресета чувствительности. При ошибке инференса детектор помечает классификатор
-/// недоступным и повторяет попытку через 5 с (координатор в это время использует DSP-fallback).
+/// порогами пресета чувствительности. Повторный анализ окна с тем же содержимым после успешного
+/// инференса не выполняется (steady-state тишина/одинаковые кадры не нагружают классификатор).
+/// При ошибке инференса детектор помечает классификатор недоступным и повторяет попытку через 5 с
+/// (координатор в это время использует DSP-fallback).
 /// </summary>
 /// <remarks>
 /// <para>
@@ -36,9 +38,11 @@ public sealed class CryDetector : IAsyncDisposable
     private readonly SemaphoreSlim _analysisGate = new(1, 1);
     private readonly short[] _window = new short[Pcm48kTo16kResampler.WindowSamples48k];
     private readonly short[] _snapshot = new short[Pcm48kTo16kResampler.WindowSamples48k];
+    private readonly short[] _lastAnalyzedWindow = new short[Pcm48kTo16kResampler.WindowSamples48k];
 
     private int _writeIndex;
     private int _sampleCount;
+    private bool _hasAnalyzedWindow;
     private volatile bool _windowReady;
     private volatile bool _isAvailable;
     private volatile bool _hasSuccessfulInference;
@@ -115,8 +119,7 @@ public sealed class CryDetector : IAsyncDisposable
 
         lock (_bufferSync)
         {
-            var offset = 0;
-            for (; offset + sizeof(short) <= pcm16_48k.Length; offset += sizeof(short))
+            for (var offset = 0; offset + sizeof(short) <= pcm16_48k.Length; offset += sizeof(short))
             {
                 var sample = BinaryPrimitives.ReadInt16LittleEndian(pcm16_48k[offset..]);
                 _window[_writeIndex] = sample;
@@ -214,7 +217,8 @@ public sealed class CryDetector : IAsyncDisposable
     /// <summary>
     /// Выполняет один детерминированный цикл анализа (для тестов и фонового цикла): при накопленном
     /// окне и включённом ИИ ресемплирует окно, вызывает классификатор и обновляет политику.
-    /// При отключённом ИИ/неполном окне/кулдауне после ошибки инференс не вызывается.
+    /// При отключённом ИИ/неполном окне/кулдауне после ошибки инференс не вызывается; после
+    /// успешного анализа окно с тем же содержимым повторно не пересчитывается.
     /// </summary>
     /// <param name="cancellationToken">Токен отмены ожидания.</param>
     /// <returns>Задача анализа.</returns>
@@ -266,6 +270,20 @@ public sealed class CryDetector : IAsyncDisposable
                     Array.Copy(_window, 0, _snapshot, firstPart, _writeIndex);
                 }
 
+                if (_nextRetryAt is null
+                    && _hasAnalyzedWindow
+                    && _snapshot.AsSpan().SequenceEqual(_lastAnalyzedWindow))
+                {
+                    // Содержимое окна не изменилось после успешного анализа (steady-state: кадры
+                    // тишины или повтор одного кадра): не ресемплируем и не запускаем инференс
+                    // вхолостую. Повтор после ошибки (_nextRetryAt не null) выполняется всегда.
+                    return;
+                }
+
+                // Копия анализируемого окна фиксируется до инференса: и успех, и ошибка
+                // считаются попыткой анализа (повтор после ошибки регулируется _nextRetryAt).
+                Array.Copy(_snapshot, _lastAnalyzedWindow, _lastAnalyzedWindow.Length);
+                _hasAnalyzedWindow = true;
                 snapshot = _snapshot;
             }
 
@@ -363,5 +381,11 @@ public sealed class CryDetector : IAsyncDisposable
     {
         _policy.Reset();
         _isCryConfirmed = false;
+        // После выключения ИИ прежняя копия окна недействительна: при повторном включении
+        // без новых кадров окно должно быть переоценено, а не пропущено как «неизменённое».
+        lock (_bufferSync)
+        {
+            _hasAnalyzedWindow = false;
+        }
     }
 }

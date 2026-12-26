@@ -689,3 +689,48 @@ Parent; завершать сессию Parent из ошибки/таймаут�
 Application 900, Infrastructure 366, Architecture 317 (**1631/1631**); build Release 0
 warnings/0 errors; `git diff --check` чист. Device-проверка ducking/hold и фоновой работы
 Parent — за владельцем (чеклист §N); коммит/тег не создавались.
+
+---
+
+## 2026-12-26 — Удержание CPU в фоне на время сессии мониторинга (D20)
+
+**Контекст.** Владелец подтвердил: при включённом ИИ распознавания плача на Parent сворачивание
+приложения или блокировка телефона обрывает связь Child↔Parent (и поднимает тревогу). Причина:
+при закрытом ИИ-гейте Child не шлёт RTP-кадров (в v0.7.12 у Parent нет активного аудиовыхода), а
+`MonitoringForegroundService` держал только FGS-тип `mediaPlayback` без явного удержания CPU —
+`WAKE_LOCK` в манифесте отсутствовал. Система (Huawei/EMUI PowerGenie) замораживала фоновый
+процесс, таймеры/сокеты замирали, и через `HeartbeatTimeout = 15 с` сессия рвалась. При
+выключенном ИИ звук шёл непрерывно, и фон работал стабильно.
+
+**Решение (одобрено владельцем 2026-12-26).**
+- `MonitoringForegroundService` удерживает `PowerManager.WakeLock` (`WakeLockFlags.Partial`, тег
+  `babymonitor:monitoring`) с момента успешного `StartForeground` активной сессии и до
+  `StopSession`/`OnDestroy`/терминального `Failed`; acquire/release идемпотентны и обёрнуты в
+  try/catch с безопасным `Log.Warn` (только тип исключения, без PII), ошибка не роняет сервис.
+  Один объект WakeLock с `SetReferenceCounted(false)`: повторный `ActionStart` не копит счётчик,
+  а release выполняется только для фактически взятого lock и не утекает после stop/failure.
+- `AndroidManifest.xml`: `<uses-permission android:name="android.permission.WAKE_LOCK" />` —
+  normal permission, без runtime-запроса и без изменения опасных permissions.
+- Обновлены `AndroidManifestTests.ExpectedPermissions` и store-документы, перечисляющие
+  разрешения (`docs/store/data-safety-ru.md`, `docs/legal/privacy-policy-ru.md`).
+
+**Почему partial wake lock, а не Wi‑Fi lock и без смены FGS-типа:** для `HeartbeatTimeout = 15 с`
+достаточно бодрствующего CPU и штатной доставки пакетов в LAN; `WifiLock` с
+`WIFI_MODE_FULL_HIGH_PERF` устарел/не действует на новых API и не требуется. FGS-типы
+(`microphone`/`mediaPlayback`) соответствуют ролям и остаются прежними; новый сервис/тип не
+нужен. Удержание ограничено временем жизни активной сессии, а не постоянно.
+
+**Риски/ограничения:** wake lock расходует батарею в фоне (приемлемо: только на время сессии,
+которая и так держит FGS/аудио); на OEM-устройствах (Huawei/EMUI) возможны дополнительные
+ограничения питания — итоговая проверка на устройстве за владельцем; без реального прогона
+device-сценарий не считается проверенным.
+
+**Что теперь нельзя:** удерживать wake lock после `StopSession`/`OnDestroy`/`Failed`; брать
+wake lock до успешного `StartForeground`; делать acquire/release фатальными для сервиса;
+добавлять Wi‑Fi lock или менять FGS-типы под эту задачу без отдельного решения.
+
+**Как реализовали:** спека `docs/superpowers/specs/2026-12-26-cry-gate-background-stability-design.md`
+(раздел D), план `docs/superpowers/plans/2026-12-26-cry-gate-background-stability.md` (Task 4);
+guard-тест `AndroidManifestTests.Manifest_содержит_только_ожидаемые_permissions` (RED→GREEN),
+Architecture-тесты зелёные; build Release — 0 warnings/0 errors; `git diff --check` чист.
+Device-проверка (Parent + ИИ, свернуть/заблокировать 10+ минут) — за владельцем.

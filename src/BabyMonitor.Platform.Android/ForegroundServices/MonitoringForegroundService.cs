@@ -44,6 +44,7 @@ public sealed class MonitoringForegroundService : Service
     public const string ExtraRole = "BabyMonitor.ForegroundServices.extra.ROLE";
 
     private const string LogTag = "BabyMonitor.Foreground";
+    private const string WakeLockTag = "babymonitor:monitoring";
     private const int NotificationId = 1001;
     private const int StopRequestCode = 1002;
     private const int OpenRequestCode = 1003;
@@ -58,6 +59,8 @@ public sealed class MonitoringForegroundService : Service
 
     private readonly object _sync = new();
     private readonly LocalBinder _binder;
+    private PowerManager.WakeLock? _wakeLock;
+    private bool _wakeLockHeld;
     private string _channelName = string.Empty;
     private string _channelDescription = string.Empty;
     private string _titleChild = string.Empty;
@@ -198,6 +201,7 @@ public sealed class MonitoringForegroundService : Service
     public override void OnDestroy()
     {
         Volatile.Write(ref _destroyed, 1);
+        ReleaseWakeLock();
         _mainHandler?.RemoveCallbacksAndMessages(null);
         _mainHandler = null;
         try
@@ -229,6 +233,7 @@ public sealed class MonitoringForegroundService : Service
         if (role is DeviceRole.Unknown)
         {
             Log.Warn(LogTag, "Foreground service start rejected: invalid role.");
+            ReleaseWakeLock();
             PublishTerminalIfNeeded();
             StopSelf();
             return;
@@ -259,17 +264,104 @@ public sealed class MonitoringForegroundService : Service
                 StartForeground(NotificationId, notification);
             }
 
+            AcquireWakeLock();
             Publish(new ForegroundSessionSnapshot(role, MonitoringForegroundState.Running));
             StartMediaSession(role);
         }
         catch (Exception exception)
         {
             Log.Warn(LogTag, "StartForeground failed: " + exception.GetType().Name);
+            ReleaseWakeLock();
             Publish(new ForegroundSessionSnapshot(
                 role,
                 MonitoringForegroundState.Failed,
                 new Error(ForegroundSessionErrorCodes.ServiceUnavailable, _errorStartUnavailable)));
             StopSelf();
+        }
+    }
+
+    /// <summary>
+    /// Удерживает <see cref="WakeLockFlags.Partial"/> на время активной foreground-сессии (D20):
+    /// при закрытом ИИ-гейте RTP-поток не идёт, и без явного удержания CPU система замораживает
+    /// процесс в фоне. Идемпотентно; ошибка acquire не роняет сервис.
+    /// </summary>
+    private void AcquireWakeLock()
+    {
+        lock (_sync)
+        {
+            if (_wakeLockHeld)
+            {
+                return;
+            }
+
+            try
+            {
+                if (_wakeLock is null)
+                {
+                    var powerManager = (PowerManager?)GetSystemService(PowerService);
+                    if (powerManager is null)
+                    {
+                        Log.Warn(LogTag, "Wake lock unavailable: PowerManager is null.");
+                        return;
+                    }
+
+                    var wakeLock = powerManager.NewWakeLock(WakeLockFlags.Partial, WakeLockTag);
+                    if (wakeLock is null)
+                    {
+                        Log.Warn(LogTag, "Wake lock unavailable: WakeLock is null.");
+                        return;
+                    }
+
+                    // Один объект на сервис без счётчика ссылок: повторный acquire не копит счётчик,
+                    // а release после StopSession/OnDestroy гарантированно снимает удержание.
+                    wakeLock.SetReferenceCounted(false);
+                    _wakeLock = wakeLock;
+                }
+
+                _wakeLock.Acquire();
+                _wakeLockHeld = true;
+            }
+            catch (Exception exception)
+            {
+                Log.Warn(LogTag, "Wake lock acquire failed: " + exception.GetType().Name);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Отпускает PARTIAL_WAKE_LOCK, только если он был взят; идемпотентно и безопасно при ошибке
+    /// release (сервис не падает, логируется только тип исключения без PII). Проверка и
+    /// освобождение выполняются под тем же <see cref="_sync"/>, что и acquire; при исключении
+    /// <see cref="_wakeLockHeld"/> остаётся true, чтобы повторная попытка/OnDestroy отпустили lock.
+    /// </summary>
+    private void ReleaseWakeLock()
+    {
+        lock (_sync)
+        {
+            if (!_wakeLockHeld)
+            {
+                return;
+            }
+
+            if (_wakeLock is null)
+            {
+                _wakeLockHeld = false;
+                return;
+            }
+
+            try
+            {
+                if (_wakeLock.IsHeld)
+                {
+                    _wakeLock.Release();
+                }
+
+                _wakeLockHeld = false;
+            }
+            catch (Exception exception)
+            {
+                Log.Warn(LogTag, "Wake lock release failed: " + exception.GetType().Name);
+            }
         }
     }
 
@@ -562,6 +654,9 @@ public sealed class MonitoringForegroundService : Service
     /// </summary>
     private void PublishFailedMedia(MediaSessionSnapshot media)
     {
+        // Сессия мониторинга завершилась Failed: CPU больше не удерживаем, даже если FGS
+        // остаётся ради терминальной тревоги Parent (P01).
+        ReleaseWakeLock();
         var error = media.Error ?? new Error(MediaSessionErrorCodes.AdapterFailure, _mediaFailureMessage);
         var snapshot = new ForegroundSessionSnapshot(media.Role, MonitoringForegroundState.Failed, error, media);
         Publish(snapshot);
@@ -611,6 +706,7 @@ public sealed class MonitoringForegroundService : Service
 
     private void StopSession(bool explicitStop = false)
     {
+        ReleaseWakeLock();
         try
         {
             StopForeground(StopForegroundFlags.Remove);

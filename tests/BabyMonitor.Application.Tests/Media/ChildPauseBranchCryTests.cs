@@ -104,6 +104,12 @@ public sealed class ChildPauseBranchCryTests
 
         Assert.Equal(CryAiDiagnosticsState.Off, coordinator.Snapshot!.ChildCryStatus);
         Assert.True(coordinator.Snapshot.ChildTransmitGateOpen);
+
+        // CryState уходит через асинхронный pump: дожидаемся отправки вместо немедленной проверки.
+        await FixHarnessHelpers.WaitWithHeartbeatAsync(
+            transport,
+            () => transport.GetSentCryStates().Any(signal => !signal.Active),
+            "Ветка паузы не отправила CryState с active=false");
         Assert.Contains(transport.GetSentCryStates(), signal => !signal.Active);
     }
 }

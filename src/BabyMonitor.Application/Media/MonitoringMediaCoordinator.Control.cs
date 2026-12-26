@@ -125,6 +125,68 @@ public sealed partial class MonitoringMediaCoordinator
         }
     }
 
+    private async Task PumpChildCryStateAsync(
+        IRealtimeTransportSession transport,
+        ChannelReader<CrySignal> reader,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await foreach (var signal in reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+            {
+                var sendTask = transport.SendCryStateAsync(signal, cancellationToken);
+                try
+                {
+                    // Зависший адаптер может игнорировать токен: WaitAsync снимает ожидание по
+                    // отмене попытки, чтобы очистка не подвешивалась на незавершённой отправке.
+                    await sendTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    // Отмена снимает ожидание с зависшего адаптера, но исходная отправка
+                    // продолжает жить: наблюдаем её позднюю ошибку без повторной отправки и без
+                    // подмены исхода попытки.
+                    _ = ObserveAbandonedCryStateSendAsync(sendTask);
+                    throw;
+                }
+                catch (Exception exception) when (exception is not OutOfMemoryException)
+                {
+                    // Ошибка/таймаут отправки CryState не завершает сессию Child: повтор
+                    // CryState по throttle (1 с) восстановит доставку. Реальную потерю связи
+                    // обнаруживают transport.StateChanged, heartbeat-таймаут и media watchdog;
+                    // наблюдатель очистки получает исключение для безопасного лога без PII.
+                    NotifyCleanupFailure(exception);
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Штатное завершение pump-а при остановке попытки.
+        }
+    }
+
+    /// <summary>
+    /// Наблюдает «брошенную» отправку CryState после отмены ожидания: дожидается исходной задачи
+    /// и сообщает только о её faulted-ошибке (кроме отмены) через наблюдатель очистки.
+    /// </summary>
+    private async Task ObserveAbandonedCryStateSendAsync(Task sendTask)
+    {
+        try
+        {
+            await sendTask.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // Поздняя отмена незавершённой отправки — штатное завершение, не ошибка.
+        }
+        catch (Exception exception)
+        {
+            // Поздняя ошибка брошенной отправки: исход попытки не подменяется, но ошибка
+            // наблюдается для безопасного лога без PII. OOM тоже не теряем в detached-задаче.
+            NotifyCleanupFailure(exception);
+        }
+    }
+
     private async Task<Error?> TrySendSilenceFrameAsync(
         IRealtimeTransportSession transport,
         byte[] pcmBuffer,

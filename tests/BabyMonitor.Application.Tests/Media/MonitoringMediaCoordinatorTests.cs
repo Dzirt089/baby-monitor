@@ -2759,6 +2759,10 @@ public sealed class MonitoringMediaCoordinatorTests
         await AdvanceTimeAsync(harness.Time, TimeSpan.FromMilliseconds(600));
         await WaitUntilAsync(() => playback.GetAttentionChanges().Count > 0, "attention включён ИИ");
 
+        // Свежий кадр с другим содержимым между таймерами: окно обновилось, ИИ повторно
+        // запускается по таймеру.
+        harness.Codec.DecodedPayloadFill = [0x54];
+        transport.PushEncodedFrame(new byte[] { 1 });
         await AdvanceTimeAsync(harness.Time, TimeSpan.FromMilliseconds(600));
         Assert.True(playback.GetAttentionChanges()[^1]);
         Assert.True(classifier.CallCount >= 2);
@@ -2792,6 +2796,8 @@ public sealed class MonitoringMediaCoordinatorTests
         for (var round = 0; round < 3; round++)
         {
             await AdvanceTimeAsync(harness.Time, TimeSpan.FromMilliseconds(300));
+            // Другое громкое содержимое кадра: окно меняется, инференс запускается повторно.
+            harness.Codec.DecodedPayloadFill = [round % 2 == 0 ? (byte)0x54 : (byte)0x56];
             transport.PushEncodedFrame(new byte[] { 1 });
             await Task.Delay(10);
         }
@@ -2910,6 +2916,8 @@ public sealed class MonitoringMediaCoordinatorTests
         await AdvanceTimeAsync(harness.Time, TimeSpan.FromMilliseconds(600));
         await WaitUntilAsync(() => classifier.CallCount >= 1, "ИИ выполнил первый инференс");
         await AdvanceTimeAsync(harness.Time, TimeSpan.FromMilliseconds(200));
+        // Другое громкое содержимое кадра: окно меняется, инференс запускается повторно.
+        harness.Codec.DecodedPayloadFill = [0x54];
         transport.PushEncodedFrame(new byte[] { 1 });
         await WaitUntilAsync(
             () => coordinator.Snapshot!.CryAiDiagnostics is { State: CryAiDiagnosticsState.Active } current
@@ -2925,6 +2933,7 @@ public sealed class MonitoringMediaCoordinatorTests
 
         // Два подтверждения подряд (policy confirmations=2) → плач подтверждён.
         await AdvanceTimeAsync(harness.Time, TimeSpan.FromMilliseconds(600));
+        harness.Codec.DecodedPayloadFill = [0x56];
         transport.PushEncodedFrame(new byte[] { 1 });
         await WaitUntilAsync(
             () => coordinator.Snapshot!.CryAiDiagnostics is { CryConfirmed: true },
@@ -3417,7 +3426,8 @@ public sealed class MonitoringMediaCoordinatorTests
         transport.RaiseSettingsReceived(new AudioDetectionSettingsSnapshot(AudioSensitivityPreset.Normal, false, true));
         for (var index = 0; index < 50; index++)
         {
-            capture.PushPcm(CreatePcmFrame(2000));
+            // Непериодичное по кадрам изменение знака (по аннотации кадра) меняет содержимое окна.
+            capture.PushPcm(CreatePcmFrame(index % 3 == 0 ? (short)-2000 : (short)2000));
         }
 
         await WaitUntilAsync(
@@ -3430,7 +3440,7 @@ public sealed class MonitoringMediaCoordinatorTests
             await AdvanceTimeAsync(harness.Time, TimeSpan.FromMilliseconds(300));
             for (var index = 0; index < 20; index++)
             {
-                capture.PushPcm(CreatePcmFrame(2000));
+                capture.PushPcm(CreatePcmFrame(index % 3 == 0 ? (short)-2000 : (short)2000));
             }
 
             await Task.Delay(15);
@@ -3706,6 +3716,8 @@ public sealed class MonitoringMediaCoordinatorTests
         for (var round = 0; round < 3; round++)
         {
             await AdvanceTimeAsync(harness.Time, TimeSpan.FromMilliseconds(300));
+            // Другое тихое содержимое кадра: окно меняется, инференс запускается повторно.
+            harness.Codec.DecodedPayloadFill = [round % 2 == 0 ? (byte)0x01 : (byte)0x00];
             transport.PushEncodedFrame(new byte[] { 1 });
         }
 

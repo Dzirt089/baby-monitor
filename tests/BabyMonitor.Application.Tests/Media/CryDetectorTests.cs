@@ -100,6 +100,8 @@ public sealed class CryDetectorTests
         return frame;
     }
 
+    private static byte[] CreateSilenceFrame() => new byte[FrameBytes];
+
     private static void PushWindow(CryDetector detector)
     {
         var frame = CreateLoudFrame();
@@ -166,6 +168,8 @@ public sealed class CryDetectorTests
         await detector.AnalyzeOnceAsync(CancellationToken.None);
         Assert.False(detector.IsCryConfirmed);
 
+        // Второй инференс — по обновлённому по содержимому окну (детектор не пересчитывает застывшее окно).
+        detector.PushFrame(CreateSilenceFrame());
         await detector.AnalyzeOnceAsync(CancellationToken.None);
         Assert.True(detector.IsCryConfirmed);
     }
@@ -183,17 +187,21 @@ public sealed class CryDetectorTests
 
         // Normal: enter 0.55 — вероятность 0.4 не подтверждает плач.
         await detector.AnalyzeOnceAsync(CancellationToken.None);
+        detector.PushFrame(CreateSilenceFrame());
         await detector.AnalyzeOnceAsync(CancellationToken.None);
         Assert.False(detector.IsCryConfirmed);
 
         // VeryHigh: enter 0.35 — та же вероятность подтверждает плач.
         preset = AudioSensitivityPreset.VeryHigh;
+        detector.PushFrame(CreateSilenceFrame());
         await detector.AnalyzeOnceAsync(CancellationToken.None);
+        detector.PushFrame(CreateSilenceFrame());
         await detector.AnalyzeOnceAsync(CancellationToken.None);
         Assert.True(detector.IsCryConfirmed);
 
         // VeryLow: exit 0.55 — вероятность 0.4 ниже порога выхода, подтверждение снимается.
         preset = AudioSensitivityPreset.VeryLow;
+        detector.PushFrame(CreateSilenceFrame());
         await detector.AnalyzeOnceAsync(CancellationToken.None);
         Assert.False(detector.IsCryConfirmed);
     }
@@ -241,6 +249,125 @@ public sealed class CryDetectorTests
     }
 
     [Fact]
+    public async Task Повторный_анализ_без_новых_кадров_не_вызывает_классификатор()
+    {
+        var classifier = new FakeCryClassifier();
+        var settings = new FakeCrySettings();
+        var time = new ManualTimeProvider();
+        await using var detector = CreateDetector(classifier, settings, time);
+        PushWindow(detector);
+
+        await detector.AnalyzeOnceAsync(CancellationToken.None);
+        Assert.Equal(1, classifier.CallCount);
+
+        // Цикл анализа по таймеру без новых кадров не должен повторять инференс (антинагрузка).
+        for (var index = 0; index < 5; index++)
+        {
+            await detector.AnalyzeOnceAsync(CancellationToken.None);
+        }
+
+        Assert.Equal(1, classifier.CallCount);
+    }
+
+    [Fact]
+    public async Task Повторный_анализ_с_неизменным_содержимым_окна_не_вызывает_классификатор()
+    {
+        var classifier = new FakeCryClassifier();
+        var settings = new FakeCrySettings();
+        var time = new ManualTimeProvider();
+        await using var detector = CreateDetector(classifier, settings, time);
+        var silence = new byte[FrameBytes];
+        for (var index = 0; index < FramesForWindow; index++)
+        {
+            detector.PushFrame(silence);
+        }
+
+        await detector.AnalyzeOnceAsync(CancellationToken.None);
+        Assert.Equal(1, classifier.CallCount);
+
+        // Steady-state Child: каждый кадр тишины двигает кольцевой буфер, но содержимое окна
+        // то же самое. Инференс не должен запускаться на неизменённом по содержимому окне.
+        detector.PushFrame(silence);
+        await detector.AnalyzeOnceAsync(CancellationToken.None);
+        detector.PushFrame(silence);
+        await detector.AnalyzeOnceAsync(CancellationToken.None);
+
+        Assert.Equal(1, classifier.CallCount);
+    }
+
+    [Fact]
+    public async Task После_повторного_включения_ИИ_окно_переоценивается_без_новых_кадров()
+    {
+        var classifier = new FakeCryClassifier();
+        var settings = new FakeCrySettings();
+        var time = new ManualTimeProvider();
+        await using var detector = CreateDetector(classifier, settings, time);
+        PushWindow(detector);
+
+        await detector.AnalyzeOnceAsync(CancellationToken.None);
+        Assert.Equal(1, classifier.CallCount);
+
+        // ИИ выключен: детектор сбрасывает подтверждение и запоминает, что окно больше не
+        // является оценённым. Включение без новых кадров должно заново запустить инференс.
+        settings.CryAiEnabled = false;
+        await detector.AnalyzeOnceAsync(CancellationToken.None);
+
+        settings.CryAiEnabled = true;
+        await detector.AnalyzeOnceAsync(CancellationToken.None);
+
+        Assert.Equal(2, classifier.CallCount);
+    }
+
+    [Fact]
+    public async Task Новые_кадры_после_паузы_снова_запускают_инференс()
+    {
+        var classifier = new FakeCryClassifier();
+        var settings = new FakeCrySettings();
+        var time = new ManualTimeProvider();
+        await using var detector = CreateDetector(classifier, settings, time);
+        PushWindow(detector);
+
+        await detector.AnalyzeOnceAsync(CancellationToken.None);
+        Assert.Equal(1, classifier.CallCount);
+
+        // Повтор без новых кадров не вызывает классификатор.
+        await detector.AnalyzeOnceAsync(CancellationToken.None);
+        Assert.Equal(1, classifier.CallCount);
+
+        // Новый кадр с другим содержимым меняет окно — инференс запускается снова.
+        detector.PushFrame(CreateSilenceFrame());
+        await detector.AnalyzeOnceAsync(CancellationToken.None);
+
+        Assert.Equal(2, classifier.CallCount);
+    }
+
+    [Fact]
+    public async Task После_ошибки_инференса_повтор_по_таймауту_выполняется_без_новых_кадров()
+    {
+        var classifier = new FakeCryClassifier();
+        classifier.Enqueue(Result<float>.Failure(new Error("audio.cry.inference_failed", "Ошибка инференса.")));
+        var settings = new FakeCrySettings();
+        var time = new ManualTimeProvider();
+        await using var detector = CreateDetector(classifier, settings, time);
+        PushWindow(detector);
+
+        await detector.AnalyzeOnceAsync(CancellationToken.None);
+        Assert.Equal(1, classifier.CallCount);
+        Assert.False(detector.IsAvailable);
+
+        // До конца кулдауна повтор не выполняется.
+        time.Advance(TimeSpan.FromSeconds(4));
+        await detector.AnalyzeOnceAsync(CancellationToken.None);
+        Assert.Equal(1, classifier.CallCount);
+
+        // Сдвиг времени за лимит кулдауна — инференс без новых кадров снова запускается.
+        time.Advance(TimeSpan.FromSeconds(2));
+        await detector.AnalyzeOnceAsync(CancellationToken.None);
+
+        Assert.Equal(2, classifier.CallCount);
+    }
+
+    [Fact]
     public async Task Исключение_классификатора_не_пробрасывается_наружу()
     {
         var classifier = new ThrowingCryClassifier();
@@ -277,6 +404,9 @@ public sealed class CryDetectorTests
 
         for (var attempt = 0; attempt < 50 && classifier.CallCount < 2; attempt++)
         {
+            // Свежие кадры между таймерами: цикл анализирует обновлённое по содержимому окно,
+            // а не застывшее.
+            detector.PushFrame(CreateSilenceFrame());
             time.Advance(TimeSpan.FromMilliseconds(200));
             await Task.Delay(10);
         }

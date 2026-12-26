@@ -25,6 +25,9 @@
   <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
   <!-- 2026-12-16: вибрация high-importance канала тревоги Parent. -->
   <uses-permission android:name="android.permission.VIBRATE" />
+  <!-- 2026-12-26 (D20): удержание CPU в фоне на время активной сессии мониторинга —
+       PARTIAL_WAKE_LOCK в MonitoringForegroundService; нормальное (не опасное) разрешение. -->
+  <uses-permission android:name="android.permission.WAKE_LOCK" />
   <!-- 2026-12-16 (F18/D6): тревога Parent в тихом режиме (DND) и полноэкранный alarm.
        ACCESS_NOTIFICATION_POLICY — доступ к политике уведомлений: только им канал тревоги
        может получить SetBypassDnd(true); выдаётся пользователем в системных настройках.

@@ -53,6 +53,7 @@
 | `VIBRATE` | Вибрация high-importance канала тревоги Parent | No |
 | `ACCESS_NOTIFICATION_POLICY` | Специальный доступ: обход DND (`SetBypassDnd`) для канала тревоги Parent; выдаётся пользователем в системных настройках | No |
 | `USE_FULL_SCREEN_INTENT` | Специальный доступ: full-screen intent критической тревоги Parent на заблокированном экране (Android 14+ может быть отозван пользователем) | No |
+| `WAKE_LOCK` | Удержание CPU (`PARTIAL_WAKE_LOCK`) в фоне на время активной сессии мониторинга (D20) | No |
 | `ACCESS_LOCAL_NETWORK` | Связь в локальной Wi-Fi-сети (LAN TCP signaling/media) | No |
 | `CHANGE_WIFI_MULTICAST_STATE` | Обнаружение устройств (NSD/mDNS/multicast) | No |
 | `ACCESS_NETWORK_STATE` | Состояние сети | No |

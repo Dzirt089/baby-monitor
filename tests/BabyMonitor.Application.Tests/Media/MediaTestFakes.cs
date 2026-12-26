@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using System.Threading.Channels;
 using BabyMonitor.Application.Abstractions.Audio;
@@ -575,17 +576,79 @@ internal sealed class FakeRealtimeTransportSession : IRealtimeTransportSession
             : handler(settings, cancellationToken);
     }
 
+    private Exception? _sendCryStateException;
+    private Func<CrySignal, CancellationToken, Task>? _sendCryStateHandler;
+
+    /// <summary>
+    /// Исключение, которым завершается следующая <see cref="SendCryStateAsync"/>: используется
+    /// для проверки, что ошибка отправки CryState Child не рвёт сессию.
+    /// </summary>
+    public Exception? SendCryStateException
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _sendCryStateException;
+            }
+        }
+        set
+        {
+            lock (_sync)
+            {
+                _sendCryStateException = value;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Необязательная реализация отправки CryState: позволяет смоделировать зависшую или
+    /// управляемую отправку (при установленном handler снимок в журнал не пишется). Чтение и
+    /// запись синхронизированы: тесты меняют handler из теста и изнутри самого handler.
+    /// </summary>
+    public Func<CrySignal, CancellationToken, Task>? SendCryStateHandler
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _sendCryStateHandler;
+            }
+        }
+        set
+        {
+            lock (_sync)
+            {
+                _sendCryStateHandler = value;
+            }
+        }
+    }
+
     public Task SendCryStateAsync(CrySignal signal, CancellationToken cancellationToken)
     {
+        Exception? failure;
+        Func<CrySignal, CancellationToken, Task>? handler;
         lock (_sync)
         {
             EnsureOpen();
             SendCryStateCalls++;
-            _sentCryStates.Add(signal);
+            failure = _sendCryStateException;
+            handler = _sendCryStateHandler;
+            if (failure is null && handler is null)
+            {
+                _sentCryStates.Add(signal);
+            }
         }
 
         TestSignalHub.Notify();
-        return Task.CompletedTask;
+        if (failure is not null)
+        {
+            return Task.FromException(failure);
+        }
+
+        return handler is null
+            ? Task.CompletedTask
+            : handler(signal, cancellationToken);
     }
 
     private Func<CrySignal, CancellationToken, Task>? _sendCryStateAckHandler;
@@ -1182,6 +1245,7 @@ internal sealed class FakeAudioCodec : IAudioCodec, IDisposable
     private readonly object _sync = new();
     private readonly List<int> _encodedPcmLengths = new();
     private readonly List<byte[]> _encodedPcm = new();
+    private readonly List<int> _encodedPcmMaxAbs = new();
     private readonly List<int> _decodedFrameLengths = new();
     private readonly List<bool> _decodeFecFlags = new();
 
@@ -1215,6 +1279,18 @@ internal sealed class FakeAudioCodec : IAudioCodec, IDisposable
         }
     }
 
+    /// <summary>
+    /// Максимальная абсолютная амплитуда PCM (0..32767) каждого кадра, поступившего в
+    /// <see cref="Encode"/>: позволяет проверить, что при закрытом гейте кодируется только тишина.
+    /// </summary>
+    public IReadOnlyList<int> GetEncodedPcmMaxAbs()
+    {
+        lock (_sync)
+        {
+            return _encodedPcmMaxAbs.ToArray();
+        }
+    }
+
     public IReadOnlyList<int> GetDecodedFrameLengths()
     {
         lock (_sync)
@@ -1234,6 +1310,17 @@ internal sealed class FakeAudioCodec : IAudioCodec, IDisposable
 
     public int Encode(ReadOnlySpan<byte> pcm, Span<byte> encodedDestination)
     {
+        var maxAbs = 0;
+        for (var offset = 0; offset + sizeof(short) <= pcm.Length; offset += sizeof(short))
+        {
+            var sample = BinaryPrimitives.ReadInt16LittleEndian(pcm[offset..]);
+            var abs = Math.Abs((int)sample);
+            if (abs > maxAbs)
+            {
+                maxAbs = abs;
+            }
+        }
+
         lock (_sync)
         {
             _encodedPcmLengths.Add(pcm.Length);
@@ -1247,6 +1334,7 @@ internal sealed class FakeAudioCodec : IAudioCodec, IDisposable
         lock (_sync)
         {
             _encodedPcm.Add(pcm.ToArray());
+            _encodedPcmMaxAbs.Add(maxAbs);
         }
 
         EncodedPayload.AsSpan().CopyTo(encodedDestination);

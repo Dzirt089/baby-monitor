@@ -28,6 +28,7 @@ public sealed class AndroidManifestTests
         "android.permission.VIBRATE",
         "android.permission.ACCESS_NOTIFICATION_POLICY",
         "android.permission.USE_FULL_SCREEN_INTENT",
+        "android.permission.WAKE_LOCK",
     ];
 
     private static readonly string[] ForbiddenPermissions =

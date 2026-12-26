@@ -7,9 +7,10 @@ namespace BabyMonitor.Application.Tests.Media;
 
 /// <summary>
 /// RED-тесты Child-цикла: детектор плача получает сырой PCM до усиления/шумоподавителя,
-/// при включённом ИИ и без подтверждённого плача кадры не кодируются и не отправляются,
-/// подтверждённый плач открывает передачу, после истечения hold передача снова закрывается,
-/// а при выключенном ИИ/недоступном классификаторе отправка идёт как раньше.
+/// при включённом ИИ и без подтверждённого плача отправляются только кадры тишины (без звука
+/// микрофона), подтверждённый плач открывает передачу захваченного звука, после истечения hold
+/// передача переходит на тишину, а при выключенном ИИ/недоступном классификаторе отправка идёт
+/// как раньше.
 /// </summary>
 public sealed class ChildCryGateCoordinatorTests
 {
@@ -62,7 +63,7 @@ public sealed class ChildCryGateCoordinatorTests
     }
 
     [Fact]
-    public async Task Child_при_включённом_ИИ_без_подтверждённого_плача_не_кодирует_и_не_отправляет_кадры()
+    public async Task Child_при_включённом_ИИ_без_подтверждённого_плача_отправляет_только_тишину_без_звука_микрофона()
     {
         var harness = new FixHarness();
         var transport = new FakeRealtimeTransportSession();
@@ -107,7 +108,9 @@ public sealed class ChildCryGateCoordinatorTests
                     "кадр захвата обработан",
                     timeout: remaining);
             });
+        Assert.False(coordinator.Snapshot!.ChildTransmitGateOpen);
         var sentAfterWarmup = transport.SendAudioCalls;
+        var encodedAfterWarmup = harness.Codec.GetEncodedPcmMaxAbs().Count;
 
         const int frames = 20;
         var readsBeforeProbe = capture.ReadCalls;
@@ -121,13 +124,19 @@ public sealed class ChildCryGateCoordinatorTests
             "кадры захвата обработаны");
         await FixHarnessHelpers.PumpAsync();
 
-        Assert.Equal(sentAfterWarmup, transport.SendAudioCalls);
-        Assert.Equal(sentAfterWarmup, harness.Codec.GetEncodedPcmLengths().Count);
-        Assert.Equal(sentAfterWarmup, transport.GetSentFrames().Count);
+        // При закрытом гейте Child шлёт кадры тишины (keepalive), а не звук микрофона:
+        // каждый закодированный блок — нулевой PCM; захваченный сигнал 1000 не попадает в Encode.
+        Assert.Equal(sentAfterWarmup + frames, transport.SendAudioCalls);
+        Assert.Equal(sentAfterWarmup + frames, transport.GetSentFrames().Count);
+        var encodedMaxAbs = harness.Codec.GetEncodedPcmMaxAbs();
+        Assert.Equal(encodedAfterWarmup + frames, encodedMaxAbs.Count);
+        Assert.All(
+            encodedMaxAbs.Skip(encodedAfterWarmup),
+            maxAbs => Assert.Equal(0, maxAbs));
     }
 
     [Fact]
-    public async Task Child_при_подтверждённом_плаче_отправляет_кадры_и_перестаёт_после_истечения_hold()
+    public async Task Child_при_подтверждённом_плаче_отправляет_кадры_и_переходит_на_тишину_после_истечения_hold()
     {
         var harness = new FixHarness();
         var transport = new FakeRealtimeTransportSession();
@@ -150,6 +159,7 @@ public sealed class ChildCryGateCoordinatorTests
             "Child подтвердил получение Settings");
 
         // Набираем окно и дожидаемся подтверждения плача (политика Normal: вход 0.55).
+        var frameIndex = 0;
         await FixHarnessHelpers.AdvanceUntilOrAssertAsync(
             harness.Time,
             () => transport.GetSentCryStates().Any(signal => signal.Active && signal.Confirmed),
@@ -160,7 +170,10 @@ public sealed class ChildCryGateCoordinatorTests
                 var readsBeforeRound = capture.ReadCalls;
                 for (var index = 0; index < 10; index++)
                 {
-                    capture.PushPcm(FixHarnessHelpers.CreatePcmFrame(2000));
+                    // Сквозной счётчик кадров с непериодичным по раундам изменением знака:
+                    // содержимое окна меняется, и повторный инференс законно запускается.
+                    capture.PushPcm(FixHarnessHelpers.CreatePcmFrame(
+                        frameIndex++ % 3 == 0 ? (short)-2000 : (short)2000));
                 }
 
                 await FixHarnessHelpers.WaitUntilOrAssertAsync(
@@ -171,6 +184,10 @@ public sealed class ChildCryGateCoordinatorTests
         await FixHarnessHelpers.WaitUntilOrAssertAsync(
             () => transport.SendAudioCalls > 0,
             "При подтверждённом плаче кадры кодируются и отправляются");
+        var encodedPcmMaxAbs = harness.Codec.GetEncodedPcmMaxAbs();
+        Assert.NotEmpty(encodedPcmMaxAbs);
+        // При подтверждённом плаче (гейт открыт) кодируется захваченный звук, а не тишина.
+        Assert.Equal(2000, encodedPcmMaxAbs[^1]);
         var confirmedIndex = IndexOfLastConfirmedCryState(transport);
 
         // Плач стих: политика снимает подтверждение, но hold ещё удерживает передачу открытой.
@@ -185,7 +202,10 @@ public sealed class ChildCryGateCoordinatorTests
                 var readsBeforeRound = capture.ReadCalls;
                 for (var index = 0; index < 5; index++)
                 {
-                    capture.PushPcm(FixHarnessHelpers.CreatePcmFrame(2000));
+                    // Громкий сигнал (2000 > порога выхода −38 dBFS) с меняющимся по раундам
+                    // содержимым окна, чтобы повторный инференс снял подтверждение.
+                    capture.PushPcm(FixHarnessHelpers.CreatePcmFrame(
+                        frameIndex++ % 3 == 0 ? (short)-2000 : (short)2000));
                 }
 
                 await FixHarnessHelpers.WaitUntilOrAssertAsync(
@@ -194,7 +214,7 @@ public sealed class ChildCryGateCoordinatorTests
                     timeout: remaining);
             });
 
-        // Проходит hold (10 с): передача закрывается, несмотря на продолжающиеся кадры.
+        // Проходит hold (10 с): гейт закрывается, но передача не прекращается — идёт тишина.
         await FixHarnessHelpers.AdvanceUntilOrAssertAsync(
             harness.Time,
             () => coordinator.Snapshot!.ChildTransmitGateOpen == false,
@@ -212,6 +232,7 @@ public sealed class ChildCryGateCoordinatorTests
             step: TimeSpan.FromMilliseconds(500));
         await FixHarnessHelpers.PumpAsync();
         var sentAfterHold = transport.SendAudioCalls;
+        var encodedAfterHold = harness.Codec.GetEncodedPcmMaxAbs().Count;
         var readsBefore = capture.ReadCalls;
         for (var index = 0; index < 20; index++)
         {
@@ -223,7 +244,13 @@ public sealed class ChildCryGateCoordinatorTests
             "кадры после hold обработаны");
         await FixHarnessHelpers.PumpAsync();
 
-        Assert.Equal(sentAfterHold, transport.SendAudioCalls);
+        // После истечения hold вместо захваченного PCM=2000 кодируется и отправляется только тишина.
+        Assert.Equal(sentAfterHold + 20, transport.SendAudioCalls);
+        var encodedMaxAbsAfterHold = harness.Codec.GetEncodedPcmMaxAbs();
+        Assert.Equal(encodedAfterHold + 20, encodedMaxAbsAfterHold.Count);
+        Assert.All(
+            encodedMaxAbsAfterHold.Skip(encodedAfterHold),
+            maxAbs => Assert.Equal(0, maxAbs));
         Assert.NotEqual(MediaSessionState.Reconnecting, coordinator.Snapshot!.State);
         Assert.NotEqual(MediaSessionState.Failed, coordinator.Snapshot.State);
     }

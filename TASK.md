@@ -571,3 +571,61 @@ F09/F42/D13/D14 — Task 24).
 ## План (текущая задача)
 
 `docs/superpowers/plans/2026-12-25-fix-ducking-parent-resilience.md`
+
+## ИИ плач на Parent: обрыв связи при сворачивании/блокировке в фоне (2026-12-26)
+
+`Одобрение плана: 2026-12-26, владелец: «приступай» — спека docs/superpowers/specs/2026-12-26-cry-gate-background-stability-design.md и план docs/superpowers/plans/2026-12-26-cry-gate-background-stability.md одобрены.`
+
+**Цель:** устранить обрыв связи Child↔Parent при сворачивании приложения или блокировке
+телефона Parent, когда на Parent включено распознавание плача (ИИ): сохранить живучесть
+фоновой сессии и не поднимать тревогу.
+
+**Что нельзя:**
+- не менять: протокол signaling v2, pairing-криптографию, роли Child/Parent, ApplicationId/подпись,
+  signing secrets; не добавлять NuGet-пакеты; Android-типы не переносить в Domain/Application;
+- не логировать/сохранять PCM/Opus, токены, ключи, fingerprint, IP, персональные данные;
+- не ослаблять существующие тесты; device-сценарии не объявлять выполненными без реального прогона;
+- не создавать commit, branch, tag или PR без отдельного указания владельца.
+
+**Прогресс:**
+- 2026-12-26 — `git pull --ff-only origin main` (`2df829b` → `20eaf7a`, v0.7.12 от 2026-12-25).
+  На подключённом Child-устройстве (CTR-LX1, `WKUYD22914002755`) установлена 0.7.12 (versionCode
+  712, установка 2026-12-26 17:08); logcat 17:08–17:14 показывает тестовую сессию с многократными
+  реконнектами (повторные `registerService`/`unregisterService` NSD, 7 раз за 6 минут) — обрыв
+  воспроизводится и на v0.7.12. Parent-устройство по adb не подключено.
+- 2026-12-26 — разведка 3 субагентами (Parent-конвейер/ИИ, Android-жизненный цикл/сервис,
+  Child-гейт/история) + чтение кода. v0.7.12 уже закрыл `CryStateAck`/control-write/pong, но
+  остались: (1) при закрытом ИИ-гейте Child не шлёт ни одного RTP-кадра → у Parent нет активного
+  аудиовыхода и удержания CPU (нет `WAKE_LOCK`), поэтому сворачивание/блокировка замораживает
+  фоновый процесс и через `HeartbeatTimeout = 15 с` рвёт сессию (при выключенном ИИ звук идёт
+  непрерывно — фон работал); (2) `TrySendChildCryStateAsync` на Child остался фатальным
+  (`SessionLost`) и блокирует 20-мс аудио-цикл до 5 с; (3) `CryDetector` на Parent бесконечно
+  пересчитывает застывшее окно раз в 200 мс, когда новые кадры не приходят. Созданы спека
+  `docs/superpowers/specs/2026-12-26-cry-gate-background-stability-design.md` и план
+  `docs/superpowers/plans/2026-12-26-cry-gate-background-stability.md`; код не менялся —
+  ожидается одобрение плана.
+- 2026-12-26 — план одобрен («приступай»). TDD пулом субагентов: RED (5 падений Child-тестов) →
+  GREEN (тишина при закрытом гейте, bounded-канал + нефатальный `PumpChildCryStateAsync`,
+  наблюдение брошенной отправки) → RED→GREEN `CryDetector` (пропуск по неизменному содержимому
+  окна, сброс кэша в `ResetConfirmation`) → RED→GREEN `PARTIAL_WAKE_LOCK`
+  (`MonitoringForegroundService`, `WAKE_LOCK` в манифесте, guard-тест, D20, privacy/data-safety).
+  Независимое ревью: закрыты high (гонка release wake lock под `_sync`), medium (реальный
+  пропуск по содержимому окна), low (наблюдение брошенной send-задачи, флейк
+  `ChildPauseBranchCryTests`).
+- 2026-12-26 — финальные проверки в ASCII-копии: build Release 0 warnings/0 errors; тесты —
+  Domain 48, Architecture 317, Infrastructure 366, Application 909, всего **1640/1640**;
+  `dotnet format --verify-no-changes --no-restore` exit 0; уязвимых пакетов нет; `git diff --check`
+  чист; `MediaLoops.cs` 1167 строк. Device-проверки не выполнялись — ожидают владельца (§O).
+  Коммит/пуш/релиз не выполнялись.
+
+**Открытые вопросы:**
+- device-проверка после сборки — за владельцем (Parent сейчас не подключён по adb);
+- коммит/пуш/тег/релиз — только по отдельному указанию владельца.
+
+## Спека (текущая задача)
+
+`docs/superpowers/specs/2026-12-26-cry-gate-background-stability-design.md`
+
+## План (текущая задача)
+
+`docs/superpowers/plans/2026-12-26-cry-gate-background-stability.md`

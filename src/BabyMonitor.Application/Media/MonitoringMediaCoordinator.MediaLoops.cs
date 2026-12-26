@@ -41,8 +41,14 @@ public sealed partial class MonitoringMediaCoordinator
             AudioSensitivityPresets.CreateOptions(appliedChildSettings.Sensitivity, appliedChildSettings.AutoCalibrate));
         var childCryDetector = CreateChildCryDetector(runtimeSettings);
         var cryTransmitGate = new CryTransmitGate(_timeProvider, CryTransmitHoldDuration);
-        var lastSentCrySignal = new CrySignal(Active: false, Confirmed: false);
-        var lastCrySentAt = DateTimeOffset.MinValue;
+        var cryStateChannel = Channel.CreateBounded<CrySignal>(new BoundedChannelOptions(ControlAckQueueCapacity)
+        {
+            SingleReader = true,
+            SingleWriter = true,
+            FullMode = BoundedChannelFullMode.DropOldest
+        });
+        var lastQueuedCrySignal = new CrySignal(Active: false, Confirmed: false);
+        var lastCryQueuedAt = DateTimeOffset.MinValue;
         UpdateChildAppliedSettings(appliedChildSettings);
         var initialClassifierAvailable = childCryDetector is not null && childCryDetector.IsAvailable;
         var initialGateOpen = cryTransmitGate.Update(
@@ -83,36 +89,20 @@ public sealed partial class MonitoringMediaCoordinator
             }
         }
 
-        async ValueTask<Error?> TrySendChildCryStateAsync(CrySignal signal, CancellationToken token)
+        // CryState уходит на отдельный pump вне 20-мс аудио-цикла: аудио-цикл только ставит
+        // сигнал в bounded-канал (изменение — сразу, повтор — не чаще ControlResendInterval).
+        void EnqueueChildCryState(CrySignal signal)
         {
             var now = _timeProvider.GetUtcNow();
-            if (signal.Equals(lastSentCrySignal) && now - lastCrySentAt < ControlResendInterval)
+            if (signal.Equals(lastQueuedCrySignal) && now - lastCryQueuedAt < ControlResendInterval)
             {
-                return null;
+                return;
             }
 
-            try
+            if (cryStateChannel.Writer.TryWrite(signal))
             {
-                await transport.SendCryStateAsync(signal, token).ConfigureAwait(false);
-                lastSentCrySignal = signal;
-                lastCrySentAt = now;
-                return null;
-            }
-            catch (OperationCanceledException) when (token.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (RealtimeTransportClosedException)
-            {
-                return transport.LastError ?? CreateMediaFlowLostError();
-            }
-            catch (Exception) when (token.IsCancellationRequested)
-            {
-                throw new OperationCanceledException(token);
-            }
-            catch (Exception exception)
-            {
-                return MapAdapterFailure(exception);
+                lastQueuedCrySignal = signal;
+                lastCryQueuedAt = now;
             }
         }
 
@@ -137,6 +127,10 @@ public sealed partial class MonitoringMediaCoordinator
         Task<bool>? pauseTickTask = null;
 
         transport.StateChanged += transportHandler;
+        // mediaCts поднят до внешнего try, чтобы отменить его и дождаться pump-а CryState в finally;
+        // освобождается после finally (using-декларация в области метода).
+        using var mediaCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        Task? childCryStatePumpTask = null;
         try
         {
             UpdateTransportState(transport.State);
@@ -148,11 +142,15 @@ public sealed partial class MonitoringMediaCoordinator
                     mediaFlowing: false);
             }
 
-            using var mediaCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             if (childCryDetector is not null)
             {
                 await childCryDetector.StartAsync(mediaCts.Token).ConfigureAwait(false);
             }
+
+            childCryStatePumpTask = PumpChildCryStateAsync(
+                transport,
+                cryStateChannel.Reader,
+                mediaCts.Token);
 
             var mediaFlowingFlag = new bool[1];
             using var watchdog = StartMediaWatchdog(
@@ -164,6 +162,9 @@ public sealed partial class MonitoringMediaCoordinator
                 isReconnect);
             var pcmFrameBytes = _codec.Format.Frame20MsBytes;
             var pcmBuffer = new byte[pcmFrameBytes];
+            // Отдельный нулевой буфер для кадров тишины при закрытом гейте: pcmBuffer захвата
+            // ещё обрабатывается детектором/уровнем и не должен обнуляться.
+            var silencePcmBuffer = new byte[pcmFrameBytes];
             var encodedBuffer = new byte[_codec.MaxEncodedBytes];
 
             try
@@ -227,14 +228,7 @@ public sealed partial class MonitoringMediaCoordinator
                         UpdateChildTransmitPauseState(false);
                         if (childCryDetector is not null)
                         {
-                            var pauseCryError = await TrySendChildCryStateAsync(pauseSignal, mediaCts.Token);
-                            if (pauseCryError is not null)
-                            {
-                                return AttemptOutcome.SessionLost(
-                                    pauseCryError,
-                                    ReasonFromError(pauseCryError),
-                                    mediaFlowing);
-                            }
+                            EnqueueChildCryState(pauseSignal);
                         }
 
                         if (!audioDegraded)
@@ -430,14 +424,7 @@ public sealed partial class MonitoringMediaCoordinator
 
                         if (childCryDetector is not null)
                         {
-                            var cryError = await TrySendChildCryStateAsync(signal, mediaCts.Token);
-                            if (cryError is not null)
-                            {
-                                return AttemptOutcome.SessionLost(
-                                    cryError,
-                                    ReasonFromError(cryError),
-                                    mediaFlowing);
-                            }
+                            EnqueueChildCryState(signal);
                         }
 
                         // Гейт управляет только передачей: пока ИИ плача не активен (окно не
@@ -514,6 +501,37 @@ public sealed partial class MonitoringMediaCoordinator
                                 audioDegraded = false;
                             }
                         }
+                        else
+                        {
+                            // Гейт закрыт (ИИ активен, плач не подтверждён): захваченный звук не
+                            // кодируется и не покидает Child, но Opus-кадр тишины идёт как
+                            // keepalive, чтобы Parent сохранял активный медиапоток и аудиовыход.
+                            var silenceError = await TrySendSilenceFrameAsync(
+                                transport,
+                                silencePcmBuffer,
+                                encodedBuffer,
+                                mediaCts.Token);
+                            if (silenceError is not null)
+                            {
+                                return AttemptOutcome.SessionLost(
+                                    silenceError,
+                                    ReasonFromError(silenceError),
+                                    mediaFlowing);
+                            }
+
+                            if (!mediaFlowing)
+                            {
+                                mediaFlowing = true;
+                                Volatile.Write(ref mediaFlowingFlag[0], true);
+                                PublishMediaFlowing();
+                                audioDegraded = false;
+                            }
+                            else if (audioDegraded)
+                            {
+                                PublishMediaFlowing();
+                                audioDegraded = false;
+                            }
+                        }
                     }
                 }
             }
@@ -551,6 +569,25 @@ public sealed partial class MonitoringMediaCoordinator
             }
 
             await ReleaseCaptureAsync(currentCapture);
+
+            cryStateChannel.Writer.TryComplete();
+            CancelQuietly(mediaCts);
+            if (childCryStatePumpTask is not null)
+            {
+                try
+                {
+                    await childCryStatePumpTask;
+                }
+                catch (OperationCanceledException)
+                {
+                    // Штатное завершение pump-а CryState при остановке попытки.
+                }
+                catch (Exception exception)
+                {
+                    // Непредвиденная ошибка pump-а не подменяет исход попытки.
+                    NotifyCleanupFailure(exception);
+                }
+            }
 
             if (childCryDetector is not null)
             {
