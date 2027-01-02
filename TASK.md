@@ -637,3 +637,77 @@ F09/F42/D13/D14 — Task 24).
 ## План (текущая задача)
 
 `docs/superpowers/plans/2026-12-26-cry-gate-background-stability.md`
+
+## Настройки: «Настройка батареи», мастер первого запуска и выбор темы (2027-01-01)
+
+`Одобрение плана: 2027-01-01, владелец: «приступай» — спека docs/superpowers/specs/2027-01-01-settings-battery-theme-design.md и план docs/superpowers/plans/2027-01-01-settings-battery-theme.md одобрены.`
+`Одобрение релиза: 2027-01-02, владелец: «Запушш и комить в гит с выпуском новой версии. Убедись, что CI\CD прошли и проверь это.» — релиз v0.7.14 (versionCode 714) разрешён.`
+
+**Цель:** вынести карточку батареи из «Режима родителя» в отдельный пункт «Настройки» →
+раздел «Настройка батареи» (доступен всем), добавить пункты «Работа в фоне», «Автозагрузка»,
+«Косвенный запуск» с переходами в системные/OEM-экраны и статусами, мастер настройки батареи
+при первом запуске после обучения с минимумом действий и без новых опасных разрешений, а
+также выбор темы «Системная / Светлая / Тёмная» в настройках.
+
+**Что нельзя:**
+- не менять: протокол signaling v2, pairing-криптографию, роли Child/Parent, ApplicationId/
+  подпись, signing secrets; не добавлять NuGet-пакеты и разрешения
+  (`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`, `RECEIVE_BOOT_COMPLETED` и т.п.), не добавлять
+  AppCompat/AndroidX Material;
+- не переносить Android-типы в Domain/Application; не логировать/сохранять PCM/Opus, токены,
+  ключи, fingerprints, IP, персональные данные;
+- не запускать микрофон/мониторинг автоматически после перезагрузки (правило `MOBILE.md`);
+- не ослаблять существующие тесты; device-сценарии не объявлять выполненными без реального
+  прогона; коммит/пуш/релиз — только по отдельному указанию владельца.
+
+**Прогресс:**
+- 2027-01-01 — разведка веером субагентов (экран настроек/«Режим родителя» и стор;
+  батарея/фон/онбординг; ресурсы/темы/guard-тесты; точки правок) и веб-проверка Android API
+  (тема без AppCompat, OEM-интенты, package visibility, статусы батареи/OEM). Получены ответы
+  владельца на 4 уточняющих вопроса. Созданы спека
+  `docs/superpowers/specs/2027-01-01-settings-battery-theme-design.md` и план
+  `docs/superpowers/plans/2027-01-01-settings-battery-theme.md`; код не менялся — ожидается
+  одобрение плана.
+- 2027-01-01 — Task 1–5 выполнены в рабочем дереве (без коммитов): RED-тесты
+  (`SettingsBatteryThemeGuardTests`, обновлённые guard-тесты экранов/ресурсов/manifest) →
+  GREEN: экран `SettingsActivity` + `activity_settings.xml` с кнопкой «Настройки» на главном
+  для всех ролей, перенос карточки батареи из `MonitoringActivity`, пункты «Работа в фоне»,
+  «Автозагрузка», «Косвенный запуск» (`BatteryStatusText`, единая строка
+  `settings_battery_status_check_settings`, `SettingsUnavailableToast`), мастер
+  `BatterySetupActivity` (3 шага, `battery_setup_seen`, `OnSaveInstanceState`, MarkSeen на
+  «Готово»/«Пропустить»/Back на первом шаге/Up), адаптер `AndroidBatterySettings` (без новых
+  permissions/`<queries>`/`resolveActivity`, OEM-интенты + fallback), `ThemeSettingsStore`
+  (`theme_mode`) и `ThemedActivity` (`UiMode.NightMask`/`NightYes`/`NightNo`,
+  `EnsureThemeCurrent`, ранний выход из `OnResume`), `PermissionActivity`/`TutorialActivity`
+  наследуют `ThemedActivity`; старые battery-проверки разделены (карточка → настройки,
+  KeepScreenOn → мониторинг).
+- 2027-01-01 — независимое ревью: закрыты замечания по жизненному циклу темы
+  (`EnsureThemeCurrent`/`_themeRecreateRequested`, ранний выход до `base.OnResume`), единому
+  маппингу статусов батареи, удалению дублей и мёртвых строк, сужению catch в адаптере,
+  отказу от `NewTask` и др.
+- 2027-01-01 — проверки: build Release на ASCII-копии — 0 warnings/0 errors;
+  `dotnet test BabyMonitor.slnx --no-build -c Release` — Domain 48/48, Architecture 333/333,
+  Infrastructure 366/366, Application 909/909, всего **1656/1656**;
+  `dotnet format BabyMonitor.slnx --verify-no-changes --no-restore` — exit 0;
+  `dotnet list BabyMonitor.slnx package --vulnerable --include-transitive` — уязвимых пакетов
+  нет (exit 0). Коммит/пуш/релиз не выполнялись; device-проверки (OEM-экраны, мастер, тема) —
+  за владельцем (чеклист §P), статус PASS не заявляется.
+- 2027-01-02 — подготовка релиза v0.7.14 (versionCode 714): версия 0.7.14/714 поднята в
+  Directory.Build.props, CHANGELOG (раздел [0.7.14] - 2027-01-02, Verification 2027-01-02),
+  README и roadmap обновлены; локальные проверки после bump — будут выполнены перед коммитом
+  (ранее по изменениям: build Release 0/0, тесты 1656/1656, format exit 0, vuln чисто);
+  коммит/пуш/тег/release — далее, финальные итоги допишет главный агент после CI/CD.
+
+**Открытые вопросы:**
+- device-проверка OEM-экранов (Huawei/Honor/Xiaomi/Samsung и др.), мастера и смены темы на
+  всех экранах — на устройствах владельца (чеклист §P);
+- коммит/пуш/тег/релиз v0.7.14 разрешены (одобрение релиза 2027-01-02); выполняются главным
+  агентом с контролем CI/CD.
+
+## Спека (текущая задача, 2027-01-01)
+
+`docs/superpowers/specs/2027-01-01-settings-battery-theme-design.md`
+
+## План (текущая задача, 2027-01-01)
+
+`docs/superpowers/plans/2027-01-01-settings-battery-theme.md`

@@ -190,6 +190,8 @@ public sealed class ThemeResourcesTests
             ("DiagnosticsActivity.cs", "activity_diagnostics.xml"),
             ("TutorialActivity.cs", "activity_tutorial.xml"),
             ("AboutActivity.cs", "activity_about.xml"),
+            ("SettingsActivity.cs", "activity_settings.xml"),
+            ("BatterySetupActivity.cs", "activity_battery_setup.xml"),
         };
 
         var violations = new List<string>();
@@ -446,14 +448,18 @@ public sealed class ThemeResourcesTests
     }
 
     [Fact]
-    public void Карточка_батареи_и_ночной_режим_имеют_элементы_и_строки()
+    public void Keep_screen_on_остаётся_в_мониторинге_а_карточки_батареи_там_больше_нет()
     {
         var monitoring = LoadLayout("activity_monitoring.xml");
-        var batteryStatus = FindById(monitoring, "@+id/monitoring_battery_status");
-        Assert.NotNull(batteryStatus);
-        Assert.Equal("@string/monitoring_battery_status_restricted", (string?)batteryStatus!.Attribute(AndroidNamespace + "text"));
-        Assert.Equal("polite", (string?)batteryStatus.Attribute(AndroidNamespace + "accessibilityLiveRegion"));
-        Assert.Equal("@color/on_primary_container", (string?)batteryStatus.Attribute(AndroidNamespace + "textColor"));
+        foreach (var removedId in new[]
+        {
+            "@+id/monitoring_battery_card",
+            "@+id/monitoring_battery_status",
+            "@+id/monitoring_battery_settings",
+        })
+        {
+            AssertNoElementById(monitoring, "activity_monitoring.xml", removedId);
+        }
 
         var keepScreenOn = FindById(monitoring, "@+id/monitoring_keep_screen_on");
         Assert.NotNull(keepScreenOn);
@@ -464,14 +470,73 @@ public sealed class ThemeResourcesTests
         var strings = LoadStrings();
         foreach (var name in new[]
         {
-            "monitoring_battery_status_ignoring",
-            "monitoring_battery_status_restricted",
             "monitoring_keep_screen_on",
             "update_progress_percent_format",
         })
         {
             Assert.True(strings.TryGetValue(name, out var value) && !string.IsNullOrWhiteSpace(value), $"strings.xml: нет строки {name}.");
         }
+
+        var source = File.ReadAllText(ArchitectureTestSupport.GetPathFromRoot("src/BabyMonitor.App/MonitoringActivity.cs"));
+        Assert.Contains("protected override void OnResume()", source, StringComparison.Ordinal);
+        Assert.Contains("WindowManagerFlags.KeepScreenOn", source, StringComparison.Ordinal);
+        Assert.Contains("SharedPreferences", source, StringComparison.Ordinal);
+        Assert.Contains("ApplyKeepScreenOn();", source, StringComparison.Ordinal);
+        Assert.DoesNotContain("IsIgnoringBatteryOptimizations", source, StringComparison.Ordinal);
+        Assert.DoesNotContain("RenderBatteryStatus();", source, StringComparison.Ordinal);
+        Assert.DoesNotContain("OpenBatterySettings", source, StringComparison.Ordinal);
+        Assert.DoesNotContain("monitoring_battery_", source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Экран_настроек_показывает_статус_работы_в_фоне_и_открывает_системные_настройки()
+    {
+        var settings = LoadLayout("activity_settings.xml");
+        var batteryStatus = FindById(settings, "@+id/settings_background_status");
+        Assert.NotNull(batteryStatus);
+        Assert.Equal("TextView", batteryStatus!.Name.LocalName);
+        Assert.Equal("polite", (string?)batteryStatus.Attribute(AndroidNamespace + "accessibilityLiveRegion"));
+        Assert.Equal("@color/on_primary_container", (string?)batteryStatus.Attribute(AndroidNamespace + "textColor"));
+        var defaultStatusText = (string?)batteryStatus.Attribute(AndroidNamespace + "text");
+        Assert.Contains(
+            defaultStatusText,
+            new[]
+            {
+                "@string/settings_battery_status_optimized",
+                "@string/settings_battery_status_restricted",
+                "@string/settings_battery_status_allowed",
+                "@string/settings_battery_status_unknown",
+            },
+            StringComparer.Ordinal);
+
+        var openButton = FindById(settings, "@+id/settings_background_open");
+        Assert.NotNull(openButton);
+        Assert.Equal("Button", openButton!.Name.LocalName);
+
+        var strings = LoadStrings();
+        foreach (var name in new[]
+        {
+            "settings_battery_status_allowed",
+            "settings_battery_status_optimized",
+            "settings_battery_status_restricted",
+            "settings_battery_status_unknown",
+            "settings_battery_status_check_settings",
+        })
+        {
+            Assert.True(strings.TryGetValue(name, out var value) && !string.IsNullOrWhiteSpace(value), $"strings.xml: нет строки {name}.");
+        }
+
+        var sourcePath = ArchitectureTestSupport.GetPathFromRoot("src/BabyMonitor.App/SettingsActivity.cs");
+        Assert.True(File.Exists(sourcePath), $"Не найдена Activity экрана настроек: {sourcePath}.");
+        var source = File.ReadAllText(sourcePath);
+        Assert.Contains("BatteryStatusText", source, StringComparison.Ordinal);
+        Assert.Contains("protected override void OnResume()", source, StringComparison.Ordinal);
+        Assert.Contains("RenderBatteryStatus();", source, StringComparison.Ordinal);
+
+        var statusTextPath = ArchitectureTestSupport.GetPathFromRoot("src/BabyMonitor.App/Presentation/BatteryStatusText.cs");
+        Assert.True(File.Exists(statusTextPath), $"Не найден маппинг статусов батареи: {statusTextPath}.");
+        var statusTextSource = File.ReadAllText(statusTextPath);
+        Assert.Contains("IsIgnoringBatteryOptimizations", statusTextSource, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -647,18 +712,6 @@ public sealed class ThemeResourcesTests
         Assert.DoesNotContain("SystemWindowInsetBottom", helper, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void Мониторинг_перепроверяет_статус_батареи_и_сохраняет_KeepScreenOn()
-    {
-        var source = File.ReadAllText(ArchitectureTestSupport.GetPathFromRoot("src/BabyMonitor.App/MonitoringActivity.cs"));
-        Assert.Contains("IsIgnoringBatteryOptimizations", source, StringComparison.Ordinal);
-        Assert.Contains("protected override void OnResume()", source, StringComparison.Ordinal);
-        Assert.Contains("RenderBatteryStatus();", source, StringComparison.Ordinal);
-        Assert.Contains("WindowManagerFlags.KeepScreenOn", source, StringComparison.Ordinal);
-        Assert.Contains("SharedPreferences", source, StringComparison.Ordinal);
-        Assert.Contains("ApplyKeepScreenOn();", source, StringComparison.Ordinal);
-    }
-
     private static XElement? FindById(XDocument document, string id)
     {
         var matches = document.Descendants()
@@ -671,6 +724,20 @@ public sealed class ThemeResourcesTests
             matches.Count <= 1,
             $"XML: id {id} должен быть уникальным, найдено {matches.Count} элементов.");
         return matches.Count == 1 ? matches[0] : null;
+    }
+
+    private static void AssertNoElementById(XDocument document, string fileName, string id)
+    {
+        var matches = document.Descendants()
+            .Where(element => string.Equals(
+                (string?)element.Attribute(AndroidNamespace + "id"),
+                id,
+                StringComparison.Ordinal))
+            .ToList();
+        Assert.True(
+            matches.Count == 0,
+            $"{fileName}: элемент с android:id=\"{id}\" должен быть удалён из экрана мониторинга " +
+            $"(перенесён в activity_settings.xml), найдено {matches.Count}.");
     }
 
     [Fact]
@@ -886,8 +953,12 @@ public sealed class ThemeResourcesTests
             ArchitectureTestSupport.FormatList(violations));
     }
 
-    private static XDocument LoadLayout(string fileName) =>
-        XDocument.Load(ArchitectureTestSupport.GetPathFromRoot("src/BabyMonitor.App/Resources/layout/" + fileName));
+    private static XDocument LoadLayout(string fileName)
+    {
+        var path = ArchitectureTestSupport.GetPathFromRoot("src/BabyMonitor.App/Resources/layout/" + fileName);
+        Assert.True(File.Exists(path), $"Не найден layout: {fileName}.");
+        return XDocument.Load(path);
+    }
 
     private static XElement? FindSingleElement(IEnumerable<XElement> elements, string description)
     {

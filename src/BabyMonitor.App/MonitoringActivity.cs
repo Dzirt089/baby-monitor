@@ -76,7 +76,6 @@ public sealed class MonitoringActivity : PermissionActivity
     private Button? _acknowledgeAlarm;
     private AlertDialog? _stopDialog;
     private AlertDialog? _soundCheckDialog;
-    private TextView? _batteryStatus;
     private View? _dndCard;
     private TextView? _dndStatus;
     private Button? _dndSettings;
@@ -149,7 +148,6 @@ public sealed class MonitoringActivity : PermissionActivity
         _start = FindViewById<Button>(Resource.Id.monitoring_start);
         _stop = FindViewById<Button>(Resource.Id.monitoring_stop);
         _acknowledgeAlarm = FindViewById<Button>(Resource.Id.monitoring_acknowledge_alarm);
-        _batteryStatus = FindViewById<TextView>(Resource.Id.monitoring_battery_status);
         _dndCard = FindViewById<View>(Resource.Id.monitoring_dnd_card);
         _dndStatus = FindViewById<TextView>(Resource.Id.monitoring_dnd_status);
         _dndSettings = FindViewById<Button>(Resource.Id.monitoring_dnd_settings);
@@ -181,7 +179,6 @@ public sealed class MonitoringActivity : PermissionActivity
             _acknowledgeAlarm.Click += async (_, _) => await ExecuteAsync(model => model.AcknowledgeParentAlarmAsync(_lifetime.Token));
         }
         FindViewById<Button>(Resource.Id.monitoring_diagnostics)!.Click += (_, _) => OpenDiagnostics();
-        FindViewById<Button>(Resource.Id.monitoring_battery_settings)!.Click += (_, _) => OpenBatterySettings();
         if (_dndSettings is not null)
         {
             _dndSettings.Click += (_, _) => OpenDndSettings();
@@ -230,7 +227,6 @@ public sealed class MonitoringActivity : PermissionActivity
 
         ApplyKeepScreenOn();
         ApplyScreenDim();
-        RenderBatteryStatus();
         RenderDndStatus();
         RenderFullScreenStatus();
         Render();
@@ -240,6 +236,11 @@ public sealed class MonitoringActivity : PermissionActivity
     /// <inheritdoc />
     protected override void OnResume()
     {
+        if (EnsureThemeCurrent())
+        {
+            return;
+        }
+
         base.OnResume();
         var keepScreenOn = _keepScreenOn;
         if (keepScreenOn is not null)
@@ -263,7 +264,6 @@ public sealed class MonitoringActivity : PermissionActivity
 
         ApplyKeepScreenOn();
         ApplyScreenDim();
-        RenderBatteryStatus();
         RenderDndStatus();
         RenderAudioSettings();
         RenderFullScreenStatus();
@@ -573,33 +573,6 @@ public sealed class MonitoringActivity : PermissionActivity
     }
 
     /// <summary>
-    /// Фактический статус исключения оптимизации батареи, а не только текст-инструкция:
-    /// перепроверяется в OnResume после возврата из системных настроек.
-    /// </summary>
-    private void RenderBatteryStatus()
-    {
-        if (_batteryStatus is null)
-        {
-            return;
-        }
-
-        var powerManager = (PowerManager?)GetSystemService(PowerService);
-        var packageName = PackageName;
-        if (powerManager is null || string.IsNullOrWhiteSpace(packageName))
-        {
-            // PackageName пуст или PowerManager недоступен: запрос вернул бы тихий false,
-            // поэтому показываем нейтральный текст вместо ложного «разрешите работу в фоне».
-            _batteryStatus.Text = GetString(Resource.String.monitoring_battery_status_unknown);
-            return;
-        }
-
-        var ignoring = powerManager.IsIgnoringBatteryOptimizations(packageName);
-        _batteryStatus.Text = GetString(ignoring
-            ? Resource.String.monitoring_battery_status_ignoring
-            : Resource.String.monitoring_battery_status_restricted);
-    }
-
-    /// <summary>
     /// Карточка DND только для Parent: показывает, выдан ли доступ к политике уведомлений,
     /// и перепроверяется в OnResume после возврата из системных настроек (F18/D6).
     /// </summary>
@@ -865,26 +838,6 @@ public sealed class MonitoringActivity : PermissionActivity
         StartActivity(intent);
     }
 
-    /// <summary>
-    /// Ведёт на системный экран отключения оптимизации батареи. Экран есть не у всех OEM:
-    /// сначала пробуем общий настройки оптимизации, затем карточку приложения, иначе Toast.
-    /// Открытие настроек — вспомогательное действие и не должно ронять экран мониторинга.
-    /// </summary>
-    private void OpenBatterySettings()
-    {
-        if (TryStartSettings(new Intent(Settings.ActionIgnoreBatteryOptimizationSettings)))
-        {
-            return;
-        }
-
-        if (TryOpenApplicationSettings())
-        {
-            return;
-        }
-
-        ShowSettingsUnavailable();
-    }
-
     private void OpenApplicationSettings()
     {
         if (!TryOpenApplicationSettings())
@@ -920,7 +873,7 @@ public sealed class MonitoringActivity : PermissionActivity
     }
 
     private void ShowSettingsUnavailable() =>
-        Toast.MakeText(this, Resource.String.monitoring_settings_unavailable, ToastLength.Long)?.Show();
+        SettingsUnavailableToast.Show(this);
 
     private static int MapForegroundState(MonitoringForegroundState? state) => state switch
     {

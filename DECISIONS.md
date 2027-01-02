@@ -734,3 +734,84 @@ wake lock до успешного `StartForeground`; делать acquire/releas
 guard-тест `AndroidManifestTests.Manifest_содержит_только_ожидаемые_permissions` (RED→GREEN),
 Architecture-тесты зелёные; build Release — 0 warnings/0 errors; `git diff --check` чист.
 Device-проверка (Parent + ИИ, свернуть/заблокировать 10+ минут) — за владельцем.
+
+---
+
+## 2027-01-01 — Настройки батареи, мастер первого запуска и выбор темы (D21)
+
+**Контекст.** Владелец попросил вынести из «Режима родителя» пункты «Работа в фоне»,
+«Автозагрузка» и «Косвенный запуск» в отдельный пункт «Настройки» → «Настройка батареи»,
+сделать настройки доступными всем ролям, максимально автоматизировать настройку батареи при
+первом запуске и добавить выбор темы. Отдельного экрана настроек и выбора темы не было;
+карточка батареи жила в `MonitoringActivity`, а настройка батареи/OEM-ограничений требовала
+ручных действий пользователя.
+
+**Решение (одобрено владельцем 2027-01-01).**
+- Новый экран `SettingsActivity` (`activity_settings.xml`) открывается кнопкой «Настройки»
+  (`main_settings_button`) на главном экране до выбора роли и доступен обеим ролям. Разделы:
+  «Настройка батареи» (перенесённая из `MonitoringActivity` карточка и пункты «Работа в фоне»,
+  «Автозагрузка», «Косвенный запуск», статусы, кнопка повторного запуска мастера) и «Тема»
+  (`theme_system`/`theme_light`/`theme_dark`, по умолчанию «Как в системе»). В мониторинге
+  остаются «Не гасить экран» (`KeepScreenOn`) и остальные настройки сессии.
+- `BatterySetupActivity` (`activity_battery_setup.xml`) — мастер из 3 шагов («Батарея»,
+  «Автозагрузка», «Косвенный запуск»), открывается один раз после обучения: в `MainActivity`
+  после `TutorialSettingsStore.IsSeen`, если флаг `battery_setup_seen` в `babymonitor_ui` ещё не
+  стоит; повторный вход — из «Настройки» → «Мастер настройки батареи». `MarkSeen` — на
+  «Готово», «Пропустить», Back на первом шаге и Up/Home; текущий шаг сохраняется в
+  `OnSaveInstanceState`. Шаги открывают системные/OEM-экраны только по кнопке; микрофон и
+  мониторинг после перезагрузки мастер не запускает.
+- `Platform.Android/Power/AndroidBatterySettings`: публичные статусы
+  `IsIgnoringBatteryOptimizations` и `IsBackgroundRestricted` (API 28+); переходы
+  `TryOpenBatteryOptimizationSettings` (`ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS`),
+  `TryOpenAutostartSettings` и `TryOpenSecondaryLaunchSettings` — только переходы в явные
+  OEM-component-intent из community-списка (Huawei/Honor, Xiaomi/Redmi/POCO, Samsung,
+  OPPO/OnePlus/Realme/Vivo) с fallback на сведения о приложении; OEM-переключатели публичного
+  API не имеют, поэтому их состояние не читается и показывается честная строка
+  `settings_battery_status_check_settings` («Проверьте переключатель в системных настройках»).
+  Единый маппинг статуса батареи — `Presentation/BatteryStatusText`; общее уведомление
+  недоступности системного экрана — `Presentation/SettingsUnavailableToast`. `resolveActivity`
+  не используется, новые permissions и `<queries>` не добавляются, catch сужен до
+  `ActivityNotFoundException`/`SecurityException` с безопасным логом (имя типа, Debug).
+- Новые разрешения не добавляются: `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` — restricted
+  permission с требованиями Google Play/Data Safety, а `RECEIVE_BOOT_COMPLETED` не нужен и
+  вводил бы в заблуждение, потому что автозапуск микрофона/мониторинга после reboot по
+  `MOBILE.md` не выполняется. Системные и OEM-экраны только открываются по действию
+  пользователя, автоматически тумблеры не переключаются.
+- Тема: `ThemeMode { System, Light, Dark }` и `ThemeSettingsStore` (`babymonitor_ui`, ключ
+  `theme_mode`, дефолт `system`). `Presentation/ThemedActivity` переопределяет
+  `Configuration.UiMode` в `AttachBaseContext` через `UiMode.NightMask`/`UiMode.NightYes`/
+  `UiMode.NightNo` и `CreateConfigurationContext` (для System конфигурация не меняется),
+  используя существующие `values`/`values-night` и `Theme.BabyMonitor`; AppCompat не
+  используется. `EnsureThemeCurrent()`/`_themeRecreateRequested` в `OnResume` однократно
+  пересоздают Activity при смене режима и выходят до `base.OnResume()` и побочных действий;
+  `PermissionActivity` и `TutorialActivity` наследуют `ThemedActivity`, новые экраны —
+  `PermissionActivity`.
+
+**Почему:** владелец хочет минимум действий для пользователя, не знающего, где включать
+фон/автозагрузку/OEM-ограничения, но без опасных разрешений и без обещаний реального
+автозапуска после перезагрузки. Переходы в системные/OEM-экраны с fallback и честным статусом
+безопасны и не требуют `<queries>`; ручной override `UiMode` в `AttachBaseContext` работает на
+API 24–36 без AppCompat и не требует дублировать цветовые токены.
+
+**Риски/ограничения:** OEM-компоненты взяты из community-источников и могут отличаться на
+конкретных прошивках — реальные экраны «Автозагрузка»/«Косвенный запуск» и fallback требуют
+device-проверки на Huawei/Honor и хотя бы Xiaomi/Samsung/другом OEM; переключение темы на всех
+экранах, системная смена темы, мастер (поворот/Back/Up/повторный вход) и отсутствие цикла
+пересоздания также проверяются только на устройстве. Без реального прогона device-сценарии не
+считаются проверенными (статус PASS не заявляется).
+
+**Что теперь нельзя:** добавлять `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`, `RECEIVE_BOOT_COMPLETED`
+или иные новые permissions/`<queries>` под эту задачу; запускать микрофон/мониторинг
+автоматически после перезагрузки; читать OEM-состояние как публичный API или обещать
+автозагрузку; использовать AppCompat/AndroidX Material либо `setApplicationNightMode` как
+основу темы; пересоздавать Activity в `OnResume` без раннего выхода до `base.OnResume()` и
+побочных действий; объявлять device-проверку выполненной без реального прогона.
+
+**Как реализовали:** спека `docs/superpowers/specs/2027-01-01-settings-battery-theme-design.md`,
+план `docs/superpowers/plans/2027-01-01-settings-battery-theme.md`; guard-тест
+`SettingsBatteryThemeGuardTests` и обновлённые guard-тесты экранов/ресурсов/manifest; build
+Release на ASCII-копии 0 warnings/0 errors; тесты — Domain 48/48, Architecture 333/333,
+Infrastructure 366/366, Application 909/909, всего **1656/1656**;
+`dotnet format --verify-no-changes --no-restore` exit 0; уязвимых пакетов нет. Device-проверка —
+за владельцем (чеклист §P);
+коммит/пуш/релиз не выполнялись (отдельного указания нет).

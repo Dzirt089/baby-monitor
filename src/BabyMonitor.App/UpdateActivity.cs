@@ -168,6 +168,11 @@ public sealed class UpdateActivity : PermissionActivity
     /// <inheritdoc />
     protected override void OnResume()
     {
+        if (EnsureThemeCurrent())
+        {
+            return;
+        }
+
         base.OnResume();
         _ = RefreshMonitoringStateAsync();
     }

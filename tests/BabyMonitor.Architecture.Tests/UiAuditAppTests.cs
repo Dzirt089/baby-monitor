@@ -449,9 +449,19 @@ public sealed class UiAuditAppTests
                      "activity_tutorial.xml",
                      "activity_pairing.xml",
                      "activity_about.xml",
+                     "activity_settings.xml",
+                     "activity_battery_setup.xml",
                  })
         {
-            var document = LoadLayout(layoutName);
+            var layoutPath = ArchitectureTestSupport.GetPathFromRoot(
+                "src/BabyMonitor.App/Resources/layout/" + layoutName);
+            if (!File.Exists(layoutPath))
+            {
+                violations.Add($"{layoutName}: layout не найден");
+                continue;
+            }
+
+            var document = XDocument.Load(layoutPath);
             foreach (var button in document.Descendants().Where(element => element.Name.LocalName == "Button"))
             {
                 var textRef = (string?)button.Attribute(AndroidNamespace + "text");

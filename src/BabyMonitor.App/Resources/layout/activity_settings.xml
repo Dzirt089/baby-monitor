@@ -1,0 +1,205 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:fillViewport="true">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="24dp">
+
+        <!-- Настройка батареи: фоновая работа, автозагрузка и косвенный запуск OEM. -->
+        <LinearLayout
+            android:id="@+id/settings_battery_card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_card"
+            android:orientation="vertical"
+            android:padding="@dimen/card_padding">
+
+            <TextView
+                android:id="@+id/settings_battery_title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/settings_battery_title"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Title" />
+
+            <TextView
+                android:id="@+id/settings_battery_body"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:lineSpacingMultiplier="1.1"
+                android:text="@string/settings_battery_body"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Body" />
+
+            <TextView
+                android:id="@+id/settings_background_title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:text="@string/settings_background_title"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Title" />
+
+            <TextView
+                android:id="@+id/settings_background_body"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:lineSpacingMultiplier="1.1"
+                android:text="@string/settings_background_body"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Body" />
+
+            <TextView
+                android:id="@+id/settings_background_status"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:accessibilityLiveRegion="polite"
+                android:text="@string/settings_battery_status_optimized"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Body"
+                android:textColor="@color/on_primary_container"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/settings_background_open"
+                style="@style/Widget.BabyMonitor.Button.Secondary"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:contentDescription="@string/cd_settings_background_open"
+                android:text="@string/settings_background_open" />
+
+            <TextView
+                android:id="@+id/settings_autostart_title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="20dp"
+                android:text="@string/settings_autostart_title"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Title" />
+
+            <TextView
+                android:id="@+id/settings_autostart_body"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:lineSpacingMultiplier="1.1"
+                android:text="@string/settings_autostart_body"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Body" />
+
+            <TextView
+                android:id="@+id/settings_autostart_status"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:accessibilityLiveRegion="polite"
+                android:text="@string/settings_battery_status_check_settings"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Body"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/settings_autostart_open"
+                style="@style/Widget.BabyMonitor.Button.Secondary"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:contentDescription="@string/cd_settings_autostart_open"
+                android:text="@string/settings_autostart_open" />
+
+            <TextView
+                android:id="@+id/settings_secondary_launch_title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="20dp"
+                android:text="@string/settings_secondary_launch_title"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Title" />
+
+            <TextView
+                android:id="@+id/settings_secondary_launch_body"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:lineSpacingMultiplier="1.1"
+                android:text="@string/settings_secondary_launch_body"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Body" />
+
+            <TextView
+                android:id="@+id/settings_secondary_launch_status"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:accessibilityLiveRegion="polite"
+                android:text="@string/settings_battery_status_check_settings"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Body"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/settings_secondary_launch_open"
+                style="@style/Widget.BabyMonitor.Button.Secondary"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:contentDescription="@string/cd_settings_secondary_launch_open"
+                android:text="@string/settings_secondary_launch_open" />
+
+            <Button
+                android:id="@+id/settings_battery_wizard_open"
+                style="@style/Widget.BabyMonitor.Button.Primary"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="20dp"
+                android:contentDescription="@string/cd_settings_battery_wizard_open"
+                android:text="@string/settings_battery_wizard_open" />
+        </LinearLayout>
+
+        <!-- Тема: выбор применяется сразу ко всем экранам. -->
+        <LinearLayout
+            android:id="@+id/settings_theme_card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="20dp"
+            android:background="@drawable/bg_card"
+            android:orientation="vertical"
+            android:padding="@dimen/card_padding">
+
+            <TextView
+                android:id="@+id/settings_theme_title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/settings_theme_title"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Title" />
+
+            <RadioGroup
+                android:id="@+id/theme_group"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:orientation="vertical">
+
+                <RadioButton
+                    android:id="@+id/theme_system"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:checked="true"
+                    android:minHeight="48dp"
+                    android:text="@string/settings_theme_system" />
+
+                <RadioButton
+                    android:id="@+id/theme_light"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:minHeight="48dp"
+                    android:text="@string/settings_theme_light" />
+
+                <RadioButton
+                    android:id="@+id/theme_dark"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:minHeight="48dp"
+                    android:text="@string/settings_theme_dark" />
+            </RadioGroup>
+        </LinearLayout>
+    </LinearLayout>
+</ScrollView>

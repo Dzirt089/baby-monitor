@@ -251,55 +251,6 @@
             android:contentDescription="@string/monitoring_diagnostics_button"
             android:text="@string/monitoring_diagnostics_button" />
 
-        <!-- Карточка энергосбережения: без нового разрешения, ведёт на системный экран батареи. -->
-        <LinearLayout
-            android:id="@+id/monitoring_battery_card"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="24dp"
-            android:background="@drawable/bg_info_card"
-            android:orientation="vertical"
-            android:padding="@dimen/card_padding">
-
-            <TextView
-                android:id="@+id/monitoring_battery_title"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="@string/monitoring_battery_title"
-                android:textAppearance="@style/TextAppearance.BabyMonitor.Title"
-                android:textColor="@color/on_primary_container" />
-
-            <TextView
-                android:id="@+id/monitoring_battery_body"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:lineSpacingMultiplier="1.1"
-                android:text="@string/monitoring_battery_body"
-                android:textAppearance="@style/TextAppearance.BabyMonitor.Body"
-                android:textColor="@color/on_primary_container" />
-
-            <TextView
-                android:id="@+id/monitoring_battery_status"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:accessibilityLiveRegion="polite"
-                android:text="@string/monitoring_battery_status_restricted"
-                android:textAppearance="@style/TextAppearance.BabyMonitor.Body"
-                android:textColor="@color/on_primary_container"
-                android:textStyle="bold" />
-
-            <Button
-                android:id="@+id/monitoring_battery_settings"
-                style="@style/Widget.BabyMonitor.Button.Secondary"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:contentDescription="@string/cd_monitoring_battery_settings"
-                android:text="@string/monitoring_battery_open" />
-        </LinearLayout>
-
         <!-- F18/D6: тревога Parent в тихом режиме (DND). Карточка видна только для роли Parent. -->
         <LinearLayout
             android:id="@+id/monitoring_dnd_card"

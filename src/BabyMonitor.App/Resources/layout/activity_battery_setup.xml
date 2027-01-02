@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:fillViewport="true">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="24dp">
+
+        <!-- Мастер батареи: шаг, заголовок, текст, статус и переходы в системные экраны. -->
+        <LinearLayout
+            android:id="@+id/battery_wizard_card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_card"
+            android:orientation="vertical"
+            android:padding="@dimen/card_padding">
+
+            <TextView
+                android:id="@+id/battery_wizard_step_indicator"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:accessibilityLiveRegion="polite"
+                android:text="@string/battery_wizard_step_format"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Caption" />
+
+            <TextView
+                android:id="@+id/battery_wizard_step_title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="@string/battery_wizard_step1_title"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Headline" />
+
+            <TextView
+                android:id="@+id/battery_wizard_step_body"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:lineSpacingMultiplier="1.25"
+                android:text="@string/battery_wizard_step1_body"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Body" />
+
+            <TextView
+                android:id="@+id/battery_wizard_status"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:accessibilityLiveRegion="polite"
+                android:text="@string/settings_battery_status_check_settings"
+                android:textAppearance="@style/TextAppearance.BabyMonitor.Body"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <Button
+            android:id="@+id/battery_wizard_open"
+            style="@style/Widget.BabyMonitor.Button.Secondary"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="20dp"
+            android:text="@string/battery_wizard_open_battery" />
+
+        <Button
+            android:id="@+id/battery_wizard_next"
+            style="@style/Widget.BabyMonitor.Button.Primary"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="@string/battery_wizard_next" />
+
+        <Button
+            android:id="@+id/battery_wizard_skip"
+            style="@style/Widget.BabyMonitor.Button.Text"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="@string/battery_wizard_skip" />
+    </LinearLayout>
+</ScrollView>

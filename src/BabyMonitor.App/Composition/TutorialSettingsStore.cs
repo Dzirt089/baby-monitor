@@ -22,6 +22,32 @@ public static class TutorialSettingsStore
         return preferences is not null && !preferences.GetBoolean(SeenKey, false);
     }
 
+    /// <summary>
+    /// Возвращает true, если обучение уже было завершено/пропущено. В отличие от
+    /// <see cref="TryConsumeFirstRun"/> только читает флаг и никогда его не меняет.
+    /// </summary>
+    /// <param name="context">Android context приложения.</param>
+    public static bool IsSeen(Context context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+
+        var preferences = context.GetSharedPreferences(PreferencesName, FileCreationMode.Private);
+        if (preferences is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            return preferences.GetBoolean(SeenKey, false);
+        }
+        catch (Java.Lang.ClassCastException)
+        {
+            // Ключ мог быть записан другим типом (ручная правка/старая версия) — считаем не пройденным.
+            return false;
+        }
+    }
+
     /// <summary>Помечает обучение пройденным/пропущенным после его фактического показа.</summary>
     /// <param name="context">Android context приложения.</param>
     public static void MarkSeen(Context context)

@@ -35,6 +35,7 @@ public sealed class ScreenRedesignTests
         "activity_diagnostics.xml",
         "activity_update.xml",
         "activity_about.xml",
+        "activity_settings.xml",
     ];
 
     private static readonly string[] InnerScreensWithUp =
@@ -45,6 +46,8 @@ public sealed class ScreenRedesignTests
         "UpdateActivity.cs",
         "TutorialActivity.cs",
         "AboutActivity.cs",
+        "SettingsActivity.cs",
+        "BatterySetupActivity.cs",
     ];
 
     [Fact]
@@ -653,9 +656,17 @@ public sealed class ScreenRedesignTests
         return files;
     }
 
-    private static XDocument LoadLayout(string fileName) =>
-        XDocument.Load(ArchitectureTestSupport.GetPathFromRoot("src/BabyMonitor.App/Resources/layout/" + fileName));
+    private static XDocument LoadLayout(string fileName)
+    {
+        var path = ArchitectureTestSupport.GetPathFromRoot("src/BabyMonitor.App/Resources/layout/" + fileName);
+        Assert.True(File.Exists(path), $"{fileName}: layout не найден.");
+        return XDocument.Load(path);
+    }
 
-    private static string ReadActivitySource(string fileName) =>
-        File.ReadAllText(ArchitectureTestSupport.GetPathFromRoot("src/BabyMonitor.App/" + fileName));
+    private static string ReadActivitySource(string fileName)
+    {
+        var path = ArchitectureTestSupport.GetPathFromRoot("src/BabyMonitor.App/" + fileName);
+        Assert.True(File.Exists(path), $"{fileName}: файл Activity не найден.");
+        return File.ReadAllText(path);
+    }
 }

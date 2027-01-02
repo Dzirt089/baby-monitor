@@ -123,6 +123,11 @@ public sealed class PairingActivity : PermissionActivity
     /// <inheritdoc />
     protected override void OnResume()
     {
+        if (EnsureThemeCurrent())
+        {
+            return;
+        }
+
         base.OnResume();
         StartExpiryTimer();
         Render();

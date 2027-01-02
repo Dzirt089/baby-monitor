@@ -4,6 +4,7 @@ using Android.OS;
 using Android.Views;
 using Android.Widget;
 using BabyMonitor.App.Composition;
+using BabyMonitor.App.Presentation;
 
 namespace BabyMonitor.App;
 
@@ -12,7 +13,7 @@ namespace BabyMonitor.App;
 /// Открывается один раз при первом запуске и повторно по кнопкам «Обучение» и «?».
 /// </summary>
 [Activity(Label = "@string/tutorial_title", Exported = false)]
-public sealed class TutorialActivity : Activity
+public sealed class TutorialActivity : ThemedActivity
 {
     private static readonly int[] StepTitles =
     [

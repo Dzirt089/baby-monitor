@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.RegularExpressions;
 using System.Xml.Linq;
 
 namespace BabyMonitor.Architecture.Tests;
@@ -63,6 +64,69 @@ public sealed class AndroidManifestTests
         Assert.True(
             forbidden.Count == 0,
             "Discovery не должен добавлять forbidden audio permissions: " + ArchitectureTestSupport.FormatList(forbidden));
+    }
+
+    [Fact]
+    public void Новые_Activity_настроек_и_мастера_объявлены_Exported_false_без_новых_permissions()
+    {
+        var manifest = LoadManifest();
+        var permissions = ReadPermissions(manifest);
+
+        foreach (var forbidden in new[]
+        {
+            "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
+            "android.permission.RECEIVE_BOOT_COMPLETED",
+            "android.permission.QUERY_ALL_PACKAGES",
+            "android.permission.SCHEDULE_EXACT_ALARM",
+            "android.permission.USE_EXACT_ALARM",
+        })
+        {
+            Assert.DoesNotContain(forbidden, permissions, StringComparer.Ordinal);
+        }
+
+        var queries = manifest.Descendants()
+            .Where(element => element.Name.LocalName == "queries")
+            .ToList();
+        Assert.True(
+            queries.Count == 0,
+            "AndroidManifest.xml: новые <queries> не нужны — явные component-intent не требуют resolveActivity.");
+
+        var violations = new List<string>();
+        foreach (var relativePath in new[]
+        {
+            "src/BabyMonitor.App/SettingsActivity.cs",
+            "src/BabyMonitor.App/BatterySetupActivity.cs",
+        })
+        {
+            var fullPath = ArchitectureTestSupport.GetPathFromRoot(relativePath);
+            if (!File.Exists(fullPath))
+            {
+                violations.Add($"{relativePath}: файл не найден");
+                continue;
+            }
+
+            var source = File.ReadAllText(fullPath);
+            var attribute = Regex.Match(
+                source,
+                @"\[Activity\((?<args>.*?)\)\]",
+                RegexOptions.CultureInvariant | RegexOptions.Singleline);
+            if (!attribute.Success)
+            {
+                violations.Add($"{relativePath}: не найден атрибут [Activity(...)]");
+                continue;
+            }
+
+            var args = attribute.Groups["args"].Value;
+            if (!Regex.IsMatch(args, @"\bExported\s*=\s*false\b", RegexOptions.CultureInvariant))
+            {
+                violations.Add($"{relativePath}: в [Activity(...)] ожидалось Exported = false, фактически {{{args.Trim()}}}");
+            }
+        }
+
+        Assert.True(
+            violations.Count == 0,
+            "Новые внутренние Activity должны объявляться с [Activity(..., Exported = false)]: " +
+            ArchitectureTestSupport.FormatList(violations));
     }
 
     [Fact]

@@ -8,7 +8,7 @@ namespace BabyMonitor.App.Presentation;
 /// Базовая Activity: реализует видимость Activity и запрос runtime-permissions через
 /// TaskCompletionSource. Не хранит бизнес-логику; только платформенный bridge для портов.
 /// </summary>
-public abstract class PermissionActivity : Activity, IActivityVisibility, IPermissionRequestHost
+public abstract class PermissionActivity : ThemedActivity, IActivityVisibility, IPermissionRequestHost
 {
     private const int PermissionRequestCode = 7001;
 
@@ -44,6 +44,11 @@ public abstract class PermissionActivity : Activity, IActivityVisibility, IPermi
     /// <inheritdoc />
     protected override void OnResume()
     {
+        if (EnsureThemeCurrent())
+        {
+            return;
+        }
+
         base.OnResume();
         IsVisible = true;
     }

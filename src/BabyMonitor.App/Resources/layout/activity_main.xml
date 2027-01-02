@@ -142,6 +142,15 @@
             android:text="@string/main_tutorial_button" />
 
         <Button
+            android:id="@+id/main_settings_button"
+            style="@style/Widget.BabyMonitor.Button.Secondary"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:contentDescription="@string/cd_main_settings"
+            android:text="@string/settings_title" />
+
+        <Button
             android:id="@+id/about_button"
             style="@style/Widget.BabyMonitor.Button.Text"
             android:layout_width="match_parent"

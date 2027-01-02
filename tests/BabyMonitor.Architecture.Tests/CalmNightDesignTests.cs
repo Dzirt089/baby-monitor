@@ -61,6 +61,17 @@ public sealed class CalmNightDesignTests
         Assert.Equal("Button", tutorial!.Name.LocalName);
         Assert.Equal("@string/main_tutorial_button", (string?)tutorial.Attribute(AndroidNamespace + "text"));
 
+        var settings = FindById(document, "@+id/main_settings_button");
+        Assert.NotNull(settings);
+        Assert.Equal("Button", settings!.Name.LocalName);
+        Assert.Contains(settings.Attribute("style")?.Value, new[]
+        {
+            "@style/Widget.BabyMonitor.Button.Primary",
+            "@style/Widget.BabyMonitor.Button.Secondary",
+            "@style/Widget.BabyMonitor.Button.Text",
+        }, StringComparer.Ordinal);
+        Assert.Equal("@string/settings_title", (string?)settings.Attribute(AndroidNamespace + "text"));
+
         foreach (var forbiddenId in new[]
         {
             "@+id/onboarding_card",
@@ -92,6 +103,51 @@ public sealed class CalmNightDesignTests
         Assert.Contains("babymonitor_ui", storeSource, StringComparison.Ordinal);
         Assert.Contains("tutorial_seen", storeSource, StringComparison.Ordinal);
         Assert.Contains("TryConsumeFirstRun", storeSource, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Настройки_открываются_с_главного_для_всех_ролей()
+    {
+        var mainSource = File.ReadAllText(ArchitectureTestSupport.GetPathFromRoot(
+            "src/BabyMonitor.App/MainActivity.cs"));
+        Assert.Contains("Resource.Id.main_settings_button", mainSource, StringComparison.Ordinal);
+        Assert.Contains("typeof(SettingsActivity)", mainSource, StringComparison.Ordinal);
+        Assert.Contains("OpenSettings", mainSource, StringComparison.Ordinal);
+
+        var clickLine = mainSource
+            .Split('\n')
+            .FirstOrDefault(line => line.Contains("Resource.Id.main_settings_button", StringComparison.Ordinal));
+        Assert.NotNull(clickLine);
+        Assert.DoesNotContain("DeviceRole", clickLine!, StringComparison.Ordinal);
+
+        var openSettings = ExtractMember(mainSource, "private void OpenSettings()");
+        Assert.Contains("typeof(SettingsActivity)", openSettings, StringComparison.Ordinal);
+        Assert.Contains("StartActivity", openSettings, StringComparison.Ordinal);
+        Assert.DoesNotContain("DeviceRole", openSettings, StringComparison.Ordinal);
+
+        Assert.Contains("Resource.Id.main_help_button", mainSource, StringComparison.Ordinal);
+        Assert.Contains("Resource.Id.main_tutorial_button", mainSource, StringComparison.Ordinal);
+        Assert.Contains("TutorialSettingsStore.TryConsumeFirstRun(this)", mainSource, StringComparison.Ordinal);
+        Assert.DoesNotContain("Task.Run", mainSource, StringComparison.Ordinal);
+    }
+
+    private static string ExtractMember(string source, string signature)
+    {
+        var start = source.IndexOf(signature, StringComparison.Ordinal);
+        Assert.True(start >= 0, $"MainActivity.cs: не найден член {signature}.");
+        var remaining = source[(start + signature.Length)..];
+        var markers = new[] { "\n    private ", "\n    public ", "\n    protected ", "\n    internal " };
+        var endIndex = -1;
+        foreach (var marker in markers)
+        {
+            var index = remaining.IndexOf(marker, StringComparison.Ordinal);
+            if (index >= 0 && (endIndex < 0 || index < endIndex))
+            {
+                endIndex = index;
+            }
+        }
+
+        return endIndex < 0 ? remaining : remaining[..endIndex];
     }
 
     [Fact]

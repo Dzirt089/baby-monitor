@@ -31,6 +31,7 @@ public sealed class MainActivity : PermissionActivity
     private CancellationTokenSource? _autoCheckCts;
     private Task? _autoCheckTask;
     private bool _skipAutoUpdateOnResume;
+    private bool _batterySetupLaunchRequested;
     private bool _isResumed;
     private AlertDialog? _updateDialog;
     private AppUpdateInfo? _pendingUpdate;
@@ -60,6 +61,7 @@ public sealed class MainActivity : PermissionActivity
         FindViewById<Button>(Resource.Id.about_button)!.Click += (_, _) => OpenAbout();
         FindViewById<Button>(Resource.Id.main_help_button)!.Click += (_, _) => OpenTutorial();
         FindViewById<Button>(Resource.Id.main_tutorial_button)!.Click += (_, _) => OpenTutorial();
+        FindViewById<Button>(Resource.Id.main_settings_button)!.Click += (_, _) => OpenSettings();
 
         _activeSession = FindViewById<View>(Resource.Id.main_active_session);
         _activeSessionText = FindViewById<TextView>(Resource.Id.main_active_session_text);
@@ -85,8 +87,19 @@ public sealed class MainActivity : PermissionActivity
     /// <inheritdoc />
     protected override void OnResume()
     {
+        if (EnsureThemeCurrent())
+        {
+            return;
+        }
+
         base.OnResume();
         _isResumed = true;
+        RefreshActiveSession();
+        if (TryOpenBatterySetupOnFirstRun())
+        {
+            return;
+        }
+
         if (_pendingUpdate is not null)
         {
             var pendingUpdate = _pendingUpdate;
@@ -94,7 +107,6 @@ public sealed class MainActivity : PermissionActivity
             ShowUpdateAvailableDialog(pendingUpdate);
         }
 
-        RefreshActiveSession();
         if (_skipAutoUpdateOnResume)
         {
             _skipAutoUpdateOnResume = false;
@@ -164,6 +176,11 @@ public sealed class MainActivity : PermissionActivity
         StartActivity(new Intent(this, typeof(AboutActivity)));
     }
 
+    private void OpenSettings()
+    {
+        StartActivity(new Intent(this, typeof(SettingsActivity)));
+    }
+
     private void OpenUpdateScreen(AppUpdateInfo? preloadedUpdate = null)
     {
         var intent = new Intent(this, typeof(UpdateActivity));
@@ -181,6 +198,26 @@ public sealed class MainActivity : PermissionActivity
     private void OpenTutorial()
     {
         StartActivity(new Intent(this, typeof(TutorialActivity)));
+    }
+
+    /// <summary>
+    /// Одноразово открывает мастер настройки батареи после обучения, если он ещё не пройден.
+    /// Возвращает true, если мастер запущен: текущий OnResume не показывает обновление и не
+    /// запускает автопроверку (_pendingUpdate сохраняется), а следующий OnResume после возврата
+    /// из мастера выполняет обычную логику.
+    /// </summary>
+    private bool TryOpenBatterySetupOnFirstRun()
+    {
+        if (_batterySetupLaunchRequested
+            || !TutorialSettingsStore.IsSeen(this)
+            || BatterySetupSettingsStore.IsSeen(this))
+        {
+            return false;
+        }
+
+        _batterySetupLaunchRequested = true;
+        StartActivity(new Intent(this, typeof(BatterySetupActivity)));
+        return true;
     }
 
     /// <summary>
