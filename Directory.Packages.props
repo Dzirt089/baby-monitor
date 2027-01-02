@@ -23,10 +23,10 @@
          на 16 КБ (XA0141, Android 16 требует 16 KB page size), в 1.22.1+ исправлено (issue #24902);
          advisory не найдены. -->
     <PackageVersion Include="Microsoft.ML.OnnxRuntime" Version="1.22.1" />
-    <PackageVersion Include="coverlet.collector" Version="10.1.0" />
-    <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.11.0" />
+    <PackageVersion Include="coverlet.collector" Version="10.1.1" />
+    <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.13.0" />
     <PackageVersion Include="xunit" Version="2.9.3" />
-    <PackageVersion Include="xunit.runner.visualstudio" Version="4.0.1" />
+    <PackageVersion Include="xunit.runner.visualstudio" Version="4.0.2" />
   </ItemGroup>
 
 </Project>
