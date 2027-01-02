@@ -8,6 +8,7 @@
   <ItemGroup>
     <!-- QR pairing UI (006 phase 2): рендеринг/декодирование QR на устройстве, без сети и
          без сохранения изображений; решение/лицензия — ADR-0011 и THIRD-PARTY-NOTICES. -->
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" />
     <PackageReference Include="ZXing.Net" />
   </ItemGroup>
 
