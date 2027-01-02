@@ -694,15 +694,30 @@ F09/F42/D13/D14 — Task 24).
   за владельцем (чеклист §P), статус PASS не заявляется.
 - 2027-01-02 — подготовка релиза v0.7.14 (versionCode 714): версия 0.7.14/714 поднята в
   Directory.Build.props, CHANGELOG (раздел [0.7.14] - 2027-01-02, Verification 2027-01-02),
-  README и roadmap обновлены; локальные проверки после bump — будут выполнены перед коммитом
-  (ранее по изменениям: build Release 0/0, тесты 1656/1656, format exit 0, vuln чисто);
-  коммит/пуш/тег/release — далее, финальные итоги допишет главный агент после CI/CD.
+  README и roadmap обновлены; локальные проверки после bump на свежей ASCII-копии: build Release
+  0 warnings/0 errors, тесты Domain 48/48, Architecture 333/333, Infrastructure 366/366,
+  Application 909/909 — всего **1656/1656**, `dotnet format --verify-no-changes` exit 0,
+  `dotnet list package --vulnerable --include-transitive` — уязвимых пакетов нет, `git diff
+  --check` чист.
+- 2027-01-02 — релиз v0.7.14 выпущен: коммит `1c768dc` (`release: v0.7.14 — настройки
+  батареи, мастер первого запуска и выбор темы`), push `main`; CI run `53238588094` — success
+  (`Build, tests and debug APK`); тег `v0.7.14` + push; Release run `53239150742` — success
+  (`Verify build and tests`, `Publish signed release`); GitHub Release
+  https://github.com/Dzirt089/baby-monitor/releases/tag/v0.7.14 — `Радионяня 0.7.14`, APK
+  `io.github.dzirt089.babymonitor-Signed.apk` 47 005 832 байт, SHA-256
+  `0bcdcf35a197da8e52898aded80c57ce3e1dad937c4d3340c14856ceea528aad` (совпадает с
+  `app-release.apk.sha256` и `update-manifest.json`), `update-manifest.json` (`versionName=0.7.14`,
+  `versionCode=714`, `sizeBytes=47005832`); `releases/latest/download/update-manifest.json`
+  отдаёт 0.7.14/714. Post-release smoke: `aapt dump badging` — versionCode 714/versionName
+  0.7.14, minSdk 24/targetSdk 36; `zipalign -c -P 16 4` — успешно; `apksigner verify
+  --print-certs` — один signer `CN=Baby Monitor Release, OU=Release, O=Dzirt089, C=RU`,
+  SHA-256 `7704f4decb3c05946105b709c5aae5835f8083aaa772126de964542459688792`. Device-проверки
+  v0.7.14 не выполнялись — ожидают владельца (чеклист §P), статус PASS не заявляется.
 
 **Открытые вопросы:**
 - device-проверка OEM-экранов (Huawei/Honor/Xiaomi/Samsung и др.), мастера и смены темы на
   всех экранах — на устройствах владельца (чеклист §P);
-- коммит/пуш/тег/релиз v0.7.14 разрешены (одобрение релиза 2027-01-02); выполняются главным
-  агентом с контролем CI/CD.
+- Store-этап и остальные owner-gated device-проверки — по отдельному решению владельца.
 
 ## Спека (текущая задача, 2027-01-01)
 
